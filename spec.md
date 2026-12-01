@@ -134,6 +134,7 @@ src/
 │       ├── filters.ts  lang.ts  refresh.ts  extension.ts
 │
 ├── api/                    # вбудований read-only HTTP API (Hono)
+├── data-agent/             # ОКРЕМИЙ процес: A2A-сервіс лише на читання (зліпок за allowlist); не запускається, поки немає юніта
 │   ├── index.ts            # createApiApp (cors/health/auth/onError) + createApiServer
 │   ├── types.ts            # ApiDeps, ApiEnv (Hono Variables)
 │   ├── middleware/auth.ts  # Bearer → sha256 → api_tokens → c.set('telegramId')
@@ -2754,6 +2755,44 @@ submit сторінки до backend або паузу між сторінкам
 Повторний `recordEnrichFailure` на тому самому пиві скидає `review_class`/`review_note`/
 `reviewed_at` до `NULL` **лише коли `candidates_count` перетинає межу `0 ↔ >0`** — тоді рядок
 знову з'являється в тріажі; інакше класифікація зберігається (§3.13).
+
+### Data-agent — окремий процес (A2A, лише читання; у репо, ще не розгорнутий)
+
+Дизайн: `docs/superpowers/specs/2026-12/2026-12-01-autonomous-triage-fixer-design.md`. Точка входу —
+`src/data-agent/index.ts` (`dist/data-agent/index.js`); це **не** частина процесу бота й не
+стартує з ним. Юніта systemd ще немає (стадія 1б), тож у проді сервіс не працює.
+
+- **Призначення.** Вузький детермінований сервіс біля БД, без LLM, для агента, що чинить
+  `orphan-triage` issue ззовні прод-ноди. Виконує лише іменовані операції (skills); довільного SQL
+  і виконання коду викликача немає.
+- **БД.** Відкривається тільки через `openReadOnlyDb` (`readonly: true`); сервіс у `bot.db` не пише.
+- **Оточення.** Власна вузька схема (`src/data-agent/env.ts`): `DATA_AGENT_TOKEN` (≥ 32 символи),
+  `DATA_AGENT_PORT` (типово 3100), `DATA_AGENT_PUBLIC_URL`, `DATA_AGENT_STATE_DIR` (типово
+  `/var/lib/wbb-data-agent`), `DATABASE_PATH`, `LOG_LEVEL`. `loadEnv` бота не викликається:
+  Telegram-токена й ключів бота в цього процесу немає.
+- **Транспорт.** A2A v1.0 (`@a2a-js/sdk`, Express), биндинги JSON-RPC (`/a2a/jsonrpc`) і HTTP+JSON
+  (`/a2a/rest`); слухає `127.0.0.1`. Без токена відповідають лише `/healthz` і
+  `/.well-known/agent-card.json`; будь-який інший шлях і метод без чинного
+  `Authorization: Bearer <DATA_AGENT_TOKEN>` — `401 {"error":"unauthorized"}`. Порівняння токена — за
+  сталий час. Помилки віддаються фіксованим JSON без стека й шляхів.
+- **Skill `snapshot`.** Будує SQLite-зліпок **конструктивно з allowlist** таблиць і колонок
+  (`src/data-agent/snapshot-allowlist.ts`): `beers`, `beer_aliases`, `enrich_failures`, `match_links`,
+  `taps`, `tap_snapshots`, `pubs`, `legacy_orphan_dispositions`, `schema_version`. Колонка джерела,
+  якої немає в allowlist, — помилка побудови, не мовчазний пропуск: нова міграція на цих таблицях
+  мусить оновити allowlist у тому ж PR. Політика `replace` зберігає `NULL` і підставляє константу
+  замість непорожнього значення: `beers.untappd_id_source` → завжди `NULL`;
+  `legacy_orphan_dispositions.operator`/`reopening_operator` → `'redacted'`. Зліпок несе лише таблиці
+  й індекси (без тригерів) і не призначений для `migrate()`. Результат — gzip у
+  `<DATA_AGENT_STATE_DIR>/snapshots/<uuid>.db.gz` (зберігаються три найновіші), який віддає
+  `GET /files/snapshots/<uuid>`; артефакт задачі несе URL, `sha256`, розмір, версію схеми й кількість
+  рядків по таблицях.
+- **Тексти статусів** задач — лише фіксовані: `started`, `done`, `unknown skill`,
+  `skill failed: <id>`; тексту запиту й повідомлень винятків у відповіді немає.
+- **Клієнт** (`scripts/data-agent-client/`, `npm run data-agent -- snapshot --out <файл>`): шле токен
+  лише на origin з `DATA_AGENT_URL` (адреса з картки агента чи з артефакта на іншому origin —
+  відмова до запиту), редиректів не слідує, опитує задачу до дедлайну (15 хв), перевіряє `sha256`
+  **до** запису й пише файл атомарно. У хмарному середовищі справжній токен підставляє проксі, тож
+  без `DATA_AGENT_TOKEN` клієнт шле заглушку.
 
 ### Фонові джоби (node-cron, у процесі)
 | Джоба | Розклад | Призначення |
