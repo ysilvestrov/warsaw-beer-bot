@@ -7,12 +7,13 @@ import { fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES
 import type { SkillFile, SkillResult } from './client';
 
 const USAGE = [
+  'stdout is exactly one JSON line; use "npm run -s" so npm prints nothing of its own',
   'usage:',
-  '  npm run data-agent -- snapshot --out <file>',
-  '  npm run data-agent -- search --query <text>',
-  '  npm run data-agent -- hydrate --bids <n,n,...>',
-  '  npm run data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
-  '  npm run data-agent -- closeout --issue <n>',
+  '  npm run -s data-agent -- snapshot --out <file>',
+  '  npm run -s data-agent -- search --query <text>',
+  '  npm run -s data-agent -- hydrate --bids <n,n,...>',
+  '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
+  '  npm run -s data-agent -- closeout --issue <n>',
 ].join('\n');
 
 test.each([
@@ -28,37 +29,39 @@ test.each([
 });
 
 test.each([
-  ['no command', []],
-  ['unknown command', ['apply', '--out', '/tmp/s.db']],
-  ['an inherited property name as the command', ['constructor']],
-  ['snapshot without --out', ['snapshot']],
-  ['snapshot with an empty --out', ['snapshot', '--out', '']],
-  ['--out without a value', ['snapshot', '--out']],
-  ['an unknown flag', ['snapshot', '--out', '/tmp/s.db', '--force', '1']],
-  ['a flag of another command', ['closeout', '--issue', '7', '--limit', '5']],
-  ['a repeated flag', ['closeout', '--issue', '7', '--issue', '8']],
-  ['a positional argument', ['closeout', '7']],
-  ['search with an empty --query', ['search', '--query', '']],
-  ['search without --query', ['search']],
-  ['hydrate with an empty --bids', ['hydrate', '--bids', '']],
-  ['hydrate with an empty item', ['hydrate', '--bids', '5,,6']],
-  ['hydrate with a trailing comma', ['hydrate', '--bids', '5,6,']],
-  ['hydrate with duplicates', ['hydrate', '--bids', '5,6,5']],
-  ['hydrate with 51 bids', ['hydrate', '--bids', Array.from({ length: 51 }, (_, i) => i + 1).join(',')]],
-  ['hydrate with a zero bid', ['hydrate', '--bids', '0,5']],
-  ['hydrate with a non-numeric bid', ['hydrate', '--bids', '5,abc']],
-  ['adjudicate without --issue', ['adjudicate', '--limit', '5']],
-  ['a zero --issue', ['closeout', '--issue', '0']],
-  ['a negative --issue', ['closeout', '--issue', '-3']],
-  ['a non-numeric --issue', ['closeout', '--issue', 'abc']],
-  ['an exponent number', ['closeout', '--issue', '1e3']],
-  ['a signed number', ['closeout', '--issue', '+5']],
-  ['a decimal number', ['closeout', '--issue', '5.0']],
-  ['a number beyond the safe integers', ['closeout', '--issue', '9007199254740993']],
-  ['a zero --limit', ['adjudicate', '--issue', '5', '--limit', '0']],
-  ['a negative --after-beer-id', ['adjudicate', '--issue', '5', '--after-beer-id', '-1']],
-])('asks for usage on %s', (_name, argv) => {
-  expect(parseCliArgs(argv)).toEqual({ command: 'usage', reason: USAGE });
+  [[], 'missing command'],
+  [['apply', '--out', '/tmp/s.db'], 'unknown command: "apply"'],
+  [['constructor'], 'unknown command: "constructor"'],
+  [['x'.repeat(50)], `unknown command: "${'x'.repeat(40)}..."`],
+  [['snapshot', '--out', '/tmp/s.db', '--force', '1'], 'unknown flag for snapshot: --force'],
+  [['closeout', '--issue', '7', '--limit', '5'], 'unknown flag for closeout: --limit'],
+  [['closeout', '--issue', '7', '--issue', '8'], '--issue given more than once'],
+  [['snapshot', '--out'], '--out needs a value'],
+  [['snapshot'], 'missing required flag: --out'],
+  [['adjudicate', '--limit', '5'], 'missing required flag: --issue'],
+  [['closeout', '7'], 'unexpected argument: "7"'],
+  [['closeout', '--issue', '0'], '--issue must be a positive integer: "0"'],
+  [['closeout', '--issue', '-3'], '--issue must be a positive integer: "-3"'],
+  [['closeout', '--issue', 'abc'], '--issue must be a positive integer: "abc"'],
+  [['closeout', '--issue', '1e3'], '--issue must be a positive integer: "1e3"'],
+  [['closeout', '--issue', '+5'], '--issue must be a positive integer: "+5"'],
+  [['closeout', '--issue', '5.0'], '--issue must be a positive integer: "5.0"'],
+  [['closeout', '--issue', '9007199254740993'], '--issue must be a positive integer: "9007199254740993"'],
+  [['adjudicate', '--issue', '5', '--limit', '0'], '--limit must be a positive integer: "0"'],
+  [['adjudicate', '--issue', '5', '--after-beer-id', '-1'], '--after-beer-id must be a non-negative integer: "-1"'],
+  [['snapshot', '--out', ''], '--out must not be empty'],
+  [['search', '--query', ''], '--query must not be empty'],
+  [['search'], 'missing required flag: --query'],
+  [['hydrate', '--bids', ''], '--bids must be 1 to 50 comma-separated positive integers without repeats: ""'],
+  [['hydrate', '--bids', '5,,6'], '--bids must be 1 to 50 comma-separated positive integers without repeats: "5,,6"'],
+  [['hydrate', '--bids', '5,6,'], '--bids must be 1 to 50 comma-separated positive integers without repeats: "5,6,"'],
+  [['hydrate', '--bids', '5,6,5'], '--bids must be 1 to 50 comma-separated positive integers without repeats: "5,6,5"'],
+  [['hydrate', '--bids', '0,5'], '--bids must be 1 to 50 comma-separated positive integers without repeats: "0,5"'],
+  [['hydrate', '--bids', '5,abc'], '--bids must be 1 to 50 comma-separated positive integers without repeats: "5,abc"'],
+  [['hydrate', '--bids', Array.from({ length: 51 }, (_, i) => i + 1).join(',')],
+    '--bids must be 1 to 50 comma-separated positive integers without repeats: "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,1..."'],
+])('asks for usage on %j with the reason %j', (argv, reason) => {
+  expect(parseCliArgs(argv)).toEqual({ command: 'usage', reason });
 });
 
 test('the reasons map to their exit codes', () => {
@@ -290,5 +293,13 @@ test('a snapshot download failure is exit 1 and writes nothing', async () => {
 test('a usage error makes no request and prints the usage on stderr', async () => {
   const c = fakeClient(answer([{}]));
   const outcome = await runCommand(['hydrate', '--bids', '5,5'], c.deps);
-  expect({ outcome, calls: c.calls }).toEqual({ outcome: { exitCode: 2, stdout: null, stderr: [USAGE] }, calls: [] });
+  expect({ outcome, calls: c.calls }).toEqual({ outcome: { exitCode: 2, stdout: null, stderr: ['--bids must be 1 to 50 comma-separated positive integers without repeats: "5,5"', USAGE] }, calls: [] });
+});
+
+test('a data part that does not serialise is exit 1, not a printed undefined', async () => {
+  const c = fakeClient(answer([undefined]));
+  const outcome = await runCommand(['closeout', '--issue', '7'], c.deps);
+  expect(outcome).toEqual({
+    exitCode: 1, stdout: null, stderr: ['Error: data-agent: closeout returned a data part that is not JSON'],
+  });
 });

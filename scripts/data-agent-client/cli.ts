@@ -5,12 +5,13 @@ import { createDataAgentClient, type DataAgentClient, type SkillResult } from '.
 import type { RefusalReason } from '../../src/data-agent/skills/refusal';
 
 const USAGE = [
+  'stdout is exactly one JSON line; use "npm run -s" so npm prints nothing of its own',
   'usage:',
-  '  npm run data-agent -- snapshot --out <file>',
-  '  npm run data-agent -- search --query <text>',
-  '  npm run data-agent -- hydrate --bids <n,n,...>',
-  '  npm run data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
-  '  npm run data-agent -- closeout --issue <n>',
+  '  npm run -s data-agent -- snapshot --out <file>',
+  '  npm run -s data-agent -- search --query <text>',
+  '  npm run -s data-agent -- hydrate --bids <n,n,...>',
+  '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
+  '  npm run -s data-agent -- closeout --issue <n>',
 ].join('\n');
 
 export type CliArgs =
@@ -33,6 +34,13 @@ export const REFUSAL_EXIT_CODES: Record<RefusalReason, number> = {
 const MAX_BIDS = 50;
 const DIGITS = /^[0-9]+$/;
 
+/** A usage violation; its message is the one-line reason printed before the usage text. */
+class UsageError extends Error {}
+
+const MAX_SHOWN = 40;
+const shown = (text: string): string => JSON.stringify(text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text);
+const BIDS_RULE = '--bids must be 1 to 50 comma-separated positive integers without repeats';
+
 /** A plain decimal integer of at least `min`, or null. */
 function wholeNumber(text: string, min: number): number | null {
   if (!DIGITS.test(text)) return null;
@@ -40,10 +48,12 @@ function wholeNumber(text: string, min: number): number | null {
   return Number.isSafeInteger(n) && n >= min ? n : null;
 }
 
-function bidList(text: string): number[] | null {
+function bidList(text: string): number[] {
   const items = text.split(',').map((item) => wholeNumber(item, 1));
   const bids = items.filter((n): n is number => n !== null);
-  if (bids.length !== items.length || bids.length > MAX_BIDS || new Set(bids).size !== bids.length) return null;
+  if (bids.length !== items.length || bids.length > MAX_BIDS || new Set(bids).size !== bids.length) {
+    throw new UsageError(`${BIDS_RULE}: ${shown(text)}`);
+  }
   return bids;
 }
 
@@ -56,59 +66,63 @@ const COMMANDS: Record<string, Record<string, FlagSpec>> = {
   closeout: { '--issue': { required: true } },
 };
 
-/** Strict, order-independent flags: an unknown or repeated flag, or a flag without a value, gives null. */
-function readFlags(spec: Record<string, FlagSpec>, rest: string[]): Map<string, string> | null {
+/** Strict, order-independent flags; every violation is a UsageError naming what was wrong. */
+function readFlags(command: string, spec: Record<string, FlagSpec>, rest: string[]): Map<string, string> {
   const flags = new Map<string, string>();
-  if (rest.length % 2 !== 0) return null;
   for (let i = 0; i < rest.length; i += 2) {
     const name = rest[i];
-    if (!(name in spec) || flags.has(name)) return null;
+    if (!name.startsWith('--')) throw new UsageError(`unexpected argument: ${shown(name)}`);
+    if (!Object.hasOwn(spec, name)) throw new UsageError(`unknown flag for ${command}: ${name.slice(0, MAX_SHOWN)}`);
+    if (flags.has(name)) throw new UsageError(`${name} given more than once`);
+    if (i + 1 >= rest.length) throw new UsageError(`${name} needs a value`);
     flags.set(name, rest[i + 1]);
   }
   for (const [name, { required }] of Object.entries(spec)) {
-    if (required && !flags.has(name)) return null;
+    if (required && !flags.has(name)) throw new UsageError(`missing required flag: ${name}`);
   }
   return flags;
 }
 
-export function parseCliArgs(argv: string[]): CliArgs {
-  const usage: CliArgs = { command: 'usage', reason: USAGE };
+function parseArgs(argv: string[]): Exclude<CliArgs, { command: 'usage' }> {
   const [command, ...rest] = argv;
-  if (command === undefined || !Object.hasOwn(COMMANDS, command)) return usage;
-  const flags = readFlags(COMMANDS[command], rest);
-  if (flags === null) return usage;
-  const number = (flag: string, min: number): number | null | undefined => {
-    const text = flags.get(flag);
-    return text === undefined ? undefined : wholeNumber(text, min);
+  if (command === undefined) throw new UsageError('missing command');
+  if (!Object.hasOwn(COMMANDS, command)) throw new UsageError(`unknown command: ${shown(command)}`);
+  const flags = readFlags(command, COMMANDS[command], rest);
+  const text = (flag: string): string => flags.get(flag) ?? '';
+  const nonEmpty = (flag: string): string => {
+    if (text(flag).length === 0) throw new UsageError(`${flag} must not be empty`);
+    return text(flag);
+  };
+  const number = (flag: string, min: 0 | 1): number | undefined => {
+    if (!flags.has(flag)) return undefined;
+    const n = wholeNumber(text(flag), min);
+    if (n === null) throw new UsageError(`${flag} must be a ${min === 0 ? 'non-negative' : 'positive'} integer: ${shown(text(flag))}`);
+    return n;
   };
   switch (command) {
-    case 'snapshot': {
-      const out = flags.get('--out')!;
-      return out.length > 0 ? { command, out } : usage;
-    }
-    case 'search': {
-      const query = flags.get('--query')!;
-      return query.length > 0 ? { command, query } : usage;
-    }
-    case 'hydrate': {
-      const bids = bidList(flags.get('--bids')!);
-      return bids === null ? usage : { command, bids };
-    }
-    case 'closeout': {
-      const issue = number('--issue', 1);
-      return typeof issue === 'number' ? { command, issue } : usage;
-    }
+    case 'snapshot': return { command, out: nonEmpty('--out') };
+    case 'search': return { command, query: nonEmpty('--query') };
+    case 'hydrate': return { command, bids: bidList(text('--bids')) };
+    case 'closeout': return { command, issue: number('--issue', 1)! };
     default: {
-      const issue = number('--issue', 1);
+      const issue = number('--issue', 1)!;
       const limit = number('--limit', 1);
       const afterBeerId = number('--after-beer-id', 0);
-      if (typeof issue !== 'number' || limit === null || afterBeerId === null) return usage;
       return {
         command: 'adjudicate', issue,
         ...(limit === undefined ? {} : { limit }),
         ...(afterBeerId === undefined ? {} : { afterBeerId }),
       };
     }
+  }
+}
+
+export function parseCliArgs(argv: string[]): CliArgs {
+  try {
+    return parseArgs(argv);
+  } catch (err) {
+    if (err instanceof UsageError) return { command: 'usage', reason: err.message };
+    throw err;
   }
 }
 
@@ -202,7 +216,7 @@ const failure = (err: unknown): CommandOutcome => ({ exitCode: 1, stdout: null, 
 /** Runs one parsed command or usage failure. Never throws: a runtime failure is exit 1 with nothing on stdout. */
 export async function runCommand(argv: string[], deps: CommandDeps): Promise<CommandOutcome> {
   const args = parseCliArgs(argv);
-  if (args.command === 'usage') return { exitCode: 2, stdout: null, stderr: [args.reason] };
+  if (args.command === 'usage') return { exitCode: 2, stdout: null, stderr: [args.reason, USAGE] };
   try {
     const result = await deps.client.runSkill(payloadFor(args));
     if (result.refusal !== undefined) {
@@ -224,7 +238,9 @@ export async function runCommand(argv: string[], deps: CommandDeps): Promise<Com
     if (result.data.length !== 1) {
       throw new Error(`data-agent: ${args.command} returned ${result.data.length} data parts, expected 1`);
     }
-    return { exitCode: 0, stdout: JSON.stringify(result.data[0]), stderr: [] };
+    const line: unknown = JSON.stringify(result.data[0]);
+    if (typeof line !== 'string') throw new Error(`data-agent: ${args.command} returned a data part that is not JSON`);
+    return { exitCode: 0, stdout: line, stderr: [] };
   } catch (err) {
     return failure(err);
   }
@@ -232,7 +248,7 @@ export async function runCommand(argv: string[], deps: CommandDeps): Promise<Com
 
 async function main(argv: string[]): Promise<number> {
   const args = parseCliArgs(argv);
-  if (args.command === 'usage') { console.error(args.reason); return 2; }
+  if (args.command === 'usage') { console.error(`${args.reason}\n${USAGE}`); return 2; }
   const baseUrl = process.env.DATA_AGENT_URL;
   if (!baseUrl) { console.error('DATA_AGENT_URL is not set'); return 2; }
   // In the cloud the proxy attaches the real bearer and overrides this header (spec probe П5),
