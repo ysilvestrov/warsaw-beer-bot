@@ -154,11 +154,32 @@ test('two runs give equal objects and byte-identical files', async () => {
   expect(readFileSync(join(dir, 'b.json')).equals(readFileSync(join(dir, 'a.json')))).toBe(true);
 });
 
-test('the file lists results in ascending numeric id order and ends with a newline', async () => {
-  const { snapshotPath } = await fixture();
-  const text = formatLinksReplay(await replayLinks(snapshotPath));
-  expect([text.slice(-2), text.indexOf('"7"') < text.indexOf('"10"'), text.indexOf('"11"') < text.indexOf('"100"')])
-    .toEqual(['}\n', true, true]);
+test('the file form pins field order, numeric key order, two-space indent and a trailing newline', () => {
+  const text = formatLinksReplay({
+    snapshotSha256: 'ab'.repeat(32),
+    snapshotSchemaVersion: 51,
+    codeSchemaHead: 52,
+    counts: { replayed: 4, pinned: 0, noTapRow: 1, emptyRef: 2 },
+    results: { 100: 3, 11: 'drop', 7: null, 10: 42 },
+  });
+  expect(text).toBe(`{
+  "snapshotSha256": "${'ab'.repeat(32)}",
+  "snapshotSchemaVersion": 51,
+  "codeSchemaHead": 52,
+  "counts": {
+    "replayed": 4,
+    "pinned": 0,
+    "noTapRow": 1,
+    "emptyRef": 2
+  },
+  "results": {
+    "7": null,
+    "10": 42,
+    "11": "drop",
+    "100": 3
+  }
+}
+`);
 });
 
 test('a missing snapshot file fails instead of being created', async () => {

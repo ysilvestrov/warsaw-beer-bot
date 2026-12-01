@@ -1,13 +1,14 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { main, parseReplayArgs, runCli, writeFileAtomic, type CliDeps } from './cli';
 import type { LinksReplay } from './links';
 
 const USAGE = [
+  'stdout is exactly one JSON line; use "npm run -s" so npm prints nothing of its own',
   'usage:',
-  '  npm run replay:links -- --snapshot <file> --out <file>',
-  '  npm run replay:diff -- --before <file> --after <file>',
+  '  npm run -s replay:links -- --snapshot <file> --out <file>',
+  '  npm run -s replay:diff -- --before <file> --after <file>',
 ].join('\n');
 
 const SHA = 'ab'.repeat(32);
@@ -110,6 +111,32 @@ test('a failing replay exits 1, prints nothing on stdout and writes no file', as
     replay: async () => { throw new Error('no such table: taps'); },
   }));
   expect([outcome, existsSync(out)]).toEqual([{ exitCode: 1, stdout: null, stderr: ['Error: no such table: taps'] }, false]);
+});
+
+test.each([
+  ['the same spelling', (snap: string) => snap],
+  ['a relative spelling of the same path', (snap: string) => relative(process.cwd(), snap)],
+])('links refuses --out naming the snapshot file (%s): exit 2, nothing written', async (_name, outFor) => {
+  const snap = join(scratch(), 'snap.db');
+  writeFileSync(snap, 'snapshot bytes');
+  const replayed: string[] = [];
+  const outcome = await runCli(['links', '--snapshot', snap, '--out', outFor(snap)], deps({
+    replay: async (path) => { replayed.push(path); return sample(); },
+  }));
+  expect({ outcome, replayed, bytes: readFileSync(snap, 'utf8') }).toEqual({
+    outcome: { exitCode: 2, stdout: null, stderr: [`--out must not be the snapshot file\n${USAGE}`] },
+    replayed: [],
+    bytes: 'snapshot bytes',
+  });
+});
+
+test('diff that compared nothing says so on stderr and still exits 0', async () => {
+  const paths = twoFiles(sample({ results: {} }), sample({ results: {} }));
+  expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
+    exitCode: 0,
+    stdout: '{"compared":0,"changed":0,"onlyInBefore":0,"onlyInAfter":0}',
+    stderr: ['replay: nothing was compared — 0 replayable links; this result proves nothing'],
+  });
 });
 
 test('usage exits 2 with nothing on stdout', async () => {

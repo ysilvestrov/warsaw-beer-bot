@@ -1,11 +1,14 @@
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { formatLinksReplay, replayLinks, type LinkAnswer, type LinksReplay } from './links';
 import { diffLinks } from './diff';
 
+// Without -s npm prints its own header lines on stdout before the JSON line.
 const USAGE = [
+  'stdout is exactly one JSON line; use "npm run -s" so npm prints nothing of its own',
   'usage:',
-  '  npm run replay:links -- --snapshot <file> --out <file>',
-  '  npm run replay:diff -- --before <file> --after <file>',
+  '  npm run -s replay:links -- --snapshot <file> --out <file>',
+  '  npm run -s replay:diff -- --before <file> --after <file>',
 ].join('\n');
 
 export type ReplayArgs =
@@ -31,9 +34,11 @@ export function parseReplayArgs(argv: string[]): ReplayArgs {
     if (!spec.includes(name) || flags.has(name) || value.length === 0) return usage;
     flags.set(name, value);
   }
-  return command === 'links'
-    ? { command, snapshot: flags.get('--snapshot')!, out: flags.get('--out')! }
-    : { command: 'diff', before: flags.get('--before')!, after: flags.get('--after')! };
+  if (command === 'diff') return { command, before: flags.get('--before')!, after: flags.get('--after')! };
+  const [snapshot, out] = [flags.get('--snapshot')!, flags.get('--out')!];
+  // The atomic write would replace the evidence itself with its own answer.
+  if (resolve(snapshot) === resolve(out)) return { command: 'usage', reason: `--out must not be the snapshot file\n${USAGE}` };
+  return { command: 'links', snapshot, out };
 }
 
 export function writeFileAtomic(path: string, data: string): void {
@@ -98,6 +103,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<CliOutcome>
     const after = parseReplayFile(args.after, deps.readFile(args.after).toString('utf8'));
     const diff = diffLinks(before, after);
     const stderr = [
+      ...(diff.compared === 0 ? ['replay: nothing was compared — 0 replayable links; this result proves nothing'] : []),
       ...diff.changed.map((c) => `changed ${c.id}: ${show(c.before)} -> ${show(c.after)}`),
       ...diff.onlyInBefore.map((id) => `only in before ${id}: ${show(before.results[id])}`),
       ...diff.onlyInAfter.map((id) => `only in after ${id}: ${show(after.results[id])}`),
