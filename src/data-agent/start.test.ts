@@ -79,10 +79,10 @@ test('crash leftovers in the snapshot directory are swept before the service lis
 });
 
 // The one pin of the production skill list (it grows with each skill a task adds).
-test('the production skill list is snapshot and search', async () => {
+test('the production skill list is adjudicate, closeout, search and snapshot', async () => {
   const agent = await startDataAgent(env(), log);
   const port = (agent.server.address() as AddressInfo).port;
   const card = await (await fetch(`http://127.0.0.1:${port}/.well-known/agent-card.json`)).json() as { skills: { id: string }[] };
   await agent.close();
-  expect(card.skills.map((s) => s.id)).toEqual(['snapshot', 'search']);
+  expect(card.skills.map((s) => s.id).sort()).toEqual(['adjudicate', 'closeout', 'search', 'snapshot']);
 });

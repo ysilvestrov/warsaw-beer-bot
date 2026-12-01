@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { createWriteStream, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -12,13 +12,18 @@ import { z } from 'zod';
 import { openReadOnlyDb } from '../../src/data-agent/db';
 import { createDataAgentApp } from '../../src/data-agent/server';
 import { startDataAgent } from '../../src/data-agent/start';
+import { adjudicateSkill, type AdjudicateInput } from '../../src/data-agent/skills/adjudicate-skill';
 import type { SkillDef } from '../../src/data-agent/skills/registry';
 import { searchSkill, type SearchInput } from '../../src/data-agent/skills/search-skill';
 import { snapshotSkill, type OpenWrite } from '../../src/data-agent/skills/snapshot-skill';
 import { createSearchBudget } from '../../src/data-agent/search-budget';
 import { createUntappdGate } from '../../src/data-agent/untappd-gate';
+import { createVerdictStore } from '../../src/data-agent/verdict-store';
+import { CANARY_QUERY } from '../../src/jobs/enrich-orphans';
 import type { HydratedBeer, SearchResult } from '../../src/sources/untappd/search';
 import { openDb } from '../../src/storage/db';
+import { recordEnrichFailure, setEnrichFailureReview } from '../../src/storage/enrich_failures';
+import { seedBeer } from '../../src/storage/seed-beer.testing';
 import { migrate } from '../../src/storage/schema';
 import { downloadFile, runSkill } from './client';
 import { remoteSearchFor } from './remote-search';
@@ -36,7 +41,8 @@ const thrower: SkillDef<Record<string, never>> = {
 };
 
 async function start(opts: {
-  stateDir?: string; publicUrl?: string; extraSkills?: (SkillDef<Record<string, never>> | SkillDef<SearchInput>)[];
+  stateDir?: string; publicUrl?: string;
+  extraSkills?: (SkillDef<Record<string, never>> | SkillDef<SearchInput> | SkillDef<AdjudicateInput>)[];
   openWrite?: OpenWrite;
 } = {}) {
   // A file source, as in production: every snapshot opens its own read-only connection to it.
@@ -212,6 +218,50 @@ describe('remote search through the real server', () => {
     const error = await second;
     await closeServer(agent.server);
     expect(error).toEqual(new Error('data-agent: search refused: budget_exhausted'));
+  });
+});
+
+test('adjudicate through the real server returns a UUID verdict id whose file is in the state directory', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'wbb-agent-'));
+  // The source database must hold the issue's row before the read-only handles open on it.
+  const dbPath = join(mkdtempSync(join(tmpdir(), 'wbb-agent-adj-')), 'bot.db');
+  const writer = openDb(dbPath);
+  migrate(writer);
+  const beerId = seedBeer(writer, {
+    untappd_id: null, name: 'Still unknown', brewery: 'Mad Brew', style: null, abv: null,
+    rating_global: null, normalized_name: 'still unknown', normalized_brewery: 'mad brew',
+  });
+  recordEnrichFailure(writer, {
+    beer_id: beerId, brewery: 'Mad Brew', name: 'Still unknown', search_url: '', source_url: '',
+    outcome: 'not_found', candidates_count: 0, candidates_summary: '', at: '2026-11-30T08:00:00Z',
+  });
+  expect(setEnrichFailureReview(writer, beerId, 'matcher_bug', 'note', '2026-11-30T08:01:00Z', 697)).toBe('written');
+  writer.close();
+  const db = openReadOnlyDb(dbPath);
+  // A fake upstream: the canary finds one beer, everything else finds nothing.
+  const canaryHit: SearchResult = { bid: 4473, beer_name: 'Guinness Draught', brewery_name: 'Guinness', style: null, abv: 4.2, global_rating: 3.6 };
+  const upstream = {
+    search: async (q: string) => (q === CANARY_QUERY ? [canaryHit] : []),
+    hydrateByBid: async () => new Map<number, HydratedBeer | null>(),
+  };
+  const gate = createUntappdGate({
+    upstream, db, pauseMs: 0, budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-agent-budget-')), 100),
+  });
+  const skill = adjudicateSkill({
+    db, gate, store: createVerdictStore(stateDir), log: pino({ level: 'silent' }), sleep: async () => {},
+  });
+  const agent = await start({ stateDir, extraSkills: [skill] });
+  const result = await runSkill(agent.base, TOKEN, { skill: 'adjudicate', issue: 697 }, { pollMs: 20 });
+  await closeServer(agent.server);
+  const value = result.data[0] as { verdictId: string; tally: Record<string, number> };
+  expect({
+    state: result.state, data: result.data.length, files: result.files,
+    uuid: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.verdictId),
+    tally: value.tally,
+    onDisk: existsSync(join(stateDir, 'verdicts', `${value.verdictId}.json`)),
+  }).toEqual({
+    state: 'TASK_STATE_COMPLETED', data: 1, files: [], uuid: true,
+    tally: { rescued: 0, unrescued: 1, inconclusive: 0, already_marked: 0 }, onDisk: true,
   });
 });
 
