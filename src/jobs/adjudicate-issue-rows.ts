@@ -81,6 +81,10 @@ export interface ProbeDeps {
   limit?: number;
   // Лише рядки з `beer_id > afterBeerId` (курсор сторінки data-agent-а); undefined — як завжди.
   afterBeerId?: number;
+  // Питається перед кожним рядком, який піде в лукап (не перед `already_marked` — той нічого не
+  // коштує). `false` — ітерація зупиняється: недосягнуті рядки просто відсутні у файлі, а
+  // закривна канарка біжить як завжди. Без хука — як завжди.
+  beforeRow?: () => boolean;
   now?: () => Date;
 }
 
@@ -164,6 +168,7 @@ export async function probeIssueRows(
       verdicts.push({ ...base, verdict: 'already_marked' });
       continue;
     }
+    if (deps.beforeRow !== undefined && !deps.beforeRow()) break;
     const outcome = await deps.lookup({ brewery: row.brewery, name: row.name, abv: row.abv });
     await sleep(sleepMs);
     if (outcome.kind === 'matched') {

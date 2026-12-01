@@ -33,13 +33,15 @@ const ATAK: SearchResult = {
 // finds nothing. Every query is recorded. No test reaches Untappd.
 function fakeUpstream(canary: SearchResult[] = [GUINNESS]) {
   const queries: string[] = [];
-  const state: { failing: boolean; onQuery?: (q: string) => void } = { failing: false };
+  // onQuery: every query, after the gate took its slot; onRowQuery: a row's lookup only.
+  const state: { failing: boolean; onQuery?: (q: string) => void; onRowQuery?: () => void } = { failing: false };
   const upstream: HydratingSearch = {
     search: async (q) => {
       queries.push(q);
       state.onQuery?.(q);
       if (state.failing) throw new Error('upstream down');
       if (q === CANARY_QUERY) return canary;
+      state.onRowQuery?.();
       return q.toLowerCase().includes('atak') ? [ATAK] : [];
     },
     hydrateByBid: async () => new Map<number, HydratedBeer | null>(),
@@ -217,17 +219,56 @@ test('a shared circuit that opens after the probe\'s own check refuses the canar
     .toEqual({ outcome: { kind: 'refused', reason: 'circuit_open' }, stored: [] });
 });
 
-test('a real budget that runs out mid-run refuses the closing canary: refused as budget_exhausted, nothing stored', async () => {
-  // Four slots, one call a row: the run affords both rows. But another caller (no reserve keeps
-  // it out) takes a search slot with each upstream call, so after the first row the day is spent:
-  // the second row and the closing canary are refused by the gate.
-  const f = fixture({ budget: 4, callsPerRow: 1 });
-  f.upstreamState.onQuery = () => { f.budget.tryConsume('search', NOW); };
-  expect({ outcome: await f.dispatch({ issue: 697 }), stored: f.stored(), queries: f.queries, file: JSON.parse(f.budgetFile()) })
-    .toEqual({
-      outcome: { kind: 'refused', reason: 'budget_exhausted' }, stored: [], queries: [CANARY_QUERY, 'Pinta Atak Chmielu'],
-      file: { day: '2026-12-01', used: { search: 2, adjudicate: 2 } },
-    });
+test('a search caller draining the unreserved day mid-run stops the run early; it is stored, not discarded', async () => {
+  // Daily 20, reserve 4, 2 calls a row: affords 9 rows. With the first row's search another caller
+  // takes every search slot it can (16), leaving adjudicate 2 < 2 + 1: the run stops before the
+  // second row and the closing canary takes one of the two.
+  const f = fixture({ budget: 20, reserve: 4, callsPerRow: 2, seed: (w) => { addLinkedRow(w, 'Mad Brew', 'Third row', null); } });
+  f.upstreamState.onRowQuery = () => { for (let i = 0; i < 20; i += 1) f.budget.tryConsume('search', NOW); };
+  const data = completedData(await f.dispatch({ issue: 697 }));
+  expect({
+    ids: f.probedIds(data.verdictId), rowsTotal: data.rowsTotal, probed: data.probed, next: data.nextAfterBeerId,
+    budgetRemaining: data.budgetRemaining, file: JSON.parse(f.budgetFile()), queries: f.queries, stored: f.stored().length,
+  }).toEqual({
+    ids: [f.ids.atak], rowsTotal: 3, probed: 1, next: f.ids.atak,
+    budgetRemaining: { search: 0, adjudicate: 1 }, file: { day: '2026-12-01', used: { search: 16, adjudicate: 3 } },
+    queries: [CANARY_QUERY, 'Pinta Atak Chmielu', CANARY_QUERY], stored: 1,
+  });
+});
+
+test('rows that cost more calls than budgeted stop the run while the closing canary still has its slot', async () => {
+  // Daily 11, 2 calls a row budgeted, each row really costs 3 (its search and two more): affords
+  // 4 rows up front. Before each row the gate must still hold 3; before the fourth only 1 is left,
+  // so the run stops and the closing canary takes that last slot.
+  const added: number[] = [];
+  const f = fixture({
+    budget: 11, callsPerRow: 2,
+    seed: (w) => { added.push(addLinkedRow(w, 'Mad Brew', 'Third row', null), addLinkedRow(w, 'Mad Brew', 'Fourth row', null)); },
+  });
+  f.upstreamState.onRowQuery = () => { f.budget.tryConsume('adjudicate', NOW); f.budget.tryConsume('adjudicate', NOW); };
+  const seen: number[] = [];
+  f.upstreamState.onQuery = () => { seen.push(f.budget.remaining(NOW).adjudicate); };
+  const data = completedData(await f.dispatch({ issue: 697 }));
+  expect({
+    ids: f.probedIds(data.verdictId), rowsTotal: data.rowsTotal, probed: data.probed, next: data.nextAfterBeerId,
+    seen, file: JSON.parse(f.budgetFile()), budgetRemaining: data.budgetRemaining,
+  }).toEqual({
+    ids: [f.ids.atak, f.ids.unknown, added[0]], rowsTotal: 4, probed: 3, next: added[0],
+    // Left after each call's slot: the closing canary (last) found exactly one.
+    seen: [10, 9, 6, 3, 0],
+    file: { day: '2026-12-01', used: { search: 0, adjudicate: 11 } }, budgetRemaining: { search: 0, adjudicate: 0 },
+  });
+});
+
+test('a refused closing canary still discards the run: the shared circuit opens before it', async () => {
+  // The budget hook cannot prevent this one: the first row's search opens the bot's circuit, the
+  // second row's lookup and the closing canary are refused by the gate.
+  const f = fixture();
+  f.upstreamState.onRowQuery = () => {
+    f.write((w) => setJobState(w, 'untappd_circuit_open_until', new Date(NOW.getTime() + 60_000).toISOString()));
+  };
+  expect({ outcome: await f.dispatch({ issue: 697 }), stored: f.stored(), queries: f.queries })
+    .toEqual({ outcome: { kind: 'refused', reason: 'circuit_open' }, stored: [], queries: [CANARY_QUERY, 'Pinta Atak Chmielu'] });
 });
 
 test('limit probes only the first rows of the issue and names the cursor for the rest', async () => {
@@ -243,11 +284,42 @@ test('a limit of exactly 200 is accepted', async () => {
   expect(completedData(outcome).summary).toBe('probed 2 rows for issue 697: 1 rescued / 1 unrescued / 0 inconclusive / 0 already marked');
 });
 
-test('an issue with no rows completes with an empty tally and still stores its file', async () => {
-  const f = fixture();
-  const data = completedData(await f.dispatch({ issue: 698 }));
-  expect({ tally: data.tally, rowsTotal: data.rowsTotal, probed: data.probed, next: data.nextAfterBeerId, stored: f.stored().length })
-    .toEqual({ tally: { rescued: 0, unrescued: 0, inconclusive: 0, already_marked: 0 }, rowsTotal: 0, probed: 0, next: null, stored: 1 });
+describe('an empty page costs nothing', () => {
+  // One search slot spent first, so the budget file exists and its bytes can be compared.
+  const spendOne = (b: SearchBudget) => { b.tryConsume('search', NOW); };
+  const empty = (issue: number, budgetRemaining: BudgetRemaining) => ({
+    kind: 'completed',
+    parts: [{
+      content: {
+        $case: 'data',
+        value: {
+          verdictId: null, issue, probedAt: null, tally: { rescued: 0, unrescued: 0, inconclusive: 0, already_marked: 0 },
+          summary: 'no rows to probe', rowsTotal: 0, probed: 0, nextAfterBeerId: null, budgetRemaining,
+        },
+      },
+      metadata: undefined, filename: '', mediaType: 'application/json',
+    }],
+  });
+
+  test('an issue with no rows: completed, no call, nothing stored, the budget file unchanged', async () => {
+    const f = fixture({ spend: spendOne });
+    const before = f.budgetFile();
+    expect({ outcome: await f.dispatch({ issue: 698 }), queries: f.queries, stored: f.stored(), file: f.budgetFile() })
+      .toEqual({ outcome: empty(698, { search: 99, adjudicate: 99 }), queries: [], stored: [], file: before });
+  });
+
+  test('a cursor on the last row: the same empty answer', async () => {
+    const f = fixture({ spend: spendOne });
+    const before = f.budgetFile();
+    expect({ outcome: await f.dispatch({ issue: 697, afterBeerId: f.ids.unknown }), queries: f.queries, stored: f.stored(), file: f.budgetFile() })
+      .toEqual({ outcome: empty(697, { search: 99, adjudicate: 99 }), queries: [], stored: [], file: before });
+  });
+
+  test('an empty page is answered as done even when the budget could not afford a row', async () => {
+    const f = fixture({ budget: 10, spend: spendOne });
+    expect({ outcome: await f.dispatch({ issue: 698 }), queries: f.queries })
+      .toEqual({ outcome: empty(698, { search: 9, adjudicate: 9 }), queries: [] });
+  });
 });
 
 test.each([

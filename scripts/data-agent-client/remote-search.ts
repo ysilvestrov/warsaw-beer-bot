@@ -35,13 +35,15 @@ const Hydrated: z.ZodType<HydratedBeer> = z.object({
   brewery_alias: z.array(z.string()),
 });
 
-// The budget each class has left after the call. Validated as part of the answer's shape; a
-// BeerSearch has nowhere to return it, so it goes no further than here.
-const BudgetRemaining = z.strictObject({ search: z.number().int().min(0), adjudicate: z.number().int().min(0) });
-const SearchAnswer = z.tuple([z.strictObject({ results: z.array(Result), budgetRemaining: BudgetRemaining })]);
-const HydrateAnswer = z.tuple([z.strictObject({
+// The budget each class has left after the call: a BeerSearch has nowhere to return it, so it goes
+// no further than here. The answer is read tolerantly, because server and client versions skew (the
+// server deploys at merge, the client runs from the agent's branch): unknown keys are ignored and
+// budgetRemaining may be absent; only what is present is validated, and results/beers in full.
+const BudgetRemaining = z.object({ search: z.number().int().min(0), adjudicate: z.number().int().min(0) });
+const SearchAnswer = z.tuple([z.object({ results: z.array(Result), budgetRemaining: BudgetRemaining.optional() })]);
+const HydrateAnswer = z.tuple([z.object({
   beers: z.array(z.tuple([z.number().int().positive(), Hydrated.nullable()])),
-  budgetRemaining: BudgetRemaining,
+  budgetRemaining: BudgetRemaining.optional(),
 })]);
 
 export type SkillCall = (payload: Record<string, unknown>) => Promise<SkillResult>;

@@ -341,3 +341,70 @@ describe('probeIssueRows with afterBeerId, and countIssueRows', () => {
     expect(countIssueRows(mixed(), 577)).toBe(1);
   });
 });
+
+// Harness B fix round 1: the data-agent stops a run while the closing canary can still be paid for.
+describe('probeIssueRows with beforeRow', () => {
+  const noSleep = async () => {};
+  const NOW = () => new Date('2026-12-01T09:00:00Z');
+  const verdictsOf = (out: ProbeOutcome) =>
+    (out as Extract<ProbeOutcome, { status: 'ok' }>).file.verdicts.map((v) => [v.beer_id, v.verdict]);
+  function threeRows(then: (db: ReturnType<typeof fresh>) => void = () => {}) {
+    const db = fresh();
+    for (const id of [1, 2, 3]) orphanWithIssue(db, id, 576);
+    then(db);
+    return db;
+  }
+
+  it('without the hook every row is probed, as before', async () => {
+    const lookup = vi.fn(notFound);
+    const out = await probeIssueRows({ db: threeRows(), log, lookup, canary: okCanary, sleep: noSleep, now: NOW }, 576);
+    expect({ verdicts: verdictsOf(out), lookups: lookup.mock.calls.length })
+      .toEqual({ verdicts: [[1, 'unrescued'], [2, 'unrescued'], [3, 'unrescued']], lookups: 3 });
+  });
+
+  it('a hook that answers false before the second row stops there; the closing canary still runs', async () => {
+    const lookup = vi.fn(notFound);
+    const canary = vi.fn(okCanary);
+    const beforeRow = vi.fn(() => false).mockReturnValueOnce(true);
+    const out = await probeIssueRows({ db: threeRows(), log, lookup, canary, beforeRow, sleep: noSleep, now: NOW }, 576);
+    expect({
+      status: out.status, verdicts: verdictsOf(out), lookups: lookup.mock.calls.length,
+      hookCalls: beforeRow.mock.calls.length, canaries: canary.mock.calls.length,
+    }).toEqual({ status: 'ok', verdicts: [[1, 'unrescued']], lookups: 1, hookCalls: 2, canaries: 2 });
+  });
+
+  it('a stop before the first row is an ok run with an empty file', async () => {
+    const lookup = vi.fn(notFound);
+    const out = await probeIssueRows(
+      { db: threeRows(), log, lookup, canary: okCanary, beforeRow: () => false, sleep: noSleep, now: NOW }, 576,
+    );
+    expect({ out, lookups: lookup.mock.calls.length }).toEqual({
+      out: { status: 'ok', file: { issue: 576, probed_at: '2026-12-01T09:00:00.000Z', verdicts: [] } }, lookups: 0,
+    });
+  });
+
+  it('a closing canary that fails after a stop still discards the run', async () => {
+    const canary = vi.fn(async () => false).mockResolvedValueOnce(true);
+    const out = await probeIssueRows(
+      { db: threeRows(), log, lookup: notFound, canary, beforeRow: () => false, sleep: noSleep }, 576,
+    );
+    expect(out).toEqual({ status: 'canary_failed', at: 'after' });
+  });
+
+  it('is never asked about an already-marked row, which costs nothing', async () => {
+    const beforeRow = vi.fn(() => true);
+    const out = await probeIssueRows(
+      { db: threeRows((db) => markUnrescued(db, 1, 576, '2026-09-01T00:00:00Z')), log, lookup: notFound, canary: okCanary, beforeRow, sleep: noSleep }, 576,
+    );
+    expect({ verdicts: verdictsOf(out), hookCalls: beforeRow.mock.calls.length })
+      .toEqual({ verdicts: [[1, 'already_marked'], [2, 'unrescued'], [3, 'unrescued']], hookCalls: 2 });
+  });
+
+  it('an already-marked row after the stop is not reported either: iteration has ended', async () => {
+    const db = fresh();
+    for (const id of [1, 2]) orphanWithIssue(db, id, 576);
+    markUnrescued(db, 2, 576, '2026-09-01T00:00:00Z');
+    const out = await probeIssueRows({ db, log, lookup: notFound, canary: okCanary, beforeRow: () => false, sleep: noSleep }, 576);
+    expect(verdictsOf(out)).toEqual([]);
+  });
+});

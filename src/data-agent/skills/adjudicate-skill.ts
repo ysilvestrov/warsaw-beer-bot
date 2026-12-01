@@ -7,7 +7,8 @@ import { CANARY_QUERY } from '../../jobs/enrich-orphans';
 import type { DB } from '../../storage/db';
 import { GateRefused, type GateRefusal, type UntappdGate } from '../untappd-gate';
 import type { VerdictStore } from '../verdict-store';
-import type { SkillDef } from './registry';
+import type { BudgetRemaining } from '../search-budget';
+import type { SkillDef, SkillOutcome } from './registry';
 
 const MAX_ROWS = 200;
 // The opening and the closing canary: two gate calls every run spends besides its rows.
@@ -22,6 +23,24 @@ const Input = z.strictObject({
 
 export type AdjudicateInput = z.infer<typeof Input>;
 
+/** The data part of a completed run. An empty page has no verdict file: id and time are null. */
+export interface AdjudicateAnswer {
+  verdictId: string | null;
+  issue: number;
+  probedAt: string | null;
+  tally: ReturnType<typeof tallyVerdicts>;
+  summary: string;
+  rowsTotal: number;
+  probed: number;
+  nextAfterBeerId: number | null;
+  budgetRemaining: BudgetRemaining;
+}
+
+const answer = (value: AdjudicateAnswer): SkillOutcome => ({
+  kind: 'completed',
+  parts: [{ content: { $case: 'data', value }, metadata: undefined, filename: '', mediaType: 'application/json' }],
+});
+
 /**
  * Live-probes the rows of one issue with the deployed matcher, as `npm run adjudicate -- --issue`
  * does (scripts/adjudicate-runner.ts), and keeps the verdict file on the server: the caller gets
@@ -35,9 +54,12 @@ export type AdjudicateInput = z.infer<typeof Input>;
  *
  * The run is charged to the `adjudicate` budget class (which alone may use the day's reserve) and
  * sized up front to what that class has left: `callsPerRow` gate calls a row, after the two
- * canaries. A run that cannot afford one row is refused as `budget_exhausted` before any call. A
- * row that costs more than `callsPerRow` can still run the budget out mid-run; then the rules above
- * apply. The issue is paged by `beer_id`: `nextAfterBeerId` names where the next run starts, and a
+ * canaries. A run that cannot afford one row is refused as `budget_exhausted` before any call.
+ * Before each row it looks again and stops unless a row and the closing canary still fit
+ * (`callsPerRow + 1`): a concurrent `search` that takes the unreserved slots, or rows dearer than
+ * budgeted, end the run early and it is stored with the rows it reached. Only a row dearer than
+ * `callsPerRow` right before the end can still take the canary's slot; then the rules above apply.
+ * An empty page (no rows after the cursor) is answered as done with no call and no file. The issue is paged by `beer_id`: `nextAfterBeerId` names where the next run starts, and a
  * row that disappears between two runs moves no other row across the cursor.
  */
 export function adjudicateSkill(deps: {
@@ -59,11 +81,18 @@ export function adjudicateSkill(deps: {
     input: Input,
     maxConcurrent: 1,
     run: async (input) => {
+      // The same filter and cursor as the probe's own row query (one definition, in the job).
+      const rowsTotal = countIssueRows(deps.db, input.issue, input.afterBeerId);
+      // Before the budget check: a caller paging to the end learns it is done, whatever is left.
+      if (rowsTotal === 0) {
+        return answer({
+          verdictId: null, issue: input.issue, probedAt: null, tally: tallyVerdicts([]), summary: 'no rows to probe',
+          rowsTotal: 0, probed: 0, nextAfterBeerId: null, budgetRemaining: deps.gate.remaining(),
+        });
+      }
       const search = deps.gate.forClass('adjudicate');
       const allowed = Math.floor((deps.gate.remaining().adjudicate - CANARY_CALLS) / deps.callsPerRow);
       if (allowed < 1) return { kind: 'refused', reason: 'budget_exhausted' };
-      // The same filter and cursor as the probe's own row query (one definition, in the job).
-      const rowsTotal = countIssueRows(deps.db, input.issue, input.afterBeerId);
       // Why a canary failed, when the gate refused it: "stop for now" (budget spent, circuit open)
       // must not read as "Untappd search is broken". One run's own; only the canary records it, so
       // a refused lookup stays an `inconclusive` row of a run that may still be stored.
@@ -80,6 +109,8 @@ export function adjudicateSkill(deps: {
         db: deps.db, log: deps.log, breaker, canary,
         lookup: (beer) => lookupBeer({ ...beer, search }),
         limit: Math.min(input.limit ?? MAX_ROWS, allowed), afterBeerId: input.afterBeerId,
+        // A row and the closing canary must still fit; otherwise stop here and keep what was probed.
+        beforeRow: () => deps.gate.remaining().adjudicate >= deps.callsPerRow + 1,
         now: deps.now, sleep: deps.sleep,
       }, input.issue);
       if (out.status === 'circuit_open') return { kind: 'refused', reason: 'circuit_open' };
@@ -92,19 +123,10 @@ export function adjudicateSkill(deps: {
       const last = probed > 0 ? out.file.verdicts[probed - 1].beer_id : null;
       const nextAfterBeerId = last !== null && countIssueRows(deps.db, input.issue, last) > 0 ? last : null;
       deps.log.info({ issue: out.file.issue, verdictId, tally }, 'data-agent: adjudicate verdict file stored');
-      return {
-        kind: 'completed',
-        parts: [{
-          content: {
-            $case: 'data',
-            value: {
-              verdictId, issue: out.file.issue, probedAt: out.file.probed_at, tally, summary: summarizeProbe(out.file),
-              rowsTotal, probed, nextAfterBeerId, budgetRemaining: deps.gate.remaining(),
-            },
-          },
-          metadata: undefined, filename: '', mediaType: 'application/json',
-        }],
-      };
+      return answer({
+        verdictId, issue: out.file.issue, probedAt: out.file.probed_at, tally, summary: summarizeProbe(out.file),
+        rowsTotal, probed, nextAfterBeerId, budgetRemaining: deps.gate.remaining(),
+      });
     },
   };
 }

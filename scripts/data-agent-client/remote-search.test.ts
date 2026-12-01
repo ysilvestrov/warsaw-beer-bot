@@ -69,12 +69,9 @@ test.each([
   ['a result without a bid', [{ results: [{ beer_name: 'x', brewery_name: 'y', style: null, abv: null, global_rating: null }], budgetRemaining: LEFT }]],
   ['a result with a string abv', [{ results: [{ ...RESULTS[1], abv: '6%' }], budgetRemaining: LEFT }]],
   ['beers instead of results', [{ beers: [], budgetRemaining: LEFT }]],
-  ['no budgetRemaining', [{ results: [] }]],
   ['a budgetRemaining without its adjudicate count', [{ results: [], budgetRemaining: { search: 1 } }]],
   ['a negative budgetRemaining', [{ results: [], budgetRemaining: { search: -1, adjudicate: 0 } }]],
   ['a fractional budgetRemaining', [{ results: [], budgetRemaining: { search: 1.5, adjudicate: 0 } }]],
-  ['an extra key in budgetRemaining', [{ results: [], budgetRemaining: { ...LEFT, other: 1 } }]],
-  ['an extra key beside results', [{ results: [], budgetRemaining: LEFT, verdicts: [] }]],
 ])('a search answer with %s is malformed', async (_label, data) => {
   const { search } = recording({ state: 'TASK_STATE_COMPLETED', message: 'done', data, files: [] });
   await expect(search.search('pinta')).rejects.toThrow(new Error('data-agent: malformed search response'));
@@ -82,13 +79,33 @@ test.each([
 
 test.each([
   ['results instead of beers', [{ results: [], budgetRemaining: LEFT }]],
-  ['no budgetRemaining', [{ beers: [] }]],
+  ['a malformed budgetRemaining', [{ beers: [], budgetRemaining: { search: -1, adjudicate: 0 } }]],
   ['a pair of three', [{ beers: [[101, null, 1]], budgetRemaining: LEFT }]],
   ['a beer without its slug field', [{ beers: [[101, { ...RESULTS[0], brewery_alias: [] }]], budgetRemaining: LEFT }]],
   ['a bid that is not an integer', [{ beers: [['101', null]], budgetRemaining: LEFT }]],
 ])('a hydrate answer with %s is malformed', async (_label, data) => {
   const { search } = recording({ state: 'TASK_STATE_COMPLETED', message: 'done', data, files: [] });
   await expect(search.hydrateByBid([101])).rejects.toThrow(new Error('data-agent: malformed search response'));
+});
+
+// Version skew: the server deploys at merge, the client runs from whatever branch the agent has.
+// A key it does not know, or an older server's answer without budgetRemaining, must not turn every
+// search into an error (lookupBeer would read each as transient: every row inconclusive).
+test.each([
+  ['an unknown extra key', { results: RESULTS, budgetRemaining: LEFT, nextPageToken: 'x' }],
+  ['an unknown key inside budgetRemaining', { results: RESULTS, budgetRemaining: { ...LEFT, replay: 3 } }],
+  ['no budgetRemaining', { results: RESULTS }],
+])('a search answer with %s is accepted and returns the same results', async (_label, value) => {
+  const { search } = recording(completed(value));
+  expect(await search.search('pinta')).toEqual(RESULTS);
+});
+
+test.each([
+  ['an unknown extra key', { beers: [[101, BEER_101]], budgetRemaining: LEFT, servedBy: 'v2' }],
+  ['no budgetRemaining', { beers: [[101, BEER_101]] }],
+])('a hydrate answer with %s is accepted and returns the same map', async (_label, value) => {
+  const { search } = recording(completed(value));
+  expect(await search.hydrateByBid([101])).toEqual(new Map([[101, BEER_101]]));
 });
 
 test('a budgetRemaining of zero for both classes is accepted', async () => {
