@@ -11,7 +11,7 @@ const ENTRY = resolve(__dirname, 'index.ts');
 // erased at compile time. `import { type A, b } from` still loads the module, so it counts.
 const FROM_RE = /^\s*(?:import|export)\s+(?!type\b)[^'";]*?\bfrom\s+['"]([^'"]+)['"]/gm;
 const SIDE_EFFECT_RE = /^\s*import\s+['"]([^'"]+)['"]/gm;
-const REQUIRE_RE = /\b(?:require|import)\(\s*['"]([^'"]+)['"]\s*\)/g;
+const REQUIRE_RE = /(?<![.\w$])(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 
 function runtimeSpecifiers(text: string): string[] {
   return [FROM_RE, SIDE_EFFECT_RE, REQUIRE_RE].flatMap((re) => [...text.matchAll(re)].map((m) => m[1]));
@@ -42,7 +42,7 @@ const sourceOf = (p: string) => readFileSync(resolve(ROOT, p), 'utf8');
 // Every reached file, not just the data-agent's own: the graph runs through the bot's modules too.
 const containing = (needle: string) => reached.filter((p) => sourceOf(p).includes(needle));
 // A call to `require`/`import` whose argument is not a plain string literal: the walk cannot see it.
-const NON_LITERAL_LOAD_RE = /\b(?:require|import)\(\s*(?!['"][^'"]*['"]\s*\))/;
+const NON_LITERAL_LOAD_RE = /(?<![.\w$])(?:require|import)\s*\((?!\s*['"][^'"]*['"]\s*\))/;
 const OPENER_FILES = ['src/data-agent/db.ts', 'src/data-agent/snapshot.ts'];
 
 describe('runtimeSpecifiers', () => {
@@ -74,17 +74,41 @@ describe('runtimeSpecifiers', () => {
 describe('NON_LITERAL_LOAD_RE', () => {
   test.each([
     ['a template literal', 'const m = await import(`./x/${name}`);'],
+    ['a template literal in require', 'require(`./${x}`)'],
     ['a variable', 'const m = require(name);'],
+    ['a variable in import', 'import(x)'],
     ['a concatenation', "const m = require('./x' + name);"],
+    ['a concatenation in import', "import('./a' + b)"],
+    ['a padded variable call', 'require (x)'],
   ])('flags %s', (_label, line) => {
     expect(NON_LITERAL_LOAD_RE.test(line)).toBe(true);
   });
 
   test.each([
-    ["const m = require('./x');"],
+    ["require('a')"],
+    ["require( 'a')"],
+    ['require ("a")'],
+    ["import(\n  './x'\n)"],
     ['const m = await import("./x");'],
-  ])('lets a plain string literal through: %s', (line) => {
+    ['foo.require(x)'],
+    ['x.import(y)'],
+    ['obj.$require(x)'],
+  ])('lets a literal call or a method call through: %j', (line) => {
     expect(NON_LITERAL_LOAD_RE.test(line)).toBe(false);
+  });
+});
+
+describe('runtimeSpecifiers on padded literal calls', () => {
+  test.each([
+    ["require( './a' )", './a'],
+    ["require ('./b')", './b'],
+    ["import(\n  './c'\n)", './c'],
+  ])('follows %j', (text, spec) => {
+    expect(runtimeSpecifiers(text)).toEqual([spec]);
+  });
+
+  test('does not follow a method call named require', () => {
+    expect(runtimeSpecifiers("foo.require('./a')")).toEqual([]);
   });
 });
 
