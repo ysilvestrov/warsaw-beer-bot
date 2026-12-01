@@ -152,6 +152,20 @@ describe('summarizeTask', () => {
     expect(summarizeTask(task(undefined))).toEqual({ state: 'TASK_STATE_UNSPECIFIED', data: [], files: [] });
   });
 
+  test('a rejected task with a refusal text carries the reason', () => {
+    expect(summarizeTask(task(TaskState.TASK_STATE_REJECTED, [], 'refused: circuit_open'))).toEqual({
+      state: 'TASK_STATE_REJECTED', message: 'refused: circuit_open', refusal: 'circuit_open', data: [], files: [],
+    });
+  });
+
+  test.each([
+    ['a rejected unknown skill', TaskState.TASK_STATE_REJECTED, 'unknown skill', 'TASK_STATE_REJECTED'],
+    ['a refusal text on a completed task', TaskState.TASK_STATE_COMPLETED, 'refused: busy', 'TASK_STATE_COMPLETED'],
+    ['a refusal text on a failed task', TaskState.TASK_STATE_FAILED, 'refused: busy', 'TASK_STATE_FAILED'],
+  ])('%s carries no refusal', (_name, state, text, name) => {
+    expect(summarizeTask(task(state, [], text))).toEqual({ state: name, message: text, data: [], files: [] });
+  });
+
   test.each([
     ['no metadata', undefined],
     ['no sha256', { bytes: 12 }],

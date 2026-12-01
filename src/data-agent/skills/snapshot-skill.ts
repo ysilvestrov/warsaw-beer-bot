@@ -2,8 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { z } from 'zod';
 import type { DB } from '../../storage/db';
 import { buildSnapshot, type SnapshotReport } from '../snapshot';
+import type { SkillDef } from './registry';
 
 export interface SnapshotFile {
   id: string;
@@ -53,4 +55,25 @@ export function snapshotFilePath(stateDir: string, id: string): string | null {
   if (!UUID.test(id)) return null;
   const path = join(dirOf(stateDir), `${id}.db.gz`);
   return existsSync(path) ? path : null;
+}
+
+/** The `snapshot` skill: takes no input, answers one file part that the file route serves. */
+export function snapshotSkill(deps: { db: DB; stateDir: string; publicUrl: string }): SkillDef<Record<string, never>> {
+  return {
+    id: 'snapshot',
+    input: z.strictObject({}),
+    maxConcurrent: 1,
+    run: async () => {
+      const file = createSnapshotFile(deps.db, deps.stateDir);
+      return {
+        kind: 'completed',
+        parts: [{
+          content: { $case: 'url', value: `${deps.publicUrl}/files/snapshots/${file.id}` },
+          metadata: { sha256: file.sha256, bytes: file.bytes, schemaVersion: file.report.schemaVersion, tables: file.report.tables },
+          filename: 'snapshot.db.gz',
+          mediaType: 'application/gzip',
+        }],
+      };
+    },
+  };
 }

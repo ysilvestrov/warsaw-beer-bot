@@ -3,6 +3,7 @@ import type pino from 'pino';
 import { openReadOnlyDb } from './db';
 import type { DataAgentEnv } from './env';
 import { createDataAgentApp } from './server';
+import { snapshotSkill } from './skills/snapshot-skill';
 
 export interface DataAgentHandle {
   server: Server;
@@ -14,9 +15,13 @@ export interface DataAgentHandle {
 // success, which let the service log "listening" over an EADDRINUSE and exit 0.
 export async function startDataAgent(env: DataAgentEnv, log: pino.Logger): Promise<DataAgentHandle> {
   const db = openReadOnlyDb(env.DATABASE_PATH);
+  // The production skill list: the only place skills are added.
+  const skills = [
+    snapshotSkill({ db, stateDir: env.DATA_AGENT_STATE_DIR, publicUrl: env.DATA_AGENT_PUBLIC_URL }),
+  ];
   const app = createDataAgentApp({
-    db, token: env.DATA_AGENT_TOKEN, publicUrl: env.DATA_AGENT_PUBLIC_URL,
-    stateDir: env.DATA_AGENT_STATE_DIR, log,
+    token: env.DATA_AGENT_TOKEN, publicUrl: env.DATA_AGENT_PUBLIC_URL,
+    stateDir: env.DATA_AGENT_STATE_DIR, log, skills,
   });
   const server = createServer(app);
   try {

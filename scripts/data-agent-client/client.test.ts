@@ -7,14 +7,27 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import pino from 'pino';
+import { z } from 'zod';
 import { createDataAgentApp } from '../../src/data-agent/server';
+import type { SkillDef } from '../../src/data-agent/skills/registry';
+import { snapshotSkill } from '../../src/data-agent/skills/snapshot-skill';
 import { openDb } from '../../src/storage/db';
 import { migrate } from '../../src/storage/schema';
 import { downloadFile, runSkill } from './client';
 
 const TOKEN = 'k'.repeat(32);
 
-async function start(opts: { stateDir?: string; publicUrl?: string } = {}) {
+// Test-only skills, handed in through the same `skills` parameter start.ts uses.
+const refuser: SkillDef<Record<string, never>> = {
+  id: 'refuser', input: z.strictObject({}), maxConcurrent: 1,
+  run: async () => ({ kind: 'refused', reason: 'budget_exhausted' }),
+};
+const thrower: SkillDef<Record<string, never>> = {
+  id: 'thrower', input: z.strictObject({}), maxConcurrent: 1,
+  run: async () => { throw new Error('secret path /var/lib/x'); },
+};
+
+async function start(opts: { stateDir?: string; publicUrl?: string; extraSkills?: SkillDef<Record<string, never>>[] } = {}) {
   const db = openDb(':memory:');
   migrate(db);
   db.prepare(`INSERT INTO pubs (slug, name, city) VALUES ('p', 'Pub', 'warszawa')`).run();
@@ -25,7 +38,11 @@ async function start(opts: { stateDir?: string; publicUrl?: string } = {}) {
   const port = (probe.address() as AddressInfo).port;
   await new Promise<void>((resolve) => probe.close(() => resolve()));
   const base = `http://127.0.0.1:${port}`;
-  const app = createDataAgentApp({ db, token: TOKEN, publicUrl: opts.publicUrl ?? base, stateDir, log: pino({ level: 'silent' }) });
+  const publicUrl = opts.publicUrl ?? base;
+  const app = createDataAgentApp({
+    token: TOKEN, publicUrl, stateDir, log: pino({ level: 'silent' }),
+    skills: [snapshotSkill({ db, stateDir, publicUrl }), ...(opts.extraSkills ?? [])],
+  });
   const server = app.listen(port, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
   return { base, stateDir, server };
@@ -115,6 +132,29 @@ test('a failed skill reports a fixed text, not the error behind it', async () =>
   const result = await runSkill(broken.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
   await closeServer(broken.server);
   expect(result).toEqual({ state: 'TASK_STATE_FAILED', message: 'skill failed: snapshot', data: [], files: [] });
+});
+
+test('a refusing skill reports the refusal reason', async () => {
+  const agent = await start({ extraSkills: [refuser] });
+  const result = await runSkill(agent.base, TOKEN, { skill: 'refuser' }, { pollMs: 20 });
+  await closeServer(agent.server);
+  expect(result).toEqual({
+    state: 'TASK_STATE_REJECTED', data: [], files: [], message: 'refused: budget_exhausted', refusal: 'budget_exhausted',
+  });
+});
+
+test('input a skill schema refuses is reported as invalid_input', async () => {
+  const result = await runSkill(running.base, TOKEN, { skill: 'snapshot', extra: 1 }, { pollMs: 20 });
+  expect(result).toEqual({
+    state: 'TASK_STATE_REJECTED', data: [], files: [], message: 'refused: invalid_input', refusal: 'invalid_input',
+  });
+});
+
+test('a throwing skill reports its fixed failure text and no refusal', async () => {
+  const agent = await start({ extraSkills: [thrower] });
+  const result = await runSkill(agent.base, TOKEN, { skill: 'thrower' }, { pollMs: 20 });
+  await closeServer(agent.server);
+  expect(result).toEqual({ state: 'TASK_STATE_FAILED', message: 'skill failed: thrower', data: [], files: [] });
 });
 
 test('the token is not sent to a transport on another origin than the agent', async () => {

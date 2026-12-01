@@ -4,8 +4,6 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pino from 'pino';
-import { openDb } from '../storage/db';
-import { migrate } from '../storage/schema';
 import { createDataAgentApp } from './server';
 
 const TOKEN = 'k'.repeat(32);
@@ -14,11 +12,9 @@ let server: Server;
 let base: string;
 
 beforeEach(async () => {
-  const db = openDb(':memory:');
-  migrate(db);
   const app = createDataAgentApp({
-    db, token: TOKEN, publicUrl: 'http://127.0.0.1:1', stateDir: mkdtempSync(join(tmpdir(), 'wbb-server-')),
-    log: pino({ level: 'silent' }),
+    token: TOKEN, publicUrl: 'http://127.0.0.1:1', stateDir: mkdtempSync(join(tmpdir(), 'wbb-server-')),
+    log: pino({ level: 'silent' }), skills: [],
   });
   server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));

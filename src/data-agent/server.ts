@@ -2,38 +2,29 @@ import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, fstatSync } from 'node:fs';
 import type pino from 'pino';
-import { AGENT_CARD_PATH, Role, TaskState, type AgentCard, type Part } from '@a2a-js/sdk';
+import { AGENT_CARD_PATH, Role, TaskState, type AgentCard } from '@a2a-js/sdk';
 import {
   AgentEvent, DefaultRequestHandler, InMemoryTaskStore,
   type AgentExecutor, type ExecutionEventBus, type RequestContext,
 } from '@a2a-js/sdk/server';
 import { UserBuilder, agentCardHandler, jsonRpcHandler, restHandler } from '@a2a-js/sdk/server/express';
-import type { DB } from '../storage/db';
 import { isAuthorized } from './auth';
-import { createSnapshotFile, snapshotFilePath } from './skills/snapshot-skill';
+import { refusalText } from './skills/refusal';
+import { createSkillRegistry, type SkillDef } from './skills/registry';
+import { snapshotFilePath } from './skills/snapshot-skill';
 
 export interface DataAgentDeps {
-  db: DB;
   token: string;
   publicUrl: string;
   stateDir: string;
   log: pino.Logger;
+  /** The whole skill set; start.ts assembles the production list. No request can add one. */
+  // `any`: see createSkillRegistry — differently typed skills share no narrower type.
+  skills: SkillDef<any>[];
 }
 
-type Skill = (request: Record<string, unknown>) => Promise<Part[]>;
-
 export function createDataAgentApp(deps: DataAgentDeps): express.Express {
-  const skills: Record<string, Skill> = {
-    snapshot: async () => {
-      const file = createSnapshotFile(deps.db, deps.stateDir);
-      return [{
-        content: { $case: 'url', value: `${deps.publicUrl}/files/snapshots/${file.id}` },
-        metadata: { sha256: file.sha256, bytes: file.bytes, schemaVersion: file.report.schemaVersion, tables: file.report.tables },
-        filename: 'snapshot.db.gz',
-        mediaType: 'application/gzip',
-      }];
-    },
-  };
+  const registry = createSkillRegistry(deps.skills);
 
   const card: AgentCard = {
     name: 'wbb-data-agent',
@@ -51,7 +42,7 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
     securityRequirements: [{ schemes: { bearer: { list: [] } } }],
     defaultInputModes: ['application/json'],
     defaultOutputModes: ['application/json', 'application/gzip'],
-    skills: Object.keys(skills).map((id) => ({
+    skills: registry.ids().map((id) => ({
       id, name: id, description: `{"skill":"${id}"}`, tags: [], examples: [], inputModes: [], outputModes: [],
       securityRequirements: [],
     })),
@@ -80,26 +71,32 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
         status: { state: TaskState.TASK_STATE_SUBMITTED, message: undefined, timestamp: new Date().toISOString() },
         artifacts: [], history: [], metadata: undefined,
       }));
-      // Texts sent back never echo the caller's input: `skillId` is one of our own keys.
-      const skillId = typeof request.skill === 'string' && Object.hasOwn(skills, request.skill)
-        ? request.skill : undefined;
-      if (skillId === undefined) {
-        bus.publish(status(ctx, TaskState.TASK_STATE_REJECTED, 'unknown skill'));
-        bus.finished();
-        return;
-      }
-      bus.publish(status(ctx, TaskState.TASK_STATE_WORKING, 'started'));
+      // Texts sent back never echo the caller's input: `skillId` is one of our own keys, and a
+      // refusal text is built from the closed reason list.
+      let skillId: string | undefined;
       try {
-        const parts = await skills[skillId](request);
-        bus.publish(AgentEvent.artifactUpdate({
-          taskId: ctx.taskId, contextId: ctx.contextId, append: false, lastChunk: true, metadata: undefined,
-          artifact: { artifactId: randomUUID(), name: skillId, description: '', parts, metadata: undefined, extensions: [] },
-        }));
-        bus.publish(status(ctx, TaskState.TASK_STATE_COMPLETED, 'done'));
+        const outcome = await registry.dispatch(request, { log: deps.log }, {
+          onStart: (id) => {
+            skillId = id;
+            bus.publish(status(ctx, TaskState.TASK_STATE_WORKING, 'started'));
+          },
+        });
+        if (outcome.kind === 'unknown') {
+          bus.publish(status(ctx, TaskState.TASK_STATE_REJECTED, 'unknown skill'));
+        } else if (outcome.kind === 'refused') {
+          bus.publish(status(ctx, TaskState.TASK_STATE_REJECTED, refusalText(outcome.reason)));
+        } else {
+          bus.publish(AgentEvent.artifactUpdate({
+            taskId: ctx.taskId, contextId: ctx.contextId, append: false, lastChunk: true, metadata: undefined,
+            artifact: { artifactId: randomUUID(), name: skillId ?? '', description: '', parts: outcome.parts, metadata: undefined, extensions: [] },
+          }));
+          bus.publish(status(ctx, TaskState.TASK_STATE_COMPLETED, 'done'));
+        }
       } catch (err) {
-        // The error itself (paths, SQL) stays in the log; the caller gets a fixed text.
+        // The error itself (paths, SQL) stays in the log; the caller gets a fixed text. Only `run`
+        // throws, and `onStart` has named the skill by then.
         deps.log.error({ err, skill: skillId }, 'data-agent: skill failed');
-        bus.publish(status(ctx, TaskState.TASK_STATE_FAILED, `skill failed: ${skillId}`));
+        bus.publish(status(ctx, TaskState.TASK_STATE_FAILED, `skill failed: ${skillId ?? 'unknown'}`));
       }
       bus.finished();
     },
