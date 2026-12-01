@@ -23,7 +23,7 @@
   `## [x.y.z] - DATE` (see docs/extension-release.md).
 -->
 
-## [Unreleased]
+## [0.23.0] - 2026-12-01
 
 - Added Bubbles Beers (`bubblesbeers.com`) support across catalog and collection pages, badging craft beers with Untappd check-in history and community ratings while skipping merchandise, tasting packs, and artisan sodas.
 - On winetime and flasker, and for Ukrainian beers on Extra Magazin, a beer with a Cyrillic name could show another beer's rating, typically another beer from the same brewery seen earlier that day. Each beer now keeps its own badge.

@@ -19,7 +19,7 @@ Personal "already had it" badges come from "Sync my check-ins" (kept in the brow
 
 It overlays your personal Untappd status and ratings onto craft-beer shop pages
 (BeerRepublic, OneMoreBeer, BeerFreak, Bierloods22, WineTime, Hoptimaal, Flasker,
-Piwne Mosty, Funkyshop, Beershop). For each product it shows a badge:
+Piwne Mosty, Funkyshop, Beershop, Extra Magazin, Bubbles Beers). For each product it shows a badge:
 
 - ⭐ + number — the beer's **global** Untappd rating.
 - ✅ (+ your rating) — you have already checked this beer in (after "Sync my check-ins", or
