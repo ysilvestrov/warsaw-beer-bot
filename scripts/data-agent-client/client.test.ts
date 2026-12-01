@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,18 +14,18 @@ import { downloadFile, runSkill } from './client';
 
 const TOKEN = 'k'.repeat(32);
 
-async function start() {
+async function start(opts: { stateDir?: string; publicUrl?: string } = {}) {
   const db = openDb(':memory:');
   migrate(db);
   db.prepare(`INSERT INTO pubs (slug, name, city) VALUES ('p', 'Pub', 'warszawa')`).run();
-  const stateDir = mkdtempSync(join(tmpdir(), 'wbb-agent-'));
+  const stateDir = opts.stateDir ?? mkdtempSync(join(tmpdir(), 'wbb-agent-'));
   // The public URL must name the real port, so listen first on a bare server to learn it.
   const probe = (await import('node:net')).createServer();
   await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
   const port = (probe.address() as AddressInfo).port;
   await new Promise<void>((resolve) => probe.close(() => resolve()));
   const base = `http://127.0.0.1:${port}`;
-  const app = createDataAgentApp({ db, token: TOKEN, publicUrl: base, stateDir, log: pino({ level: 'silent' }) });
+  const app = createDataAgentApp({ db, token: TOKEN, publicUrl: opts.publicUrl ?? base, stateDir, log: pino({ level: 'silent' }) });
   const server = app.listen(port, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
   return { base, stateDir, server };
@@ -32,7 +33,17 @@ async function start() {
 
 let running: Awaited<ReturnType<typeof start>>;
 beforeEach(async () => { running = await start(); });
-afterEach(async () => { await new Promise<void>((resolve) => running.server.close(() => resolve())); });
+afterEach(async () => { await closeServer(running.server); });
+
+const closeServer = (server: Server) => new Promise<void>((resolve) => server.close(() => resolve()));
+
+// A stand-in for some other origin: it records the authorization header of every request it gets.
+async function foreignOrigin() {
+  const seen: (string | undefined)[] = [];
+  const server = createHttpServer((req, res) => { seen.push(req.headers.authorization); res.end('{}'); });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { seen, server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
 
 test('health answers without a token', async () => {
   const res = await fetch(`${running.base}/healthz`);
@@ -67,17 +78,17 @@ test('an unknown snapshot id is 404 with a token', async () => {
 
 test('an unknown skill is rejected, with no artifact', async () => {
   const result = await runSkill(running.base, TOKEN, { skill: 'drop_tables' }, { pollMs: 20 });
-  expect(result).toEqual({ state: 'TASK_STATE_REJECTED', data: [], files: [] });
+  expect(result).toEqual({ state: 'TASK_STATE_REJECTED', message: 'unknown skill', data: [], files: [] });
 });
 
 test('a property of Object.prototype is not a skill', async () => {
   const result = await runSkill(running.base, TOKEN, { skill: 'constructor' }, { pollMs: 20 });
-  expect(result).toEqual({ state: 'TASK_STATE_REJECTED', data: [], files: [] });
+  expect(result).toEqual({ state: 'TASK_STATE_REJECTED', message: 'unknown skill', data: [], files: [] });
 });
 
 test('the snapshot skill completes with one file whose bytes match its checksum', async () => {
   const result = await runSkill(running.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
-  const bytes = await downloadFile(result.files[0].url, TOKEN);
+  const bytes = await downloadFile(running.base, result.files[0].url, TOKEN);
   expect({ state: result.state, files: result.files.length, sha256: result.files[0].sha256, size: result.files[0].bytes })
     .toEqual({ state: 'TASK_STATE_COMPLETED', files: 1, sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length });
 });
@@ -85,13 +96,40 @@ test('the snapshot skill completes with one file whose bytes match its checksum'
 test('the downloaded snapshot holds the source rows', async () => {
   const result = await runSkill(running.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
   const path = join(running.stateDir, 'downloaded.db');
-  writeFileSync(path, gunzipSync(await downloadFile(result.files[0].url, TOKEN)));
+  writeFileSync(path, gunzipSync(await downloadFile(running.base, result.files[0].url, TOKEN)));
   const snap = new Database(path, { readonly: true });
   expect(snap.prepare('SELECT slug, name FROM pubs').all()).toEqual([{ slug: 'p', name: 'Pub' }]);
 });
 
 test('a download with a wrong token fails loudly', async () => {
   const result = await runSkill(running.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
-  await expect(downloadFile(result.files[0].url, 'z'.repeat(32)))
+  await expect(downloadFile(running.base, result.files[0].url, 'z'.repeat(32)))
     .rejects.toThrow('data-agent: download failed with HTTP 401');
+});
+
+test('a failed skill reports a fixed text, not the error behind it', async () => {
+  const notADir = join(running.stateDir, 'a-file');
+  writeFileSync(notADir, '');
+  const broken = await start({ stateDir: notADir });
+  const result = await runSkill(broken.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  await closeServer(broken.server);
+  expect(result).toEqual({ state: 'TASK_STATE_FAILED', message: 'skill failed: snapshot', data: [], files: [] });
+});
+
+test('the token is not sent to a transport on another origin than the agent', async () => {
+  const other = await foreignOrigin();
+  const lying = await start({ publicUrl: other.base });
+  const outcome = runSkill(lying.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  await expect(outcome).rejects.toThrow(`data-agent: refusing to send the token to ${other.base}`);
+  await closeServer(lying.server);
+  await closeServer(other.server);
+  expect(other.seen).toEqual([]);
+});
+
+test('a file on another origin is not downloaded with the token', async () => {
+  const other = await foreignOrigin();
+  const outcome = downloadFile(running.base, `${other.base}/files/snapshots/x`, TOKEN);
+  await expect(outcome).rejects.toThrow(`data-agent: refusing to send the token to ${other.base}`);
+  await closeServer(other.server);
+  expect(other.seen).toEqual([]);
 });

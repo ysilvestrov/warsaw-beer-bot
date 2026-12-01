@@ -48,7 +48,7 @@ async function main(argv: string[]): Promise<number> {
   const token = process.env.DATA_AGENT_TOKEN ?? 'proxy-injected';
   const report = await fetchSnapshot({
     runSkill: (payload) => runSkill(baseUrl, token, payload),
-    downloadFile: (url) => downloadFile(url, token),
+    downloadFile: (url) => downloadFile(baseUrl, url, token),
     writeFile: (path, data) => writeFileSync(path, data),
   }, args.out);
   console.log(JSON.stringify(report));

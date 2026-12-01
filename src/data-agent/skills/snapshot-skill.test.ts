@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -59,4 +59,24 @@ test('resolves no path for an id that is not a UUID', () => {
 test('resolves no path for a UUID that was never issued', () => {
   const { stateDir } = setup();
   expect(snapshotFilePath(stateDir, '00000000-0000-4000-8000-000000000000')).toBe(null);
+});
+
+test('a gzip write that fails part-way leaves nothing behind', () => {
+  const { db, stateDir } = setup();
+  const failingWrite = (path: string, data: Buffer) => {
+    writeFileSync(path, data.subarray(0, 10));
+    throw new Error('disk full');
+  };
+  expect(() => createSnapshotFile(db, stateDir, 3, failingWrite)).toThrow('disk full');
+  expect(readdirSync(join(stateDir, 'snapshots'))).toEqual([]);
+});
+
+test('retention counts only finished gzips, not another run\'s temporary file', () => {
+  const { db, stateDir } = setup();
+  mkdirSync(join(stateDir, 'snapshots'));
+  writeFileSync(join(stateDir, 'snapshots', 'other.db.gz.tmp'), 'in progress');
+  createSnapshotFile(db, stateDir, 1);
+  const newest = createSnapshotFile(db, stateDir, 1);
+  expect(readdirSync(join(stateDir, 'snapshots')).sort())
+    .toEqual([`${newest.id}.db.gz`, 'other.db.gz.tmp']);
 });

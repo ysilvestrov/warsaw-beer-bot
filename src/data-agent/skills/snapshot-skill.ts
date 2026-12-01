@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { DB } from '../../storage/db';
@@ -16,18 +16,29 @@ export interface SnapshotFile {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const dirOf = (stateDir: string) => join(stateDir, 'snapshots');
 
-export function createSnapshotFile(db: DB, stateDir: string, keep = 3): SnapshotFile {
+// The gzip is written to `<id>.db.gz.tmp` and renamed into place, so a write that fails part-way
+// never leaves a truncated file under the name the file route serves. `writeFile` is injectable
+// only so that failure can be tested.
+export function createSnapshotFile(
+  db: DB,
+  stateDir: string,
+  keep = 3,
+  writeFile: (path: string, data: Buffer) => void = writeFileSync,
+): SnapshotFile {
   const dir = dirOf(stateDir);
   mkdirSync(dir, { recursive: true });
   const id = randomUUID();
   const raw = join(dir, `${id}.db`);
   const path = join(dir, `${id}.db.gz`);
+  const tmp = `${path}.tmp`;
   let report: SnapshotReport;
   try {
     report = buildSnapshot(db, raw);
-    writeFileSync(path, gzipSync(readFileSync(raw)));
+    writeFile(tmp, gzipSync(readFileSync(raw)));
+    renameSync(tmp, path);
   } finally {
     if (existsSync(raw)) unlinkSync(raw);
+    if (existsSync(tmp)) unlinkSync(tmp);
   }
   const packed = readFileSync(path);
   // Retention: newest `keep` by mtime, id as the tie-break so the order is total.

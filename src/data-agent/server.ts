@@ -79,24 +79,26 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
         status: { state: TaskState.TASK_STATE_SUBMITTED, message: undefined, timestamp: new Date().toISOString() },
         artifacts: [], history: [], metadata: undefined,
       }));
-      const skill = typeof request.skill === 'string' && Object.hasOwn(skills, request.skill)
-        ? skills[request.skill] : undefined;
-      if (!skill) {
-        bus.publish(status(ctx, TaskState.TASK_STATE_REJECTED, `unknown skill: ${String(request.skill)}`));
+      // Texts sent back never echo the caller's input: `skillId` is one of our own keys.
+      const skillId = typeof request.skill === 'string' && Object.hasOwn(skills, request.skill)
+        ? request.skill : undefined;
+      if (skillId === undefined) {
+        bus.publish(status(ctx, TaskState.TASK_STATE_REJECTED, 'unknown skill'));
         bus.finished();
         return;
       }
       bus.publish(status(ctx, TaskState.TASK_STATE_WORKING, 'started'));
       try {
-        const parts = await skill(request);
+        const parts = await skills[skillId](request);
         bus.publish(AgentEvent.artifactUpdate({
           taskId: ctx.taskId, contextId: ctx.contextId, append: false, lastChunk: true, metadata: undefined,
-          artifact: { artifactId: randomUUID(), name: String(request.skill), description: '', parts, metadata: undefined, extensions: [] },
+          artifact: { artifactId: randomUUID(), name: skillId, description: '', parts, metadata: undefined, extensions: [] },
         }));
         bus.publish(status(ctx, TaskState.TASK_STATE_COMPLETED, 'done'));
       } catch (err) {
-        deps.log.error({ err, skill: request.skill }, 'data-agent: skill failed');
-        bus.publish(status(ctx, TaskState.TASK_STATE_FAILED, err instanceof Error ? err.message : String(err)));
+        // The error itself (paths, SQL) stays in the log; the caller gets a fixed text.
+        deps.log.error({ err, skill: skillId }, 'data-agent: skill failed');
+        bus.publish(status(ctx, TaskState.TASK_STATE_FAILED, `skill failed: ${skillId}`));
       }
       bus.finished();
     },
