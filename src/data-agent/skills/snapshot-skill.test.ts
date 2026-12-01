@@ -3,29 +3,38 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import { gunzipSync } from 'node:zlib';
 import { openDb, type DB } from '../../storage/db';
 import { migrate } from '../../storage/schema';
-import { createSnapshotFile, snapshotFilePath } from './snapshot-skill';
+import { openReadOnlyDb } from '../db';
+import { createSnapshotFile, snapshotFilePath, sweepSnapshotDir } from './snapshot-skill';
 
+// A file source the build opens through `openSource`, as in production; `writer` is the test's
+// own handle for seeding. `opened` lists every connection handed out, so a test can check each
+// was closed.
 function setup() {
-  const db = openDb(':memory:');
-  migrate(db);
-  db.prepare(`INSERT INTO pubs (slug, name, city) VALUES ('p', 'Pub', 'warszawa')`).run();
-  return { db, stateDir: mkdtempSync(join(tmpdir(), 'wbb-state-')) };
+  const dir = mkdtempSync(join(tmpdir(), 'wbb-state-'));
+  const dbPath = join(dir, 'bot.db');
+  const writer = openDb(dbPath);
+  migrate(writer);
+  writer.prepare(`INSERT INTO pubs (slug, name, city) VALUES ('p', 'Pub', 'warszawa')`).run();
+  const opened: DB[] = [];
+  const openSource = () => { const db = openReadOnlyDb(dbPath); opened.push(db); return db; };
+  return { writer, openSource, opened, stateDir: join(dir, 'state') };
 }
 
-test('writes a gzip whose checksum and size it reports', () => {
-  const { db, stateDir } = setup();
-  const file = createSnapshotFile(db, stateDir);
+test('writes a gzip whose checksum and size it reports', async () => {
+  const { openSource, stateDir } = setup();
+  const file = await createSnapshotFile(openSource, stateDir);
   const bytes = readFileSync(file.path);
   expect({ sha256: file.sha256, bytes: file.bytes })
     .toEqual({ sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length });
 });
 
-test('the gzip unpacks into a database holding the copied rows', () => {
-  const { db, stateDir } = setup();
-  const file = createSnapshotFile(db, stateDir);
+test('the gzip unpacks into a database holding the copied rows', async () => {
+  const { openSource, stateDir } = setup();
+  const file = await createSnapshotFile(openSource, stateDir);
   const unpacked = join(stateDir, 'check.db');
   writeFileSync(unpacked, gunzipSync(readFileSync(file.path)));
   const snap = new Database(unpacked, { readonly: true });
@@ -33,17 +42,17 @@ test('the gzip unpacks into a database holding the copied rows', () => {
     .toEqual([{ slug: 'p', name: 'Pub', city: 'warszawa' }]);
 });
 
-test('leaves only the gzip behind, not the uncompressed database', () => {
-  const { db, stateDir } = setup();
-  const file = createSnapshotFile(db, stateDir);
+test('leaves only the gzip behind, not the uncompressed database', async () => {
+  const { openSource, stateDir } = setup();
+  const file = await createSnapshotFile(openSource, stateDir);
   expect(readdirSync(join(stateDir, 'snapshots'))).toEqual([`${file.id}.db.gz`]);
 });
 
-test('keeps the newest files up to the limit and removes the older ones', () => {
-  const { db, stateDir } = setup();
-  const first = createSnapshotFile(db, stateDir, 2);
-  const second = createSnapshotFile(db, stateDir, 2);
-  const third = createSnapshotFile(db, stateDir, 2);
+test('keeps the newest files up to the limit and removes the older ones', async () => {
+  const { openSource, stateDir } = setup();
+  const first = await createSnapshotFile(openSource, stateDir, 2);
+  const second = await createSnapshotFile(openSource, stateDir, 2);
+  const third = await createSnapshotFile(openSource, stateDir, 2);
   expect({
     first: snapshotFilePath(stateDir, first.id),
     second: snapshotFilePath(stateDir, second.id),
@@ -61,24 +70,74 @@ test('resolves no path for a UUID that was never issued', () => {
   expect(snapshotFilePath(stateDir, '00000000-0000-4000-8000-000000000000')).toBe(null);
 });
 
-test('a gzip write that fails part-way leaves nothing behind', () => {
-  const { db, stateDir } = setup();
-  const failingWrite = (path: string, data: Buffer) => {
-    writeFileSync(path, data.subarray(0, 10));
-    throw new Error('disk full');
-  };
-  expect(() => createSnapshotFile(db, stateDir, 3, failingWrite)).toThrow('disk full');
+test('a gzip write that fails part-way leaves nothing behind', async () => {
+  const { openSource, stateDir } = setup();
+  // A destination that lands ten bytes on disk, then fails as a full disk would.
+  const failingWrite = (path: string) => new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      writeFileSync(path, chunk.subarray(0, 10));
+      callback(new Error('disk full'));
+    },
+  });
+  await expect(createSnapshotFile(openSource, stateDir, 3, failingWrite)).rejects.toThrow('disk full');
   expect(readdirSync(join(stateDir, 'snapshots'))).toEqual([]);
 });
 
-test('retention counts only finished gzips, not another run\'s temporary file', () => {
-  const { db, stateDir } = setup();
-  mkdirSync(join(stateDir, 'snapshots'));
+test('retention counts only finished gzips, not another run\'s temporary file', async () => {
+  const { openSource, stateDir } = setup();
+  mkdirSync(join(stateDir, 'snapshots'), { recursive: true });
   writeFileSync(join(stateDir, 'snapshots', 'other.db.gz.tmp'), 'in progress');
-  createSnapshotFile(db, stateDir, 1);
-  const newest = createSnapshotFile(db, stateDir, 1);
+  await createSnapshotFile(openSource, stateDir, 1);
+  const newest = await createSnapshotFile(openSource, stateDir, 1);
   expect(readdirSync(join(stateDir, 'snapshots')).sort())
     .toEqual([`${newest.id}.db.gz`, 'other.db.gz.tmp']);
+});
+
+test('reports the schema head and the row count of each copied table', async () => {
+  const { writer, openSource, stateDir } = setup();
+  writer.prepare('INSERT INTO schema_version (version) VALUES (9001)').run();
+  const file = await createSnapshotFile(openSource, stateDir);
+  expect({ schemaVersion: file.report.schemaVersion, pubs: file.report.tables.pubs, beers: file.report.tables.beers })
+    .toEqual({ schemaVersion: 9001, pubs: 1, beers: 0 });
+});
+
+test('the source connection it opened is closed after a successful build', async () => {
+  const { openSource, opened, stateDir } = setup();
+  await createSnapshotFile(openSource, stateDir);
+  expect(opened.map((db) => db.open)).toEqual([false]);
+});
+
+test('the source connection it opened is closed after a failed build', async () => {
+  const { writer, openSource, opened, stateDir } = setup();
+  writer.exec('ALTER TABLE beers ADD COLUMN secret_note TEXT');
+  await expect(createSnapshotFile(openSource, stateDir))
+    .rejects.toThrow('snapshot: beers has columns outside the allowlist: secret_note');
+  expect({ open: opened.map((db) => db.open), left: readdirSync(join(stateDir, 'snapshots')) })
+    .toEqual({ open: [false], left: [] });
+});
+
+describe('sweepSnapshotDir', () => {
+  test('removes the leftovers of a crash, one by one, and keeps finished gzips', () => {
+    const { stateDir } = setup();
+    const dir = join(stateDir, 'snapshots');
+    mkdirSync(dir, { recursive: true });
+    for (const name of ['a.db', 'b.db.tmp', 'c.db.gz.tmp', 'd.db.gz']) writeFileSync(join(dir, name), 'x');
+    const removed = sweepSnapshotDir(stateDir);
+    expect({ removed: removed.sort(), left: readdirSync(dir) })
+      .toEqual({ removed: ['a.db', 'b.db.tmp', 'c.db.gz.tmp'], left: ['d.db.gz'] });
+  });
+
+  test('a directory that does not exist yet has nothing to sweep', () => {
+    const { stateDir } = setup();
+    expect(sweepSnapshotDir(stateDir)).toEqual([]);
+  });
+
+  test('leaves alone a directory whose name ends like a leftover', () => {
+    const { stateDir } = setup();
+    const dir = join(stateDir, 'snapshots');
+    mkdirSync(join(dir, 'odd.db'), { recursive: true });
+    expect({ removed: sweepSnapshotDir(stateDir), left: readdirSync(dir) }).toEqual({ removed: [], left: ['odd.db'] });
+  });
 });
 
 type Plant = (db: DB, sentinel: string) => void;
@@ -107,10 +166,10 @@ const PLANTS: [string, string, Plant][] = [
   }],
 ];
 
-test.each(PLANTS)('the gunzipped snapshot holds no byte of a sentinel hidden in %s', (_where, sentinel, plant) => {
-  const { db, stateDir } = setup();
-  db.prepare(`INSERT INTO beers (name, brewery, normalized_name, normalized_brewery) VALUES ('B', 'PINTA', 'b', 'pinta')`).run();
-  plant(db, sentinel);
-  const file = createSnapshotFile(db, stateDir);
+test.each(PLANTS)('the gunzipped snapshot holds no byte of a sentinel hidden in %s', async (_where, sentinel, plant) => {
+  const { writer, openSource, stateDir } = setup();
+  writer.prepare(`INSERT INTO beers (name, brewery, normalized_name, normalized_brewery) VALUES ('B', 'PINTA', 'b', 'pinta')`).run();
+  plant(writer, sentinel);
+  const file = await createSnapshotFile(openSource, stateDir);
   expect(gunzipSync(readFileSync(file.path)).includes(Buffer.from(sentinel))).toBe(false);
 });

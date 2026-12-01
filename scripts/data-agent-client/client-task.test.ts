@@ -180,6 +180,36 @@ describe('summarizeTask', () => {
       .toThrow('data-agent: file part without a valid sha256/bytes');
   });
 
+  const URL_X = 'http://127.0.0.1:9/files/snapshots/x';
+  const fileOf = (metadata: Record<string, unknown>) =>
+    summarizeTask(task(TaskState.TASK_STATE_COMPLETED, [urlPart({ sha256: SHA, bytes: 12, ...metadata })])).files;
+
+  test('carries a valid schema version and table counts from the file metadata', () => {
+    expect(fileOf({ schemaVersion: 51, tables: { beers: 3, pubs: 0 } }))
+      .toStrictEqual([{ url: URL_X, sha256: SHA, bytes: 12, schemaVersion: 51, tables: { beers: 3, pubs: 0 } }]);
+  });
+
+  test('the smallest schema version, 1, and an empty table map are accepted', () => {
+    expect(fileOf({ schemaVersion: 1, tables: {} }))
+      .toStrictEqual([{ url: URL_X, sha256: SHA, bytes: 12, schemaVersion: 1, tables: {} }]);
+  });
+
+  test.each([
+    ['zero', 0], ['negative', -1], ['fractional', 1.5], ['a string', '51'], ['null', null],
+  ])('a schema version that is %s is left out', (_label, schemaVersion) => {
+    expect(fileOf({ schemaVersion, tables: { beers: 3 } }))
+      .toStrictEqual([{ url: URL_X, sha256: SHA, bytes: 12, tables: { beers: 3 } }]);
+  });
+
+  test.each([
+    ['an array', [1, 2]], ['null', null], ['a string', 'beers'], ['a negative count', { beers: -1 }],
+    ['a fractional count', { beers: 1.5 }], ['a count as a string', { beers: '3' }],
+    ['one bad count among good ones', { beers: 3, pubs: '1' }],
+  ])('a table map that is %s is left out as a whole', (_label, tables) => {
+    expect(fileOf({ schemaVersion: 51, tables }))
+      .toStrictEqual([{ url: URL_X, sha256: SHA, bytes: 12, schemaVersion: 51 }]);
+  });
+
   test('the smallest valid size, one byte, is accepted', () => {
     expect(summarizeTask(task(TaskState.TASK_STATE_COMPLETED, [urlPart({ sha256: SHA, bytes: 1 })])).files)
       .toEqual([{ url: 'http://127.0.0.1:9/files/snapshots/x', sha256: SHA, bytes: 1 }]);

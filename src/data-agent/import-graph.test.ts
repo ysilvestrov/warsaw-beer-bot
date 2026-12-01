@@ -79,6 +79,10 @@ describe('data-agent runtime import graph', () => {
     expect(reached).not.toContain('src/config/env.ts');
   });
 
+  test('never loads the writable opener module, not even for a value', () => {
+    expect(reached).not.toContain('src/storage/db.ts');
+  });
+
   test('no data-agent module calls openDb', () => {
     expect(containing('openDb(')).toEqual([]);
   });

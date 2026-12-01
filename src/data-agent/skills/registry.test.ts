@@ -1,3 +1,4 @@
+import { Writable } from 'node:stream';
 import pino from 'pino';
 import { z } from 'zod';
 import { createSkillRegistry, type SkillDef, type SkillOutcome } from './registry';
@@ -117,4 +118,26 @@ test('two definitions with the same id are refused', () => {
 test.each([[0], [-1], [1.5]])('maxConcurrent %s is refused', (maxConcurrent) => {
   expect(() => createSkillRegistry([{ ...echo, maxConcurrent }]))
     .toThrow('skill registry: maxConcurrent must be a positive integer for echo');
+});
+
+test('a schema whose parse throws is refused as invalid input, logged, and never runs', async () => {
+  const lines: { msg: string; skill: string }[] = [];
+  const sink = new Writable({ write(chunk: Buffer, _e, cb) { lines.push(JSON.parse(chunk.toString())); cb(); } });
+  let runs = 0;
+  const throwing: SkillDef<{ n: number }> = {
+    id: 'throwing',
+    input: z.strictObject({ n: z.number() }).refine(() => { throw new Error('refine blew up'); }),
+    maxConcurrent: 1,
+    run: async () => { runs += 1; return DONE; },
+  };
+  const outcome = await createSkillRegistry([throwing]).dispatch({ skill: 'throwing', n: 1 }, { log: pino(sink) });
+  expect({ outcome, runs, logged: lines.map((l) => ({ msg: l.msg, skill: l.skill })) }).toEqual({
+    outcome: { kind: 'refused', reason: 'invalid_input' },
+    runs: 0,
+    logged: [{ msg: 'data-agent: skill input check threw', skill: 'throwing' }],
+  });
+});
+
+test('a skill may not take the reserved id unknown', () => {
+  expect(() => createSkillRegistry([{ ...echo, id: 'unknown' }])).toThrow('skill registry: reserved id unknown');
 });

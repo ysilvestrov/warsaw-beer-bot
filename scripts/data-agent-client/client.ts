@@ -3,12 +3,22 @@ import { Role, TaskState, type SendMessageResult, type Task } from '@a2a-js/sdk'
 import { ClientFactory, JsonRpcTransportFactory } from '@a2a-js/sdk/client';
 import { parseRefusal, type RefusalReason } from '../../src/data-agent/skills/refusal';
 
+export interface SkillFile {
+  url: string;
+  sha256: string;
+  bytes: number;
+  /** The snapshot's schema head, when the part's metadata carries a valid one (an integer >= 1). */
+  schemaVersion?: number;
+  /** Row count per table, when the metadata carries a valid map (table name -> integer >= 0). */
+  tables?: Record<string, number>;
+}
+
 export interface SkillResult {
   state: string;
   /** The text of the final status message, when it has one. */
   message?: string;
   data: unknown[];
-  files: { url: string; sha256: string; bytes: number }[];
+  files: SkillFile[];
   /** Why the agent refused, when the task was rejected with a refusal text (not `unknown skill`). */
   refusal?: RefusalReason;
 }
@@ -62,6 +72,14 @@ export async function awaitTask(
   return task;
 }
 
+// A plain object of table name -> non-negative integer; anything else is dropped as a whole.
+function tableCounts(value: unknown): Record<string, number> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const entries = Object.entries(value);
+  const valid = entries.every(([, n]) => typeof n === 'number' && Number.isInteger(n) && n >= 0);
+  return valid ? Object.fromEntries(entries) as Record<string, number> : null;
+}
+
 /** Reads a settled task into a SkillResult; a file part must carry a valid sha256 and size. */
 export function summarizeTask(task: Task): SkillResult {
   const result: SkillResult = {
@@ -80,7 +98,14 @@ export function summarizeTask(task: Task): SkillResult {
         if (typeof sha256 !== 'string' || !SHA256.test(sha256) || typeof bytes !== 'number' || !Number.isInteger(bytes) || bytes < 1) {
           throw new Error('data-agent: file part without a valid sha256/bytes');
         }
-        result.files.push({ url: part.content.value, sha256, bytes });
+        const file: SkillFile = { url: part.content.value, sha256, bytes };
+        const schemaVersion: unknown = part.metadata?.schemaVersion;
+        if (typeof schemaVersion === 'number' && Number.isInteger(schemaVersion) && schemaVersion >= 1) {
+          file.schemaVersion = schemaVersion;
+        }
+        const tables = tableCounts(part.metadata?.tables);
+        if (tables !== null) file.tables = tables;
+        result.files.push(file);
       }
     }
   }

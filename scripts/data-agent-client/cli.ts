@@ -47,7 +47,9 @@ export interface SnapshotDeps {
   writeAtomic: (path: string, data: Buffer) => void;
 }
 
-export async function fetchSnapshot(deps: SnapshotDeps, out: string): Promise<{ bytes: number; sha256: string }> {
+export async function fetchSnapshot(
+  deps: SnapshotDeps, out: string,
+): Promise<{ bytes: number; sha256: string; schemaVersion: number }> {
   const result = await deps.runSkill({ skill: 'snapshot' });
   if (result.state !== 'TASK_STATE_COMPLETED') {
     throw new Error(`data-agent: snapshot task ended as ${result.state}`);
@@ -56,6 +58,9 @@ export async function fetchSnapshot(deps: SnapshotDeps, out: string): Promise<{ 
     throw new Error(`data-agent: snapshot task returned ${result.files.length} files, expected 1`);
   }
   const [file] = result.files;
+  // The caller needs to know which schema the copy speaks; without it the file is not usable.
+  const { schemaVersion } = file;
+  if (schemaVersion === undefined) throw new Error('data-agent: snapshot without a schema version');
   const packed = await deps.downloadFile(file.url);
   if (createHash('sha256').update(packed).digest('hex') !== file.sha256) {
     throw new Error('data-agent: snapshot checksum mismatch');
@@ -65,7 +70,7 @@ export async function fetchSnapshot(deps: SnapshotDeps, out: string): Promise<{ 
     throw new Error('data-agent: snapshot is not a valid gzip', { cause: err });
   }
   deps.writeAtomic(out, plain);
-  return { bytes: plain.length, sha256: file.sha256 };
+  return { bytes: plain.length, sha256: file.sha256, schemaVersion };
 }
 
 async function main(argv: string[]): Promise<number> {

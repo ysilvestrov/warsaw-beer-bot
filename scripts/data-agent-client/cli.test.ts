@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { fetchSnapshot, formatError, parseCliArgs, pickToken, writeFileAtomic } from './cli';
+import type { SkillFile } from './client';
 
 const USAGE = 'usage: npm run data-agent -- snapshot --out <file>';
 
@@ -32,7 +33,8 @@ const packed = gzipSync(plain);
 const sha256 = createHash('sha256').update(packed).digest('hex');
 const done = (over: object = {}) => ({
   state: 'TASK_STATE_COMPLETED', data: [] as unknown[],
-  files: [{ url: 'https://agent.example/files/snapshots/1', sha256, bytes: packed.length }], ...over,
+  files: [{ url: 'https://agent.example/files/snapshots/1', sha256, bytes: packed.length, schemaVersion: 51 }] as SkillFile[],
+  ...over,
 });
 
 function deps(result: ReturnType<typeof done>, body: Buffer = packed) {
@@ -51,7 +53,7 @@ test('writes the unpacked snapshot to the requested path', async () => {
   const d = deps(done());
   const report = await fetchSnapshot(d.deps, '/tmp/s.db');
   expect({ report, written: d.written })
-    .toEqual({ report: { bytes: plain.length, sha256 }, written: [{ path: '/tmp/s.db', data: plain }] });
+    .toEqual({ report: { bytes: plain.length, sha256, schemaVersion: 51 }, written: [{ path: '/tmp/s.db', data: plain }] });
 });
 
 test('refuses a download whose checksum differs, and writes nothing', async () => {
@@ -81,9 +83,17 @@ test('refuses a completed task that carries two files, and writes nothing', asyn
 
 test('refuses a body that matches its checksum but is not gzip, and writes nothing', async () => {
   const notGzip = Buffer.from('plain bytes, never compressed');
-  const d = deps(done({ files: [{ url: 'https://agent.example/f', sha256: createHash('sha256').update(notGzip).digest('hex'), bytes: notGzip.length }] }), notGzip);
+  const d = deps(done({ files: [{ url: 'https://agent.example/f', sha256: createHash('sha256').update(notGzip).digest('hex'), bytes: notGzip.length, schemaVersion: 51 }] }), notGzip);
   await expect(fetchSnapshot(d.deps, '/tmp/s.db')).rejects.toThrow('data-agent: snapshot is not a valid gzip');
   expect(d.written).toEqual([]);
+});
+
+test('refuses a snapshot without a schema version, downloads nothing and writes nothing', async () => {
+  const downloaded: string[] = [];
+  const d = deps(done({ files: [{ url: 'https://agent.example/files/snapshots/1', sha256, bytes: packed.length }] }));
+  const outcome = fetchSnapshot({ ...d.deps, downloadFile: async (url: string) => { downloaded.push(url); return packed; } }, '/tmp/s.db');
+  await expect(outcome).rejects.toThrow('data-agent: snapshot without a schema version');
+  expect({ downloaded, written: d.written }).toEqual({ downloaded: [], written: [] });
 });
 
 const tempDir = () => mkdtempSync(join(tmpdir(), 'wbb-cli-'));

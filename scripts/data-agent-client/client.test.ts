@@ -1,16 +1,19 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import { gunzipSync } from 'node:zlib';
 import pino from 'pino';
 import { z } from 'zod';
+import { openReadOnlyDb } from '../../src/data-agent/db';
 import { createDataAgentApp } from '../../src/data-agent/server';
+import { startDataAgent } from '../../src/data-agent/start';
 import type { SkillDef } from '../../src/data-agent/skills/registry';
-import { snapshotSkill } from '../../src/data-agent/skills/snapshot-skill';
+import { snapshotSkill, type OpenWrite } from '../../src/data-agent/skills/snapshot-skill';
 import { openDb } from '../../src/storage/db';
 import { migrate } from '../../src/storage/schema';
 import { downloadFile, runSkill } from './client';
@@ -27,10 +30,15 @@ const thrower: SkillDef<Record<string, never>> = {
   run: async () => { throw new Error('secret path /var/lib/x'); },
 };
 
-async function start(opts: { stateDir?: string; publicUrl?: string; extraSkills?: SkillDef<Record<string, never>>[] } = {}) {
-  const db = openDb(':memory:');
+async function start(opts: {
+  stateDir?: string; publicUrl?: string; extraSkills?: SkillDef<Record<string, never>>[]; openWrite?: OpenWrite;
+} = {}) {
+  // A file source, as in production: every snapshot opens its own read-only connection to it.
+  const dbPath = join(mkdtempSync(join(tmpdir(), 'wbb-agent-src-')), 'bot.db');
+  const db = openDb(dbPath);
   migrate(db);
   db.prepare(`INSERT INTO pubs (slug, name, city) VALUES ('p', 'Pub', 'warszawa')`).run();
+  db.close();
   const stateDir = opts.stateDir ?? mkdtempSync(join(tmpdir(), 'wbb-agent-'));
   // The public URL must name the real port, so listen first on a bare server to learn it.
   const probe = (await import('node:net')).createServer();
@@ -41,7 +49,10 @@ async function start(opts: { stateDir?: string; publicUrl?: string; extraSkills?
   const publicUrl = opts.publicUrl ?? base;
   const app = createDataAgentApp({
     token: TOKEN, publicUrl, stateDir, log: pino({ level: 'silent' }),
-    skills: [snapshotSkill({ db, stateDir, publicUrl }), ...(opts.extraSkills ?? [])],
+    skills: [
+      snapshotSkill({ openSource: () => openReadOnlyDb(dbPath), stateDir, publicUrl, openWrite: opts.openWrite }),
+      ...(opts.extraSkills ?? []),
+    ],
   });
   const server = app.listen(port, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -262,4 +273,78 @@ test('a snapshot that cannot be read answers 500 with a fixed JSON body', async 
   const res = await fetch(result.files[0].url, { headers: { authorization: `Bearer ${TOKEN}` } });
   expect({ status: res.status, type: res.headers.get('content-type'), body: await res.json() })
     .toEqual({ status: 500, type: 'application/json; charset=utf-8', body: { error: 'read failed' } });
+});
+
+// A gzip destination that holds the first chunk until the test releases it, so a build stays in
+// progress for exactly as long as the test needs; `reached` settles once the build got that far.
+function heldWrite() {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let arrive = () => {};
+  const reached = new Promise<void>((resolve) => { arrive = resolve; });
+  const openWrite: OpenWrite = (path) => {
+    const real = createWriteStream(path);
+    return new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        arrive();
+        void released.then(() => real.write(chunk, callback));
+      },
+      final(callback) { real.end(callback); },
+    });
+  };
+  return { openWrite, reached, release };
+}
+
+test('a second snapshot during a build is refused as busy, health answers meanwhile, and the first completes', async () => {
+  const held = heldWrite();
+  const agent = await start({ openWrite: held.openWrite });
+  const first = runSkill(agent.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  await held.reached;
+  const second = await runSkill(agent.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  const health = await fetch(`${agent.base}/healthz`);
+  held.release();
+  const done = await first;
+  await closeServer(agent.server);
+  expect({
+    second, health: { status: health.status, body: await health.json() }, first: done.state, files: done.files.length,
+  }).toEqual({
+    second: { state: 'TASK_STATE_REJECTED', message: 'refused: busy', refusal: 'busy', data: [], files: [] },
+    health: { status: 200, body: { ok: true } },
+    first: 'TASK_STATE_COMPLETED',
+    files: 1,
+  });
+});
+
+test('a completed snapshot names its schema head and the row counts of its tables', async () => {
+  const result = await runSkill(running.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  const path = join(running.stateDir, 'downloaded.db');
+  writeFileSync(path, gunzipSync(await downloadFile(running.base, result.files[0].url, TOKEN)));
+  const snap = new Database(path, { readonly: true });
+  const head = (snap.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v;
+  expect({ schemaVersion: result.files[0].schemaVersion, pubs: result.files[0].tables?.pubs })
+    .toEqual({ schemaVersion: head, pubs: 1 });
+});
+
+test('the production service opens its own source connection per snapshot, so two in a row both complete', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wbb-agent-prod-'));
+  const dbPath = join(dir, 'bot.db');
+  const writer = openDb(dbPath);
+  migrate(writer);
+  writer.prepare(`INSERT INTO pubs (slug, name, city) VALUES ('p', 'Pub', 'warszawa')`).run();
+  writer.close();
+  // The public URL must name the real port for the client's origin pin: learn a free one first.
+  const probe = (await import('node:net')).createServer();
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const port = (probe.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  const base = `http://127.0.0.1:${port}`;
+  const agent = await startDataAgent({
+    DATA_AGENT_TOKEN: TOKEN, DATA_AGENT_PORT: port, DATA_AGENT_PUBLIC_URL: base,
+    DATA_AGENT_STATE_DIR: join(dir, 'state'), DATABASE_PATH: dbPath, LOG_LEVEL: 'info',
+  }, pino({ level: 'silent' }));
+  const first = await runSkill(base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  const second = await runSkill(base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  await agent.close();
+  expect([first, second].map((r) => ({ state: r.state, pubs: r.files[0]?.tables?.pubs })))
+    .toEqual([{ state: 'TASK_STATE_COMPLETED', pubs: 1 }, { state: 'TASK_STATE_COMPLETED', pubs: 1 }]);
 });

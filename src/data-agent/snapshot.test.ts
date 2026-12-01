@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { openDb, type DB } from '../storage/db';
 import { migrate } from '../storage/schema';
 import { seedBeer } from '../storage/seed-beer.testing';
+import { openReadOnlyDb } from './db';
 import { buildSnapshot } from './snapshot';
 import { SNAPSHOT_ALLOWLIST } from './snapshot-allowlist';
 
@@ -30,106 +31,106 @@ const tablesOf = (path: string) => {
   return names;
 };
 
-test('copies an allowlisted column verbatim', () => {
+test('copies an allowlisted column verbatim', async () => {
   const { db, beerId } = source();
   const out = outFile();
-  buildSnapshot(db, out);
+  await buildSnapshot(db, out);
   const snap = new Database(out, { readonly: true });
   expect(snap.prepare('SELECT name, brewery, abv, untappd_id FROM beers WHERE id = ?').get(beerId))
     .toEqual({ name: 'Atak Chmielu', brewery: 'PINTA', abv: 6.1, untappd_id: 4242 });
 });
 
-test('replaces a redacted column instead of copying it', () => {
+test('replaces a redacted column instead of copying it', async () => {
   const { db, beerId } = source();
   const out = outFile();
-  buildSnapshot(db, out);
+  await buildSnapshot(db, out);
   const snap = new Database(out, { readonly: true });
   expect(snap.prepare('SELECT untappd_id_source FROM beers WHERE id = ?').get(beerId))
     .toEqual({ untappd_id_source: null });
 });
 
-test('holds exactly the allowlisted tables, none of the others', () => {
+test('holds exactly the allowlisted tables, none of the others', async () => {
   const { db } = source();
   const out = outFile();
-  buildSnapshot(db, out);
+  await buildSnapshot(db, out);
   expect(tablesOf(out)).toEqual([
     'beer_aliases', 'beers', 'enrich_failures', 'legacy_orphan_dispositions', 'match_links',
     'pubs', 'schema_version', 'tap_snapshots', 'taps',
   ]);
 });
 
-test('reports the row count of each table and the schema version', () => {
+test('reports the row count of each table and the schema version', async () => {
   const { db } = source();
-  const report = buildSnapshot(db, outFile(), { beers: SNAPSHOT_ALLOWLIST.beers, schema_version: { version: 'copy' } });
+  const report = await buildSnapshot(db, outFile(), { beers: SNAPSHOT_ALLOWLIST.beers, schema_version: { version: 'copy' } });
   const head = (db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v;
   expect(report).toEqual({ tables: { beers: 1, schema_version: head }, schemaVersion: head });
 });
 
-test('refuses a source column that the allowlist does not name', () => {
+test('refuses a source column that the allowlist does not name', async () => {
   const { db } = source();
   db.exec('ALTER TABLE beers ADD COLUMN secret_note TEXT');
-  expect(() => buildSnapshot(db, outFile()))
-    .toThrow('snapshot: beers has columns outside the allowlist: secret_note');
+  await expect(buildSnapshot(db, outFile()))
+    .rejects.toThrow('snapshot: beers has columns outside the allowlist: secret_note');
 });
 
-test('refuses an allowlisted column that the source does not have', () => {
+test('refuses an allowlisted column that the source does not have', async () => {
   const { db } = source();
-  expect(() => buildSnapshot(db, outFile(), { pubs: { slug: 'copy', owner_phone: 'copy' } }))
-    .toThrow('snapshot: pubs lacks allowlisted columns: owner_phone');
+  await expect(buildSnapshot(db, outFile(), { pubs: { slug: 'copy', owner_phone: 'copy' } }))
+    .rejects.toThrow('snapshot: pubs lacks allowlisted columns: owner_phone');
 });
 
-test('refuses an allowlisted table that the source does not have', () => {
+test('refuses an allowlisted table that the source does not have', async () => {
   const { db } = source();
-  expect(() => buildSnapshot(db, outFile(), { no_such_table: { id: 'copy' } }))
-    .toThrow('snapshot: table no_such_table is missing in the source');
+  await expect(buildSnapshot(db, outFile(), { no_such_table: { id: 'copy' } }))
+    .rejects.toThrow('snapshot: table no_such_table is missing in the source');
 });
 
-test('copies nothing when a table is empty', () => {
+test('copies nothing when a table is empty', async () => {
   const { db } = source();
-  const report = buildSnapshot(db, outFile(), { pubs: SNAPSHOT_ALLOWLIST.pubs });
+  const report = await buildSnapshot(db, outFile(), { pubs: SNAPSHOT_ALLOWLIST.pubs });
   expect(report.tables).toEqual({ pubs: 0 });
 });
 
-test('leaves no file behind after a column-outside-the-allowlist failure', () => {
+test('leaves no file behind after a column-outside-the-allowlist failure', async () => {
   const { db } = source();
   db.exec('ALTER TABLE beers ADD COLUMN secret_note TEXT');
   const out = outFile();
-  expect(() => buildSnapshot(db, out)).toThrow('columns outside the allowlist: secret_note');
+  await expect(buildSnapshot(db, out)).rejects.toThrow('columns outside the allowlist: secret_note');
   expect([existsSync(out), existsSync(`${out}.tmp`)]).toEqual([false, false]);
 });
 
-test('validates every table before writing: a bad second table leaves nothing behind', () => {
+test('validates every table before writing: a bad second table leaves nothing behind', async () => {
   const { db } = source();
   const out = outFile();
-  expect(() => buildSnapshot(db, out, { pubs: SNAPSHOT_ALLOWLIST.pubs, no_such_table: { id: 'copy' } }))
-    .toThrow('snapshot: table no_such_table is missing in the source');
+  await expect(buildSnapshot(db, out, { pubs: SNAPSHOT_ALLOWLIST.pubs, no_such_table: { id: 'copy' } }))
+    .rejects.toThrow('snapshot: table no_such_table is missing in the source');
   expect([existsSync(out), existsSync(`${out}.tmp`)]).toEqual([false, false]);
 });
 
-test('refuses an output path that already exists and leaves its bytes untouched', () => {
+test('refuses an output path that already exists and leaves its bytes untouched', async () => {
   const { db } = source();
   const out = outFile();
   writeFileSync(out, 'precious');
-  expect(() => buildSnapshot(db, out)).toThrow(`snapshot: output path already exists: ${out}`);
+  await expect(buildSnapshot(db, out)).rejects.toThrow(`snapshot: output path already exists: ${out}`);
   expect(readFileSync(out, 'utf8')).toBe('precious');
 });
 
-test('refuses a leftover temp file and leaves its bytes untouched', () => {
+test('refuses a leftover temp file and leaves its bytes untouched', async () => {
   const { db } = source();
   const out = outFile();
   writeFileSync(`${out}.tmp`, 'stale');
-  expect(() => buildSnapshot(db, out)).toThrow(`snapshot: output path already exists: ${out}.tmp`);
+  await expect(buildSnapshot(db, out)).rejects.toThrow(`snapshot: output path already exists: ${out}.tmp`);
   expect(readFileSync(`${out}.tmp`, 'utf8')).toBe('stale');
 });
 
-test('refuses a source column named like an Object.prototype member', () => {
+test('refuses a source column named like an Object.prototype member', async () => {
   const { db } = source();
   db.exec('CREATE TABLE adhoc (id INTEGER, "constructor" TEXT)');
-  expect(() => buildSnapshot(db, outFile(), { adhoc: { id: 'copy' } }))
-    .toThrow('snapshot: adhoc has columns outside the allowlist: constructor');
+  await expect(buildSnapshot(db, outFile(), { adhoc: { id: 'copy' } }))
+    .rejects.toThrow('snapshot: adhoc has columns outside the allowlist: constructor');
 });
 
-test('redacts operator logins in legacy_orphan_dispositions and copies the reason verbatim', () => {
+test('redacts operator logins in legacy_orphan_dispositions and copies the reason verbatim', async () => {
   const { db } = source();
   db.prepare(
     `INSERT INTO legacy_orphan_dispositions
@@ -147,7 +148,7 @@ test('redacts operator logins in legacy_orphan_dispositions and copies the reaso
         'carol', '2026-01-02')`,
   ).run();
   const out = outFile();
-  buildSnapshot(db, out);
+  await buildSnapshot(db, out);
   const snap = new Database(out, { readonly: true });
   expect(snap.prepare('SELECT reason, operator, reopening_operator FROM legacy_orphan_dispositions ORDER BY beer_id').all())
     .toEqual([
@@ -182,10 +183,83 @@ const PLANTS: [string, string, Plant][] = [
   }],
 ];
 
-test.each(PLANTS)('the snapshot file holds no byte of a sentinel hidden in %s', (_where, sentinel, plant) => {
+test.each(PLANTS)('the snapshot file holds no byte of a sentinel hidden in %s', async (_where, sentinel, plant) => {
   const { db } = source();
   plant(db, sentinel);
   const out = outFile();
-  buildSnapshot(db, out);
+  await buildSnapshot(db, out);
   expect(readFileSync(out).includes(Buffer.from(sentinel))).toBe(false);
+});
+
+// A WAL file database with a writer, and the build's own read-only connection on the same file.
+function fileSource(pubs: string[]) {
+  const path = join(mkdtempSync(join(tmpdir(), 'wbb-snap-src-')), 'bot.db');
+  const writer = openDb(path);
+  migrate(writer);
+  for (const slug of pubs) writer.prepare(`INSERT INTO pubs (slug, name, city) VALUES (?, 'Pub', 'warszawa')`).run(slug);
+  return { writer, reader: openReadOnlyDb(path) };
+}
+
+const slugsOf = (path: string) => {
+  const db = new Database(path, { readonly: true });
+  const slugs = (db.prepare('SELECT slug FROM pubs ORDER BY slug').all() as { slug: string }[]).map((r) => r.slug);
+  db.close();
+  return slugs;
+};
+
+test('the event loop keeps turning while the snapshot is built', async () => {
+  const { db } = source();
+  // A table with no index: every yield the build makes here is a row yield.
+  db.exec('CREATE TABLE adhoc (id INTEGER); INSERT INTO adhoc VALUES (1), (2), (3)');
+  let ticks = 0;
+  let stopped = false;
+  const tick = () => { if (stopped) return; ticks += 1; setImmediate(tick); };
+  setImmediate(tick);
+  // One yield per row, three rows: the ticker, queued before the build, runs once ahead of each.
+  await buildSnapshot(db, outFile(), { adhoc: { id: 'copy' } }, { yieldEvery: 1 }).finally(() => { stopped = true; });
+  expect(ticks).toBe(3);
+});
+
+test('a row another connection commits after the build started is not in the snapshot', async () => {
+  const { writer, reader } = fileSource(['a', 'b', 'c']);
+  const out = outFile();
+  // The build runs synchronously up to its first yield (after the first pubs row), then the writer commits.
+  const build = buildSnapshot(reader, out, { pubs: SNAPSHOT_ALLOWLIST.pubs, beers: SNAPSHOT_ALLOWLIST.beers }, { yieldEvery: 1 });
+  writer.prepare(`INSERT INTO pubs (slug, name, city) VALUES ('late', 'Pub', 'warszawa')`).run();
+  seedBeer(writer, { name: 'Late', brewery: 'PINTA', normalized_name: 'late', normalized_brewery: 'pinta' });
+  const report = await build;
+  reader.close();
+  expect({ tables: report.tables, slugs: slugsOf(out) }).toEqual({ tables: { pubs: 3, beers: 0 }, slugs: ['a', 'b', 'c'] });
+});
+
+test('a failure in the middle of a table rolls back, removes the temp file and releases the WAL read lock', async () => {
+  const { writer, reader } = fileSource([]);
+  writer.exec('CREATE TABLE adhoc (id INTEGER, v INTEGER CHECK (v > 0))');
+  // The second row breaks the CHECK that the snapshot copies with the DDL, so the insert fails mid-iteration.
+  writer.pragma('ignore_check_constraints = ON');
+  writer.exec('INSERT INTO adhoc VALUES (1, 1), (2, -1), (3, 1)');
+  writer.pragma('ignore_check_constraints = OFF');
+  const out = outFile();
+  await expect(buildSnapshot(reader, out, { adhoc: { id: 'copy', v: 'copy' } }, { yieldEvery: 1 }))
+    .rejects.toThrow('CHECK constraint failed: v > 0');
+  // A reader still holding a WAL snapshot makes a TRUNCATE checkpoint report busy = 1.
+  const checkpoint = writer.pragma('wal_checkpoint(TRUNCATE)');
+  expect({ inTransaction: reader.inTransaction, checkpoint, files: [existsSync(out), existsSync(`${out}.tmp`)] })
+    .toEqual({ inTransaction: false, checkpoint: [{ busy: 0, log: 0, checkpointed: 0 }], files: [false, false] });
+});
+
+test('an index on a copied table is rebuilt in the snapshot', async () => {
+  const { db } = source();
+  db.exec('CREATE TABLE adhoc (id INTEGER, v TEXT); CREATE INDEX idx_adhoc_v ON adhoc (v); INSERT INTO adhoc VALUES (1, \'x\')');
+  const out = outFile();
+  await buildSnapshot(db, out, { adhoc: { id: 'copy', v: 'copy' } });
+  const snap = new Database(out, { readonly: true });
+  expect(snap.prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'adhoc'`).all())
+    .toEqual([{ name: 'idx_adhoc_v' }]);
+});
+
+test('a finished build leaves the source connection outside any transaction', async () => {
+  const { db } = source();
+  await buildSnapshot(db, outFile(), { pubs: SNAPSHOT_ALLOWLIST.pubs });
+  expect(db.inTransaction).toBe(false);
 });

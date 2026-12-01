@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,4 +64,15 @@ test('close stops the listener', async () => {
   const again = await occupy(port);
   await release(again.server);
   expect(again.port).toBe(port);
+});
+
+test('crash leftovers in the snapshot directory are swept before the service listens', async () => {
+  const e = env();
+  const dir = join(e.DATA_AGENT_STATE_DIR, 'snapshots');
+  mkdirSync(dir, { recursive: true });
+  for (const name of ['a.db', 'b.db.tmp', 'c.db.gz.tmp', 'd.db.gz']) writeFileSync(join(dir, name), 'x');
+  const agent = await startDataAgent(e, log);
+  const left = readdirSync(dir);
+  await agent.close();
+  expect(left).toEqual(['d.db.gz']);
 });

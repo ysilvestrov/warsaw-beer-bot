@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { Transform, type Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createGzip } from 'node:zlib';
 import { z } from 'zod';
 import type { DB } from '../../storage/db';
 import { buildSnapshot, type SnapshotReport } from '../snapshot';
@@ -15,18 +17,51 @@ export interface SnapshotFile {
   report: SnapshotReport;
 }
 
+/** Opens the destination of the gzip; injectable only so that a failing write can be tested. */
+export type OpenWrite = (path: string) => Writable;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const dirOf = (stateDir: string) => join(stateDir, 'snapshots');
+// What a build leaves only when the process dies part-way: the raw database, its temp file, and
+// the gzip's temp file. A finished `*.db.gz` never matches.
+const LEFTOVER = /\.(?:db|db\.tmp|db\.gz\.tmp)$/;
 
-// The gzip is written to `<id>.db.gz.tmp` and renamed into place, so a write that fails part-way
-// never leaves a truncated file under the name the file route serves. `writeFile` is injectable
-// only so that failure can be tested.
-export function createSnapshotFile(
-  db: DB,
+/** Removes crash leftovers from `<stateDir>/snapshots/`, one file at a time; returns their names. */
+export function sweepSnapshotDir(stateDir: string): string[] {
+  const dir = dirOf(stateDir);
+  if (!existsSync(dir)) return [];
+  const names = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && LEFTOVER.test(entry.name))
+    .map((entry) => entry.name);
+  for (const name of names) unlinkSync(join(dir, name));
+  return names;
+}
+
+// Counts and hashes the packed bytes as they pass on their way to disk, so the gzip is never read
+// back whole into memory.
+function digestTap() {
+  const hash = createHash('sha256');
+  let bytes = 0;
+  const tap = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      hash.update(chunk);
+      bytes += chunk.length;
+      callback(null, chunk);
+    },
+  });
+  return { tap, result: () => ({ sha256: hash.digest('hex'), bytes }) };
+}
+
+// The source connection is this build's own (opened here, closed in `finally`): buildSnapshot
+// holds a read transaction and a statement iterator on it across event-loop turns. The gzip is
+// streamed to `<id>.db.gz.tmp` and renamed into place, so a write that fails part-way never
+// leaves a truncated file under the name the file route serves.
+export async function createSnapshotFile(
+  openSource: () => DB,
   stateDir: string,
   keep = 3,
-  writeFile: (path: string, data: Buffer) => void = writeFileSync,
-): SnapshotFile {
+  openWrite: OpenWrite = (path) => createWriteStream(path),
+): Promise<SnapshotFile> {
   const dir = dirOf(stateDir);
   mkdirSync(dir, { recursive: true });
   const id = randomUUID();
@@ -34,21 +69,28 @@ export function createSnapshotFile(
   const path = join(dir, `${id}.db.gz`);
   const tmp = `${path}.tmp`;
   let report: SnapshotReport;
+  let digest: { sha256: string; bytes: number };
   try {
-    report = buildSnapshot(db, raw);
-    writeFile(tmp, gzipSync(readFileSync(raw)));
+    const src = openSource();
+    try {
+      report = await buildSnapshot(src, raw);
+    } finally {
+      src.close();
+    }
+    const { tap, result } = digestTap();
+    await pipeline(createReadStream(raw), createGzip(), tap, openWrite(tmp));
+    digest = result();
     renameSync(tmp, path);
   } finally {
     if (existsSync(raw)) unlinkSync(raw);
     if (existsSync(tmp)) unlinkSync(tmp);
   }
-  const packed = readFileSync(path);
   // Retention: newest `keep` by mtime, id as the tie-break so the order is total.
   const all = readdirSync(dir).filter((name) => name.endsWith('.db.gz'))
     .map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs }))
     .sort((a, b) => b.mtime - a.mtime || (a.name === `${id}.db.gz` ? -1 : b.name === `${id}.db.gz` ? 1 : 0));
   for (const old of all.slice(keep)) unlinkSync(join(dir, old.name));
-  return { id, path, sha256: createHash('sha256').update(packed).digest('hex'), bytes: packed.length, report };
+  return { id, path, ...digest, report };
 }
 
 export function snapshotFilePath(stateDir: string, id: string): string | null {
@@ -57,14 +99,23 @@ export function snapshotFilePath(stateDir: string, id: string): string | null {
   return existsSync(path) ? path : null;
 }
 
-/** The `snapshot` skill: takes no input, answers one file part that the file route serves. */
-export function snapshotSkill(deps: { db: DB; stateDir: string; publicUrl: string }): SkillDef<Record<string, never>> {
+/**
+ * The `snapshot` skill: takes no input, answers one file part that the file route serves. One
+ * build at a time; a call during a build is refused as busy by the registry.
+ */
+export function snapshotSkill(deps: {
+  openSource: () => DB;
+  stateDir: string;
+  publicUrl: string;
+  /** Test seam only: production writes the gzip with `createWriteStream`. */
+  openWrite?: OpenWrite;
+}): SkillDef<Record<string, never>> {
   return {
     id: 'snapshot',
     input: z.strictObject({}),
     maxConcurrent: 1,
     run: async () => {
-      const file = createSnapshotFile(deps.db, deps.stateDir);
+      const file = await createSnapshotFile(deps.openSource, deps.stateDir, 3, deps.openWrite);
       return {
         kind: 'completed',
         parts: [{
