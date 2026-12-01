@@ -139,9 +139,19 @@ test('redacts operator logins in legacy_orphan_dispositions and copies the reaso
      VALUES (1, 7, 'PINTA', 'Atak', 'pinta', 'atak', '6.1', 'http://s', 'not a beer', 'http://e',
         'alice', '2026-01-01', '2026-02-01', 'back', 'http://r', 'bob')`,
   ).run();
+  db.prepare(
+    `INSERT INTO legacy_orphan_dispositions
+       (beer_id, issue_number, card_brewery, card_name, brewery_text, name_text, abv_key,
+        failure_source_url, reason, evidence_url, operator, inactive_at)
+     VALUES (2, 8, 'PINTA', 'Other', 'pinta', 'other', '5.0', 'http://s', 'second', 'http://e',
+        'carol', '2026-01-02')`,
+  ).run();
   const out = outFile();
   buildSnapshot(db, out);
   const snap = new Database(out, { readonly: true });
-  expect(snap.prepare('SELECT reason, operator, reopening_operator FROM legacy_orphan_dispositions').get())
-    .toEqual({ reason: 'not a beer', operator: 'redacted', reopening_operator: null });
+  expect(snap.prepare('SELECT reason, operator, reopening_operator FROM legacy_orphan_dispositions ORDER BY beer_id').all())
+    .toEqual([
+      { reason: 'not a beer', operator: 'redacted', reopening_operator: 'redacted' },
+      { reason: 'second', operator: 'redacted', reopening_operator: null },
+    ]);
 });

@@ -45,26 +45,29 @@ export function buildSnapshot(
       });
       out = new Database(tmpPath);
       out.pragma('journal_mode = DELETE');
-      // Allowlist order is not FK order, and the snapshot is a projection of rows, not a live schema:
-      // a redacted column may also break a row-level CHECK copied with the DDL.
+      // Allowlist order is not FK order, and the snapshot is a projection of rows, not a live schema.
       out.pragma('foreign_keys = OFF');
-      out.pragma('ignore_check_constraints = ON');
       const dst = out;
       const tables: Record<string, number> = {};
       for (const { table, policy, meta, actual } of plans) {
         dst.exec(meta.sql);
         const copied = actual.filter((name) => policy[name] === 'copy');
         const replaced = actual.filter((name) => policy[name] !== 'copy');
-        const select = src.prepare(`SELECT ${copied.map(quote).join(', ')} FROM ${quote(table)}`).raw();
+        // A replaced column keeps NULL where the source is NULL, so row-level CHECKs copied with the DDL hold.
+        const projection = [
+          ...copied.map(quote),
+          ...replaced.map((name) => `CASE WHEN ${quote(name)} IS NULL THEN NULL ELSE ? END`),
+        ].join(', ');
+        const constants = replaced.map((name) => (policy[name] as { replace: string | number | null }).replace);
+        const select = src.prepare(`SELECT ${projection} FROM ${quote(table)}`).raw();
         const columns = [...copied, ...replaced];
         const insert = dst.prepare(
           `INSERT INTO ${quote(table)} (${columns.map(quote).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
         );
-        const constants = replaced.map((name) => (policy[name] as { replace: string | number | null }).replace);
         let count = 0;
         dst.transaction(() => {
-          for (const row of select.iterate() as IterableIterator<unknown[]>) {
-            insert.run(...row, ...constants);
+          for (const row of select.iterate(...constants) as IterableIterator<unknown[]>) {
+            insert.run(...row);
             count += 1;
           }
         })();

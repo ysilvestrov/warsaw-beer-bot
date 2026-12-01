@@ -1,6 +1,6 @@
 // The snapshot leaves the production node, so a column gets into it only by being named here.
-// 'copy' ships the value; { replace } ships a constant in its place (the column stays, so code
-// that selects it still runs on the snapshot). A source column missing from this map makes
+// 'copy' ships the value; { replace } ships a constant where the source value is non-NULL and NULL where it is
+// NULL (the column stays, so code that selects it still runs, and row-level CHECKs on NULL-ness still hold). A source column missing from this map makes
 // buildSnapshot throw: a new migration must decide, in this file, whether its column may leave.
 export type ColumnPolicy = 'copy' | { replace: string | number | null };
 export type SnapshotAllowlist = Record<string, Record<string, ColumnPolicy>>;
@@ -37,7 +37,7 @@ export const SNAPSHOT_ALLOWLIST: SnapshotAllowlist = {
       'inactive_at', 'reopened_at', 'reopening_reason', 'reopening_evidence_url'),
     // The owner's logins (spec probe П1).
     operator: { replace: 'redacted' },
-    reopening_operator: { replace: null },
+    reopening_operator: { replace: 'redacted' },
   },
   schema_version: copy('version'),
 };
