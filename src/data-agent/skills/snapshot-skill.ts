@@ -44,6 +44,24 @@ export function sweepSnapshotDir(stateDir: string): string[] {
   return names;
 }
 
+/** A finished gzip younger than this is kept whatever the count: a slow client may be fetching it. */
+export const SNAPSHOT_DOWNLOAD_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * Retention of finished gzips: the newest `keep` by mtime, and any file younger than the download
+ * window. `justWritten` sorts first among equal mtimes, so the order is total and the file a build
+ * has just answered with is never the one that goes. Returns the names removed.
+ */
+export function retainSnapshots(stateDir: string, now: number, keep = 3, justWritten?: string): string[] {
+  const dir = dirOf(stateDir);
+  const all = readdirSync(dir).filter((name) => name.endsWith('.db.gz'))
+    .map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime || (a.name === justWritten ? -1 : b.name === justWritten ? 1 : 0));
+  const removed = all.slice(keep).filter((old) => now - old.mtime >= SNAPSHOT_DOWNLOAD_WINDOW_MS);
+  for (const old of removed) unlinkSync(join(dir, old.name));
+  return removed.map((old) => old.name);
+}
+
 // Counts and hashes the packed bytes as they pass on their way to disk, so the gzip is never read
 // back whole into memory.
 function digestTap() {
@@ -68,6 +86,7 @@ export async function createSnapshotFile(
   stateDir: string,
   keep = 3,
   openWrite: OpenWrite = (path) => createWriteStream(path),
+  now: () => number = Date.now,
 ): Promise<SnapshotFile> {
   const dir = dirOf(stateDir);
   mkdirSync(dir, { recursive: true });
@@ -97,11 +116,7 @@ export async function createSnapshotFile(
   }
   // Success: the gzip is in place, only the raw database is left to remove.
   unlinkSync(raw);
-  // Retention: newest `keep` by mtime, id as the tie-break so the order is total.
-  const all = readdirSync(dir).filter((name) => name.endsWith('.db.gz'))
-    .map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs }))
-    .sort((a, b) => b.mtime - a.mtime || (a.name === `${id}.db.gz` ? -1 : b.name === `${id}.db.gz` ? 1 : 0));
-  for (const old of all.slice(keep)) unlinkSync(join(dir, old.name));
+  retainSnapshots(stateDir, now(), keep, `${id}.db.gz`);
   return { id, path, ...digest, report };
 }
 
@@ -121,13 +136,15 @@ export function snapshotSkill(deps: {
   publicUrl: string;
   /** Test seam only: production writes the gzip with `createWriteStream`. */
   openWrite?: OpenWrite;
+  /** Test seam only: retention's clock. */
+  now?: () => number;
 }): SkillDef<Record<string, never>> {
   return {
     id: 'snapshot',
     input: z.strictObject({}),
     maxConcurrent: 1,
     run: async () => {
-      const file = await createSnapshotFile(deps.openSource, deps.stateDir, 3, deps.openWrite);
+      const file = await createSnapshotFile(deps.openSource, deps.stateDir, 3, deps.openWrite, deps.now);
       return {
         kind: 'completed',
         parts: [{

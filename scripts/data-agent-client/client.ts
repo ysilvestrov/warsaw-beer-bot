@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Role, TaskState, type SendMessageResult, type Task } from '@a2a-js/sdk';
-import { ClientFactory, JsonRpcTransportFactory } from '@a2a-js/sdk/client';
+import { ClientFactory, JsonRpcTransportFactory, type Client } from '@a2a-js/sdk/client';
 import { parseRefusal, type RefusalReason } from '../../src/data-agent/skills/refusal';
 
 export interface SkillFile {
@@ -112,36 +112,65 @@ export function summarizeTask(task: Task): SkillResult {
   return result;
 }
 
-export async function runSkill(
-  baseUrl: string,
-  token: string,
-  payload: Record<string, unknown>,
-  opts: { pollMs?: number; timeoutMs?: number } = {},
-): Promise<SkillResult> {
-  const factory = new ClientFactory({
-    transports: [new JsonRpcTransportFactory({ fetchImpl: withToken(baseUrl, token) })],
-    preferredTransports: ['JSONRPC'],
-    clientConfig: { polling: true },
-  });
-  const client = await factory.createFromUrl(baseUrl);
-  const sent = await client.sendMessage({
-    tenant: '', metadata: undefined, configuration: undefined,
-    message: {
-      messageId: randomUUID(), contextId: '', taskId: '', role: Role.ROLE_USER,
-      metadata: undefined, extensions: [], referenceTaskIds: [],
-      parts: [{ content: { $case: 'data', value: payload }, metadata: undefined, filename: '', mediaType: 'application/json' }],
-    },
-  });
-  const task = await awaitTask(sent, {
-    getTask: (id) => client.getTask({ tenant: '', id }),
-    sleep,
-    now: Date.now,
-  }, { pollMs: opts.pollMs ?? DEFAULT_POLL_MS, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS });
-  return summarizeTask(task);
+export type RunOpts = { pollMs?: number; timeoutMs?: number };
+
+export interface DataAgentClient {
+  runSkill(payload: Record<string, unknown>, opts?: RunOpts): Promise<SkillResult>;
+  downloadFile(url: string): Promise<Buffer>;
 }
 
-export async function downloadFile(baseUrl: string, url: string, token: string): Promise<Buffer> {
-  const res = await withToken(baseUrl, token)(url);
-  if (!res.ok) throw new Error(`data-agent: download failed with HTTP ${res.status}`);
-  return Buffer.from(await res.arrayBuffer());
+/**
+ * One SDK client for the life of this object: the agent card is read once, on the first call, not
+ * once per call (three tunnel round trips per search before). A creation that failed is dropped,
+ * so the next call tries again instead of failing forever on a tunnel that was briefly down.
+ */
+export function createDataAgentClient(baseUrl: string, token: string): DataAgentClient {
+  const fetchImpl = withToken(baseUrl, token);
+  let sdk: Promise<Client> | undefined;
+  const connect = (): Promise<Client> => {
+    if (sdk === undefined) {
+      const attempt = new ClientFactory({
+        transports: [new JsonRpcTransportFactory({ fetchImpl })],
+        preferredTransports: ['JSONRPC'],
+        clientConfig: { polling: true },
+      }).createFromUrl(baseUrl);
+      sdk = attempt;
+      attempt.catch(() => { if (sdk === attempt) sdk = undefined; });
+    }
+    return sdk;
+  };
+
+  return {
+    async runSkill(payload, opts = {}) {
+      const client = await connect();
+      const sent = await client.sendMessage({
+        tenant: '', metadata: undefined, configuration: undefined,
+        message: {
+          messageId: randomUUID(), contextId: '', taskId: '', role: Role.ROLE_USER,
+          metadata: undefined, extensions: [], referenceTaskIds: [],
+          parts: [{ content: { $case: 'data', value: payload }, metadata: undefined, filename: '', mediaType: 'application/json' }],
+        },
+      });
+      const task = await awaitTask(sent, {
+        getTask: (id) => client.getTask({ tenant: '', id }),
+        sleep,
+        now: Date.now,
+      }, { pollMs: opts.pollMs ?? DEFAULT_POLL_MS, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS });
+      return summarizeTask(task);
+    },
+    async downloadFile(url) {
+      const res = await fetchImpl(url);
+      if (!res.ok) throw new Error(`data-agent: download failed with HTTP ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    },
+  };
+}
+
+/** One call on a client of its own; for one-shot callers. */
+export function runSkill(baseUrl: string, token: string, payload: Record<string, unknown>, opts: RunOpts = {}): Promise<SkillResult> {
+  return createDataAgentClient(baseUrl, token).runSkill(payload, opts);
+}
+
+export function downloadFile(baseUrl: string, url: string, token: string): Promise<Buffer> {
+  return createDataAgentClient(baseUrl, token).downloadFile(url);
 }

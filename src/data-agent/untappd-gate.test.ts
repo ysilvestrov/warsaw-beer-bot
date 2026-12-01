@@ -260,6 +260,22 @@ describe('the gate\'s own failure breaker', () => {
     await expect(h.gate.forClass('search').search('b')).rejects.toBe(h.failure);
     await expect(h.gate.forClass('search').hydrateByBid([102])).rejects.toEqual(refusedWith('circuit_open'));
   });
+
+  // What start.ts's upstream fetch throws when its deadline passes (withTimeout).
+  test('an upstream timeout is an ordinary failure: it reaches the caller, frees the queue, and three trip the breaker', async () => {
+    const calls: string[] = [];
+    const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    const gate = createUntappdGate({
+      upstream: {
+        search: async (q: string) => { calls.push(q); throw timeout; },
+        hydrateByBid: async () => new Map(),
+      },
+      db: fileDb().db, pauseMs: 0, now: () => new Date(START),
+      budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-gate-state-')), { daily: 100, adjudicateReserve: 0 }),
+    });
+    const outcomes = await Promise.all(['a', 'b', 'c', 'd'].map((q) => gate.forClass('search').search(q).catch((e: unknown) => e)));
+    expect({ outcomes, calls }).toEqual({ outcomes: [timeout, timeout, timeout, refusedWith('circuit_open')], calls: ['a', 'b', 'c'] });
+  });
 });
 
 describe('serialisation and the pause', () => {

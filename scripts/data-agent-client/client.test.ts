@@ -25,7 +25,7 @@ import { openDb } from '../../src/storage/db';
 import { recordEnrichFailure, setEnrichFailureReview } from '../../src/storage/enrich_failures';
 import { seedBeer } from '../../src/storage/seed-beer.testing';
 import { migrate } from '../../src/storage/schema';
-import { downloadFile, runSkill } from './client';
+import { createDataAgentClient, downloadFile, runSkill } from './client';
 import { remoteSearchFor } from './remote-search';
 
 const TOKEN = 'k'.repeat(32);
@@ -447,4 +447,76 @@ test('the production service opens its own source connection per snapshot, so tw
   await agent.close();
   expect([first, second].map((r) => ({ state: r.state, pubs: r.files[0]?.tables?.pubs })))
     .toEqual([{ state: 'TASK_STATE_COMPLETED', pubs: 1 }, { state: 'TASK_STATE_COMPLETED', pubs: 1 }]);
+});
+
+describe('one SDK client per DataAgentClient', () => {
+  // An agent behind a front that counts agent-card requests; the first `failCards` of them
+  // answer 503, as a tunnel that is not up yet would.
+  async function counted(opts: { failCards?: number; extraSkills?: SkillDef<SearchInput>[] } = {}) {
+    const probe = (await import('node:net')).createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const base = `http://127.0.0.1:${port}`;
+    const app = createDataAgentApp({
+      token: TOKEN, publicUrl: base, stateDir: mkdtempSync(join(tmpdir(), 'wbb-agent-')), log: pino({ level: 'silent' }),
+      skills: [refuser, ...(opts.extraSkills ?? [])],
+    });
+    const seen = { cards: 0 };
+    const server = createHttpServer((req, res) => {
+      if (req.url === '/.well-known/agent-card.json') {
+        seen.cards += 1;
+        if (seen.cards <= (opts.failCards ?? 0)) { res.writeHead(503).end(); return; }
+      }
+      app(req, res);
+    });
+    await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
+    return { base, server, seen };
+  }
+
+  test('two calls on one client read the agent card once', async () => {
+    const agent = await counted();
+    const client = createDataAgentClient(agent.base, TOKEN);
+    const first = await client.runSkill({ skill: 'refuser' }, { pollMs: 20 });
+    const second = await client.runSkill({ skill: 'refuser' }, { pollMs: 20 });
+    await closeServer(agent.server);
+    expect({ cards: agent.seen.cards, refusals: [first.refusal, second.refusal] })
+      .toEqual({ cards: 1, refusals: ['budget_exhausted', 'budget_exhausted'] });
+  });
+
+  test('a card that could not be read is not remembered: the next call reads it again', async () => {
+    const agent = await counted({ failCards: 1 });
+    const client = createDataAgentClient(agent.base, TOKEN);
+    const first = await client.runSkill({ skill: 'refuser' }, { pollMs: 20 }).then(() => 'resolved', () => 'rejected');
+    const second = await client.runSkill({ skill: 'refuser' }, { pollMs: 20 });
+    const third = await client.runSkill({ skill: 'refuser' }, { pollMs: 20 });
+    await closeServer(agent.server);
+    expect({ first, second: second.refusal, third: third.refusal, cards: agent.seen.cards })
+      .toEqual({ first: 'rejected', second: 'budget_exhausted', third: 'budget_exhausted', cards: 2 });
+  });
+
+  test('downloadFile on the client keeps the origin pin', async () => {
+    const other = await foreignOrigin();
+    const outcome = createDataAgentClient(running.base, TOKEN).downloadFile(`${other.base}/files/snapshots/x`);
+    await expect(outcome).rejects.toThrow(`data-agent: refusing to send the token to ${other.base}`);
+    await closeServer(other.server);
+    expect(other.seen).toEqual([]);
+  });
+
+  test('a remote search reads the agent card once for all its calls', async () => {
+    const upstream = {
+      search: async () => [] as SearchResult[],
+      hydrateByBid: async () => new Map<number, HydratedBeer | null>(),
+    };
+    const gate = createUntappdGate({
+      upstream, db: openReadOnlyDb(running.dbPath), pauseMs: 0,
+      budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-agent-budget-')), { daily: 10, adjudicateReserve: 0 }),
+    });
+    const agent = await counted({ extraSkills: [searchSkill({ gate })] });
+    const remote = remoteSearchFor(agent.base, TOKEN, { pollMs: 20 });
+    const results = [await remote.search('a'), await remote.search('b')];
+    const map = await remote.hydrateByBid([101]);
+    await closeServer(agent.server);
+    expect({ results, map, cards: agent.seen.cards }).toEqual({ results: [[], []], map: new Map(), cards: 1 });
+  });
 });

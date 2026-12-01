@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -8,7 +8,7 @@ import { gunzipSync } from 'node:zlib';
 import { openDb, type DB } from '../../storage/db';
 import { migrate } from '../../storage/schema';
 import { openReadOnlyDb } from '../db';
-import { createSnapshotFile, snapshotFilePath, sweepSnapshotDir } from './snapshot-skill';
+import { createSnapshotFile, retainSnapshots, snapshotFilePath, sweepSnapshotDir } from './snapshot-skill';
 
 // A file source the build opens through `openSource`, as in production; `writer` is the test's
 // own handle for seeding. `opened` lists every connection handed out, so a test can check each
@@ -48,11 +48,15 @@ test('leaves only the gzip behind, not the uncompressed database', async () => {
   expect(readdirSync(join(stateDir, 'snapshots'))).toEqual([`${file.id}.db.gz`]);
 });
 
+// A clock an hour ahead: every file just written is past the download window, so only the count
+// decides what retention keeps.
+const anHourLater = () => Date.now() + 60 * 60 * 1000;
+
 test('keeps the newest files up to the limit and removes the older ones', async () => {
   const { openSource, stateDir } = setup();
-  const first = await createSnapshotFile(openSource, stateDir, 2);
-  const second = await createSnapshotFile(openSource, stateDir, 2);
-  const third = await createSnapshotFile(openSource, stateDir, 2);
+  const first = await createSnapshotFile(openSource, stateDir, 2, undefined, anHourLater);
+  const second = await createSnapshotFile(openSource, stateDir, 2, undefined, anHourLater);
+  const third = await createSnapshotFile(openSource, stateDir, 2, undefined, anHourLater);
   expect({
     first: snapshotFilePath(stateDir, first.id),
     second: snapshotFilePath(stateDir, second.id),
@@ -87,8 +91,8 @@ test('retention counts only finished gzips, not another run\'s temporary file', 
   const { openSource, stateDir } = setup();
   mkdirSync(join(stateDir, 'snapshots'), { recursive: true });
   writeFileSync(join(stateDir, 'snapshots', 'other.db.gz.tmp'), 'in progress');
-  await createSnapshotFile(openSource, stateDir, 1);
-  const newest = await createSnapshotFile(openSource, stateDir, 1);
+  await createSnapshotFile(openSource, stateDir, 1, undefined, anHourLater);
+  const newest = await createSnapshotFile(openSource, stateDir, 1, undefined, anHourLater);
   expect(readdirSync(join(stateDir, 'snapshots')).sort())
     .toEqual([`${newest.id}.db.gz`, 'other.db.gz.tmp']);
 });
@@ -133,6 +137,48 @@ test('the source connection it opened is closed after a failed build', async () 
     .rejects.toThrow('snapshot: beers has columns outside the allowlist: secret_note');
   expect({ open: opened.map((db) => db.open), left: readdirSync(join(stateDir, 'snapshots')) })
     .toEqual({ open: [false], left: [] });
+});
+
+describe('retention keeps a file a slow client may still be downloading', () => {
+  const NOW = Date.parse('2026-12-01T12:00:00.000Z');
+  const MIN = 60_000;
+  // Four finished gzips, the newest a minute old and each one older by a minute, up to `oldest`.
+  function four(oldestAgeMin: number) {
+    const { stateDir } = setup();
+    const dir = join(stateDir, 'snapshots');
+    mkdirSync(dir, { recursive: true });
+    const ages: [string, number][] = [['a.db.gz', 1], ['b.db.gz', 2], ['c.db.gz', 3], ['d.db.gz', oldestAgeMin]];
+    for (const [name, age] of ages) {
+      writeFileSync(join(dir, name), 'x');
+      const at = new Date(NOW - age * MIN);
+      utimesSync(join(dir, name), at, at);
+    }
+    return { stateDir, dir };
+  }
+
+  test('four files whose oldest is 14 minutes old all stay', () => {
+    const { stateDir, dir } = four(14);
+    expect({ removed: retainSnapshots(stateDir, NOW), left: readdirSync(dir).sort() })
+      .toEqual({ removed: [], left: ['a.db.gz', 'b.db.gz', 'c.db.gz', 'd.db.gz'] });
+  });
+
+  test('the same four with the oldest 16 minutes old leave the newest three', () => {
+    const { stateDir, dir } = four(16);
+    expect({ removed: retainSnapshots(stateDir, NOW), left: readdirSync(dir).sort() })
+      .toEqual({ removed: ['d.db.gz'], left: ['a.db.gz', 'b.db.gz', 'c.db.gz'] });
+  });
+
+  test('a file exactly 15 minutes old is past the window', () => {
+    const { stateDir } = four(15);
+    expect(retainSnapshots(stateDir, NOW)).toEqual(['d.db.gz']);
+  });
+
+  test('a build keeps every file younger than the window, beyond the count', async () => {
+    const { openSource, stateDir } = setup();
+    const files = [];
+    for (let i = 0; i < 4; i += 1) files.push(await createSnapshotFile(openSource, stateDir));
+    expect(files.map((f) => snapshotFilePath(stateDir, f.id))).toEqual(files.map((f) => f.path));
+  });
 });
 
 describe('sweepSnapshotDir', () => {

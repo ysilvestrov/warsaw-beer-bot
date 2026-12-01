@@ -29,7 +29,15 @@ export interface SkillRegistry {
 
 // `any`: SkillDef<I> is invariant in I (schema output and run input), so a list of differently
 // typed skills has no narrower common type.
-export function createSkillRegistry(defs: SkillDef<any>[]): SkillRegistry {
+export function createSkillRegistry(
+  defs: SkillDef<any>[],
+  opts: {
+    /** Gets one line per call that named a registered skill: `{ skill, outcome, reason?, ms }`. */
+    log?: pino.Logger;
+    now?: () => number;
+  } = {},
+): SkillRegistry {
+  const now = opts.now ?? Date.now;
   // A Map, not an object: `constructor` or `__proto__` must never resolve to a skill.
   const byId = new Map<string, SkillDef<any>>();
   for (const def of defs) {
@@ -43,37 +51,58 @@ export function createSkillRegistry(defs: SkillDef<any>[]): SkillRegistry {
   }
   const running = new Map<string, number>();
 
+  // Everything up to `run` is synchronous, so admission is decided before any other call can
+  // interleave.
+  async function admitAndRun(
+    def: SkillDef<any>, request: Record<string, unknown>, ctx: SkillContext, hooks: DispatchHooks,
+  ): Promise<SkillOutcome> {
+    const { skill: _skill, ...rest } = request;
+    let parsed: ReturnType<typeof def.input.safeParse>;
+    try {
+      parsed = def.input.safeParse(rest);
+    } catch (err) {
+      // A throwing refine or transform is a defect of the schema, but the caller still only
+      // learns that its input was not accepted; the error goes to the log.
+      ctx.log.warn({ skill: def.id, err }, 'data-agent: skill input check threw');
+      return { kind: 'refused', reason: 'invalid_input' };
+    }
+    if (!parsed.success) {
+      // The zod issues may quote the caller's input: they go to the log only.
+      ctx.log.warn({ skill: def.id, issues: parsed.error.issues }, 'data-agent: invalid skill input');
+      return { kind: 'refused', reason: 'invalid_input' };
+    }
+    const active = running.get(def.id) ?? 0;
+    if (active >= def.maxConcurrent) return { kind: 'refused', reason: 'busy' };
+    running.set(def.id, active + 1);
+    try {
+      hooks.onStart?.(def.id);
+      return await def.run(parsed.data, ctx);
+    } finally {
+      running.set(def.id, (running.get(def.id) ?? 1) - 1);
+    }
+  }
+
   return {
     ids: () => [...byId.keys()],
-    // Everything up to `run` is synchronous, so admission is decided before any other call
-    // can interleave.
     async dispatch(request, ctx, hooks = {}) {
       const def = typeof request.skill === 'string' ? byId.get(request.skill) : undefined;
+      // An unknown skill never reaches one: it has no call line (the server answers it fixed).
       if (def === undefined) return { kind: 'unknown' };
-      const { skill: _skill, ...rest } = request;
-      let parsed: ReturnType<typeof def.input.safeParse>;
+      const started = now();
+      // Nothing of the request goes in the line: the skill id is our own key, the reason is from
+      // the closed list.
+      const record = (outcome: 'completed' | 'refused' | 'failed', reason?: RefusalReason) => {
+        opts.log?.info({ skill: def.id, outcome, reason, ms: now() - started }, 'data-agent: skill call');
+      };
+      let outcome: SkillOutcome;
       try {
-        parsed = def.input.safeParse(rest);
+        outcome = await admitAndRun(def, request, ctx, hooks);
       } catch (err) {
-        // A throwing refine or transform is a defect of the schema, but the caller still only
-        // learns that its input was not accepted; the error goes to the log.
-        ctx.log.warn({ skill: def.id, err }, 'data-agent: skill input check threw');
-        return { kind: 'refused', reason: 'invalid_input' };
+        record('failed');
+        throw err;
       }
-      if (!parsed.success) {
-        // The zod issues may quote the caller's input: they go to the log only.
-        ctx.log.warn({ skill: def.id, issues: parsed.error.issues }, 'data-agent: invalid skill input');
-        return { kind: 'refused', reason: 'invalid_input' };
-      }
-      const active = running.get(def.id) ?? 0;
-      if (active >= def.maxConcurrent) return { kind: 'refused', reason: 'busy' };
-      running.set(def.id, active + 1);
-      try {
-        hooks.onStart?.(def.id);
-        return await def.run(parsed.data, ctx);
-      } finally {
-        running.set(def.id, (running.get(def.id) ?? 1) - 1);
-      }
+      if (outcome.kind === 'refused') record('refused', outcome.reason); else record('completed');
+      return outcome;
     },
   };
 }

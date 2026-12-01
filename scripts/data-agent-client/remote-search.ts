@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { HydratingSearch } from '../../src/data-agent/untappd-gate';
 import type { HydratedBeer, SearchResult } from '../../src/sources/untappd/search';
-import { runSkill, type SkillResult } from './client';
+import { createDataAgentClient, type SkillResult } from './client';
 
 // A BeerSearch over the data-agent's `search` skill, so the bot's matching code (`lookupBeer`) can
 // run outside the production host with its searches going through the agent's gate.
@@ -70,8 +70,9 @@ export function createRemoteSearch(call: SkillCall): HydratingSearch {
   };
 }
 
-/** The remote search bound to a real data-agent. */
+/** The remote search bound to a real data-agent, over one client for all its calls. */
 export function remoteSearchFor(baseUrl: string, token: string, opts: { pollMs?: number } = {}): HydratingSearch {
+  const client = createDataAgentClient(baseUrl, token);
   // A search settles in well under a second; the client's snapshot-sized default poll would idle.
-  return createRemoteSearch((payload) => runSkill(baseUrl, token, payload, { pollMs: opts.pollMs ?? 250 }));
+  return createRemoteSearch((payload) => client.runSkill(payload, { pollMs: opts.pollMs ?? 250 }));
 }

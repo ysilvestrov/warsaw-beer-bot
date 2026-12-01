@@ -4,7 +4,7 @@ import { createReadStream, fstatSync } from 'node:fs';
 import type pino from 'pino';
 import { AGENT_CARD_PATH, Role, TaskState, type AgentCard } from '@a2a-js/sdk';
 import {
-  AgentEvent, DefaultRequestHandler, InMemoryTaskStore,
+  AgentEvent, DefaultRequestHandler,
   type AgentExecutor, type ExecutionEventBus, type RequestContext,
 } from '@a2a-js/sdk/server';
 import { UserBuilder, agentCardHandler, jsonRpcHandler, restHandler } from '@a2a-js/sdk/server/express';
@@ -12,6 +12,11 @@ import { isAuthorized } from './auth';
 import { refusalText } from './skills/refusal';
 import { createSkillRegistry, type SkillDef } from './skills/registry';
 import { snapshotFilePath } from './skills/snapshot-skill';
+import { createBoundedTaskStore } from './task-store';
+
+/** How long a finished task stays readable, and how many tasks the service holds at most. */
+export const TASK_TTL_MS = 15 * 60 * 1000;
+export const MAX_TASKS = 500;
 
 export interface DataAgentDeps {
   token: string;
@@ -21,10 +26,12 @@ export interface DataAgentDeps {
   /** The whole skill set; start.ts assembles the production list. No request can add one. */
   // `any`: see createSkillRegistry — differently typed skills share no narrower type.
   skills: SkillDef<any>[];
+  /** Test seam: production keeps TASK_TTL_MS and MAX_TASKS. */
+  taskLimits?: { ttlMs: number; maxTasks: number };
 }
 
 export function createDataAgentApp(deps: DataAgentDeps): express.Express {
-  const registry = createSkillRegistry(deps.skills);
+  const registry = createSkillRegistry(deps.skills, { log: deps.log });
 
   const card: AgentCard = {
     name: 'wbb-data-agent',
@@ -103,7 +110,9 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
     async cancelTask(): Promise<void> {},
   };
 
-  const handler = new DefaultRequestHandler(card, new InMemoryTaskStore(), executor);
+  // A caller polling a task that was evicted gets the SDK's own "task not found".
+  const taskStore = createBoundedTaskStore(deps.taskLimits ?? { ttlMs: TASK_TTL_MS, maxTasks: MAX_TASKS });
+  const handler = new DefaultRequestHandler(card, taskStore, executor);
   const app = express();
   app.disable('x-powered-by');
   const auth: express.RequestHandler = (req, res, next) => {

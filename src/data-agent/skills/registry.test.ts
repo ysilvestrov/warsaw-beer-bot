@@ -141,3 +141,68 @@ test('a schema whose parse throws is refused as invalid input, logged, and never
 test('a skill may not take the reserved id unknown', () => {
   expect(() => createSkillRegistry([{ ...echo, id: 'unknown' }])).toThrow('skill registry: reserved id unknown');
 });
+
+describe('one log line per call', () => {
+  // A spy logger and a clock that advances 42 ms between the start and the end of every call.
+  function spied() {
+    const lines: Record<string, unknown>[] = [];
+    const sink = new Writable({ write(chunk: Buffer, _e, cb) { lines.push(JSON.parse(chunk.toString())); cb(); } });
+    let t = 1_000;
+    const now = () => { const v = t; t += 42; return v; };
+    const fields = () => lines.map(({ level, msg, skill, outcome, reason, ms, ...rest }) => ({ level, msg, skill, outcome, reason, ms, rest: Object.keys(rest).sort() }));
+    return { log: pino({ base: undefined, timestamp: false }, sink), now, fields };
+  }
+  const line = (skill: string, outcome: string, reason?: string) =>
+    ({ level: 30, msg: 'data-agent: skill call', skill, outcome, reason, ms: 42, rest: [] });
+
+  const refusing: SkillDef<Record<string, never>> = {
+    id: 'refusing', input: z.strictObject({}), maxConcurrent: 1,
+    run: async () => ({ kind: 'refused', reason: 'budget_exhausted' }),
+  };
+  const throwing: SkillDef<Record<string, never>> = {
+    id: 'throwing', input: z.strictObject({}), maxConcurrent: 1,
+    run: async () => { throw new Error('secret /var/lib/x'); },
+  };
+
+  test('a completed call logs its skill, outcome and duration', async () => {
+    const spy = spied();
+    await createSkillRegistry([echo], spy).dispatch({ skill: 'echo', n: 7 }, ctx);
+    expect(spy.fields()).toEqual([line('echo', 'completed')]);
+  });
+
+  test('a refusal by the skill logs the reason', async () => {
+    const spy = spied();
+    await createSkillRegistry([refusing], spy).dispatch({ skill: 'refusing' }, ctx);
+    expect(spy.fields()).toEqual([line('refusing', 'refused', 'budget_exhausted')]);
+  });
+
+  test('invalid input logs a refusal with invalid_input and nothing of the input', async () => {
+    const spy = spied();
+    await createSkillRegistry([echo], spy).dispatch({ skill: 'echo', n: 'SENTINEL-input' }, ctx);
+    expect(spy.fields()).toEqual([line('echo', 'refused', 'invalid_input')]);
+  });
+
+  test('a busy refusal is logged as well', async () => {
+    const spy = spied();
+    const { def, pending } = gated();
+    const registry = createSkillRegistry([def], spy);
+    const first = registry.dispatch({ skill: 'gated' }, ctx);
+    await registry.dispatch({ skill: 'gated' }, ctx);
+    pending[0].resolve();
+    await first;
+    // The clock reads 1000 (first starts), 1042 and 1084 (the busy call), 1126 (first ends).
+    expect(spy.fields()).toEqual([line('gated', 'refused', 'busy'), { ...line('gated', 'completed'), ms: 126 }]);
+  });
+
+  test('a run that throws logs a failure, without the error, and still rethrows', async () => {
+    const spy = spied();
+    const outcome = await createSkillRegistry([throwing], spy).dispatch({ skill: 'throwing' }, ctx).catch((e: unknown) => (e as Error).message);
+    expect({ outcome, lines: spy.fields() }).toEqual({ outcome: 'secret /var/lib/x', lines: [line('throwing', 'failed')] });
+  });
+
+  test('an unknown skill logs no call line', async () => {
+    const spy = spied();
+    await createSkillRegistry([echo], spy).dispatch({ skill: 'nope' }, ctx);
+    expect(spy.fields()).toEqual([]);
+  });
+});

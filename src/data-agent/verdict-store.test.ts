@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { VerdictFile } from '../jobs/adjudicate-issue-rows';
-import { createVerdictStore } from './verdict-store';
+import { createVerdictStore, sweepVerdictDir, VERDICT_MAX_AGE_MS } from './verdict-store';
 
 const FILE: VerdictFile = {
   issue: 697,
@@ -84,4 +84,75 @@ test.each([
   mkdirSync(join(dir, 'verdicts'));
   writeFileSync(join(dir, 'verdicts', `${id}.json`), text);
   expect(createVerdictStore(dir).load(id)).toBeNull();
+});
+
+describe('retention', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const NOW = new Date('2026-12-08T12:00:00.000Z');
+  const seed = (dir: string, name: string, ageMs: number) => {
+    const path = join(dir, 'verdicts', name);
+    writeFileSync(path, '{}');
+    const at = new Date(NOW.getTime() - ageMs);
+    utimesSync(path, at, at);
+  };
+
+  test('sweep removes files older than the limit, .json and .json.tmp alike, and keeps the rest', () => {
+    const dir = stateDir();
+    mkdirSync(join(dir, 'verdicts'));
+    seed(dir, 'old.json', 7 * DAY + 1);
+    seed(dir, 'young.json', 7 * DAY - 1);
+    seed(dir, 'old.json.tmp', 7 * DAY + 1);
+    const removed = sweepVerdictDir(dir, NOW, 7 * DAY);
+    expect({ removed: removed.sort(), left: readdirSync(join(dir, 'verdicts')) })
+      .toEqual({ removed: ['old.json', 'old.json.tmp'], left: ['young.json'] });
+  });
+
+  test('a file exactly at the limit stays', () => {
+    const dir = stateDir();
+    mkdirSync(join(dir, 'verdicts'));
+    seed(dir, 'edge.json', 7 * DAY);
+    expect({ removed: sweepVerdictDir(dir, NOW, 7 * DAY), left: readdirSync(join(dir, 'verdicts')) })
+      .toEqual({ removed: [], left: ['edge.json'] });
+  });
+
+  test('sweep touches only .json and .json.tmp files inside verdicts/, never a directory or a neighbour', () => {
+    const dir = stateDir();
+    mkdirSync(join(dir, 'verdicts', 'nested.json'), { recursive: true });
+    seed(dir, 'notes.txt', 30 * DAY);
+    writeFileSync(join(dir, 'search-budget.json'), '{}');
+    const at = new Date(NOW.getTime() - 30 * DAY);
+    utimesSync(join(dir, 'search-budget.json'), at, at);
+    const removed = sweepVerdictDir(dir, NOW, 7 * DAY);
+    expect({ removed, verdicts: readdirSync(join(dir, 'verdicts')).sort(), state: readdirSync(dir).sort() })
+      .toEqual({ removed: [], verdicts: ['nested.json', 'notes.txt'], state: ['search-budget.json', 'verdicts'] });
+  });
+
+  test('a missing verdicts directory has nothing to sweep', () => {
+    expect(sweepVerdictDir(stateDir(), NOW, 7 * DAY)).toEqual([]);
+  });
+
+  test('save sweeps: an old file goes, the one just saved stays even when the clock says it is old', () => {
+    const dir = stateDir();
+    mkdirSync(join(dir, 'verdicts'));
+    seed(dir, 'old.json', 7 * DAY + 1);
+    // A clock eight days ahead makes the new file look old too; it must still survive its own save.
+    const store = createVerdictStore(dir, { now: () => new Date(Date.now() + 8 * DAY) });
+    const id = store.save(FILE);
+    expect({ left: readdirSync(join(dir, 'verdicts')), loaded: store.load(id) }).toEqual({ left: [`${id}.json`], loaded: FILE });
+  });
+
+  test('a sweep that fails after a save is reported, and the save still returns its id', () => {
+    const dir = stateDir();
+    const errors: string[] = [];
+    const store = createVerdictStore(dir, { onSweepError: (err) => { errors.push((err as NodeJS.ErrnoException).code ?? '?'); } });
+    // Writable and searchable but not listable: the write succeeds, the sweep's listing fails.
+    chmodSync(join(dir, 'verdicts'), 0o300);
+    const id = store.save(FILE);
+    chmodSync(join(dir, 'verdicts'), 0o700);
+    expect({ errors, loaded: store.load(id) }).toEqual({ errors: ['EACCES'], loaded: FILE });
+  });
+
+  test('the default limit is seven days', () => {
+    expect(VERDICT_MAX_AGE_MS).toBe(7 * DAY);
+  });
 });

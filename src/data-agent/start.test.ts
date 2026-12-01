@@ -1,12 +1,14 @@
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
-import { createServer, type AddressInfo, type Server } from 'node:net';
+import { mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pino from 'pino';
+import { Agent, fetch as undiciFetch } from 'undici';
+import { createAlgoliaSearch } from '../sources/untappd/algolia';
 import { openDb } from '../storage/db';
 import { migrate } from '../storage/schema';
 import type { DataAgentEnv } from './env';
-import { startDataAgent } from './start';
+import { startDataAgent, withTimeout } from './start';
 
 const log = pino({ level: 'silent' });
 
@@ -79,6 +81,20 @@ test('crash leftovers in the snapshot directory are swept before the service lis
   expect(left).toEqual(['d.db.gz']);
 });
 
+test('verdict files older than a week are swept before the service listens, younger ones stay', async () => {
+  const e = env();
+  const dir = join(e.DATA_AGENT_STATE_DIR, 'verdicts');
+  mkdirSync(dir, { recursive: true });
+  const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+  for (const name of ['old.json', 'old.json.tmp', 'new.json']) writeFileSync(join(dir, name), '{}');
+  utimesSync(join(dir, 'old.json'), old, old);
+  utimesSync(join(dir, 'old.json.tmp'), old, old);
+  const agent = await startDataAgent(e, log);
+  const left = readdirSync(dir);
+  await agent.close();
+  expect(left).toEqual(['new.json']);
+});
+
 // The one pin of the production skill list (it grows with each skill a task adds).
 test('the production skill list is adjudicate, closeout, search and snapshot', async () => {
   const agent = await startDataAgent(env(), log);
@@ -86,4 +102,65 @@ test('the production skill list is adjudicate, closeout, search and snapshot', a
   const card = await (await fetch(`http://127.0.0.1:${port}/.well-known/agent-card.json`)).json() as { skills: { id: string }[] };
   await agent.close();
   expect(card.skills.map((s) => s.id).sort()).toEqual(['adjudicate', 'closeout', 'search', 'snapshot']);
+});
+
+describe('the upstream fetch has a timeout', () => {
+  // A TCP server that accepts every connection and never writes a byte (an HTTP server would
+  // close a proxy's CONNECT it has no listener for); each test closes it.
+  async function silent() {
+    const sockets: Socket[] = [];
+    const server = createServer((socket) => { sockets.push(socket); });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const close = () => new Promise<void>((resolve) => {
+      for (const socket of sockets) socket.destroy();
+      server.close(() => resolve());
+    });
+    return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close };
+  }
+
+  test('a request that gets no answer is rejected with a TimeoutError', async () => {
+    const stall = await silent();
+    const outcome = await withTimeout(undiciFetch, 1)(`${stall.base}/1/indexes/beer/query`, { method: 'POST', body: '{}' })
+      .catch((e: unknown) => (e as Error).name);
+    await stall.close();
+    expect(outcome).toBe('TimeoutError');
+  });
+
+  test('the proxied attempt of the Algolia client is cut by the same timeout', async () => {
+    const proxy = await silent();
+    const seen: string[] = [];
+    // Direct requests (no dispatcher) answer 403 at once, as an IP ban would; the client then
+    // retries through the proxy, which never answers.
+    const banned: Parameters<typeof withTimeout>[0] = async (url, init) => {
+      if (init?.dispatcher === undefined) { seen.push('direct'); return { ok: false, status: 403, text: async () => '', json: async () => ({}) }; }
+      seen.push('proxy');
+      return undiciFetch(url, init);
+    };
+    const search = createAlgoliaSearch({
+      appId: 'APP', searchKey: 'key', proxyUrl: proxy.base, minGapMs: 0,
+      // Never contacted directly (the fake answers the direct attempt); the proxy tunnels to it.
+      endpointBase: proxy.base, fetchImpl: withTimeout(banned, 1),
+    });
+    const outcome = await search.search('pinta').catch((e: unknown) => (e as Error).name);
+    await proxy.close();
+    expect({ outcome, seen }).toEqual({ outcome: 'TimeoutError', seen: ['direct', 'proxy'] });
+  });
+
+  test('a signal the caller passed still aborts the request, and the dispatcher passes through', async () => {
+    const got: { aborted?: boolean; reason?: string; dispatcher?: unknown }[] = [];
+    const recording: Parameters<typeof withTimeout>[0] = async (_url, init) => {
+      got.push({ aborted: init?.signal?.aborted, reason: (init?.signal?.reason as Error | undefined)?.name, dispatcher: init?.dispatcher });
+      return { ok: true, status: 200, text: async () => '', json: async () => ({}) };
+    };
+    const dispatcher = new Agent();
+    const caller = new AbortController();
+    caller.abort();
+    await withTimeout(recording, 60_000)('http://127.0.0.1:9/', { signal: caller.signal, dispatcher });
+    await withTimeout(recording, 60_000)('http://127.0.0.1:9/');
+    await dispatcher.close();
+    expect(got).toEqual([
+      { aborted: true, reason: 'AbortError', dispatcher },
+      { aborted: false, reason: undefined, dispatcher: undefined },
+    ]);
+  });
 });
