@@ -9,6 +9,13 @@ const Schema = z.object({
   DATA_AGENT_STATE_DIR: z.string().min(1).default('/var/lib/wbb-data-agent'),
   DATABASE_PATH: z.string().min(1),
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error']).default('info'),
+  // Untappd search, the same three keys the bot reads; all optional, as there.
+  WEBSHARE_PROXY: z.string().optional(),
+  UNTAPPD_ALGOLIA_APP_ID: z.string().optional(),
+  UNTAPPD_ALGOLIA_SEARCH_KEY: z.string().optional(),
+  // The gate's own limits: upstream attempts per UTC day, and the pause between two of them.
+  DATA_AGENT_SEARCH_DAILY_LIMIT: z.coerce.number().int().min(1).max(5000).default(300),
+  DATA_AGENT_SEARCH_PAUSE_MS: z.coerce.number().int().min(0).max(10000).default(500),
 });
 
 export type DataAgentEnv = z.infer<typeof Schema>;

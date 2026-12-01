@@ -18,7 +18,8 @@ function env(overrides: Partial<DataAgentEnv> = {}): DataAgentEnv {
   db.close();
   return {
     DATA_AGENT_TOKEN: 'k'.repeat(32), DATA_AGENT_PORT: 0, DATA_AGENT_PUBLIC_URL: 'http://127.0.0.1:1',
-    DATA_AGENT_STATE_DIR: join(dir, 'state'), DATABASE_PATH: dbPath, LOG_LEVEL: 'info', ...overrides,
+    DATA_AGENT_STATE_DIR: join(dir, 'state'), DATABASE_PATH: dbPath, LOG_LEVEL: 'info',
+    DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500, ...overrides,
   };
 }
 
@@ -75,4 +76,13 @@ test('crash leftovers in the snapshot directory are swept before the service lis
   const left = readdirSync(dir);
   await agent.close();
   expect(left).toEqual(['d.db.gz']);
+});
+
+// The one pin of the production skill list (it grows with each skill a task adds).
+test('the production skill list is snapshot and search', async () => {
+  const agent = await startDataAgent(env(), log);
+  const port = (agent.server.address() as AddressInfo).port;
+  const card = await (await fetch(`http://127.0.0.1:${port}/.well-known/agent-card.json`)).json() as { skills: { id: string }[] };
+  await agent.close();
+  expect(card.skills.map((s) => s.id)).toEqual(['snapshot', 'search']);
 });

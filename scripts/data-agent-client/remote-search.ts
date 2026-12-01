@@ -1,0 +1,71 @@
+import { z } from 'zod';
+import type { HydratingSearch } from '../../src/data-agent/untappd-gate';
+import type { HydratedBeer, SearchResult } from '../../src/sources/untappd/search';
+import { runSkill, type SkillResult } from './client';
+
+// A BeerSearch over the data-agent's `search` skill, so the bot's matching code (`lookupBeer`) can
+// run outside the production host with its searches going through the agent's gate.
+//
+// None of the errors thrown here is an HttpError: `lookupBeer` reads only an HttpError with a block
+// status as `blocked`, and any other error as `transient`. A refused or failed remote search must
+// never pass for a block of this machine or for "not found".
+
+const Result: z.ZodType<SearchResult> = z.object({
+  bid: z.number().int().positive(),
+  beer_name: z.string(),
+  brewery_name: z.string(),
+  style: z.string().nullable(),
+  abv: z.number().nullable(),
+  global_rating: z.number().nullable(),
+  brewery_alias: z.array(z.string()).optional(),
+  alias_alt: z.array(z.string()).optional(),
+  rating_count: z.number().optional(),
+});
+
+const Hydrated: z.ZodType<HydratedBeer> = z.object({
+  bid: z.number().int().positive(),
+  beer_name: z.string(),
+  brewery_name: z.string(),
+  style: z.string().nullable(),
+  abv: z.number().nullable(),
+  global_rating: z.number().nullable(),
+  alias_alt: z.array(z.string()).optional(),
+  rating_count: z.number().optional(),
+  beer_slug: z.string().nullable(),
+  brewery_alias: z.array(z.string()),
+});
+
+const SearchAnswer = z.tuple([z.object({ results: z.array(Result) })]);
+const HydrateAnswer = z.tuple([z.object({ beers: z.array(z.tuple([z.number().int().positive(), Hydrated.nullable()])) })]);
+
+export type SkillCall = (payload: Record<string, unknown>) => Promise<SkillResult>;
+
+async function ask<T>(call: SkillCall, payload: Record<string, unknown>, answer: z.ZodType<T>): Promise<T> {
+  const result = await call({ skill: 'search', ...payload });
+  if (result.refusal !== undefined) throw new Error(`data-agent: search refused: ${result.refusal}`);
+  if (result.state !== 'TASK_STATE_COMPLETED') throw new Error(`data-agent: search ended as ${result.state}`);
+  const parsed = answer.safeParse(result.data);
+  if (!parsed.success) throw new Error('data-agent: malformed search response');
+  return parsed.data;
+}
+
+export function createRemoteSearch(call: SkillCall): HydratingSearch {
+  return {
+    async search(query) {
+      const [{ results }] = await ask(call, { op: 'search', query }, SearchAnswer);
+      return results;
+    },
+    async hydrateByBid(bids) {
+      // The skill refuses an empty list; there is nothing to ask for anyway.
+      if (bids.length === 0) return new Map<number, HydratedBeer | null>();
+      const [{ beers }] = await ask(call, { op: 'hydrate', bids }, HydrateAnswer);
+      return new Map(beers);
+    },
+  };
+}
+
+/** The remote search bound to a real data-agent. */
+export function remoteSearchFor(baseUrl: string, token: string, opts: { pollMs?: number } = {}): HydratingSearch {
+  // A search settles in well under a second; the client's snapshot-sized default poll would idle.
+  return createRemoteSearch((payload) => runSkill(baseUrl, token, payload, { pollMs: opts.pollMs ?? 250 }));
+}

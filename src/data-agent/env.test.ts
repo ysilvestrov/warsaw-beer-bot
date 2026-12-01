@@ -16,18 +16,46 @@ const issueAt = (field: string) =>
 test('fills in the defaults', () => {
   expect(loadDataAgentEnv(base)).toEqual({
     ...base, DATA_AGENT_PORT: 3100, DATA_AGENT_STATE_DIR: '/var/lib/wbb-data-agent', LOG_LEVEL: 'info',
+    DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500,
   });
 });
 
 test('does not carry the bot\'s own keys even when the environment holds them', () => {
   const result = loadDataAgentEnv({
-    ...base, TELEGRAM_BOT_TOKEN: 'bot-secret', WEBSHARE_PROXY: 'http://proxy', UNTAPPD_COOKIE: 'cookie-secret',
+    ...base, TELEGRAM_BOT_TOKEN: 'bot-secret', OSRM_BASE_URL: 'http://osrm', NOMINATIM_USER_AGENT: 'agent',
+    UNTAPPD_COOKIE: 'cookie-secret',
   });
   expect({
     telegram: Object.hasOwn(result, 'TELEGRAM_BOT_TOKEN'),
-    webshare: Object.hasOwn(result, 'WEBSHARE_PROXY'),
+    osrm: Object.hasOwn(result, 'OSRM_BASE_URL'),
+    nominatim: Object.hasOwn(result, 'NOMINATIM_USER_AGENT'),
     untappd: Object.hasOwn(result, 'UNTAPPD_COOKIE'),
-  }).toEqual({ telegram: false, webshare: false, untappd: false });
+  }).toEqual({ telegram: false, osrm: false, nominatim: false, untappd: false });
+});
+
+test('carries the three search keys when they are set', () => {
+  const result = loadDataAgentEnv({
+    ...base, WEBSHARE_PROXY: 'http://user:pass@proxy:80', UNTAPPD_ALGOLIA_APP_ID: 'APPID123', UNTAPPD_ALGOLIA_SEARCH_KEY: 'abcdef0123456789',
+  });
+  expect({
+    proxy: result.WEBSHARE_PROXY, appId: result.UNTAPPD_ALGOLIA_APP_ID, key: result.UNTAPPD_ALGOLIA_SEARCH_KEY,
+  }).toEqual({ proxy: 'http://user:pass@proxy:80', appId: 'APPID123', key: 'abcdef0123456789' });
+});
+
+test.each([['1', 1], ['5000', 5000]])('DATA_AGENT_SEARCH_DAILY_LIMIT=%s is accepted', (value, parsed) => {
+  expect(loadDataAgentEnv({ ...base, DATA_AGENT_SEARCH_DAILY_LIMIT: value }).DATA_AGENT_SEARCH_DAILY_LIMIT).toBe(parsed);
+});
+
+test.each(['0', '5001', '2.5', 'many'])('DATA_AGENT_SEARCH_DAILY_LIMIT=%s is refused', (value) => {
+  failingPaths({ ...base, DATA_AGENT_SEARCH_DAILY_LIMIT: value }).toThrow(issueAt('DATA_AGENT_SEARCH_DAILY_LIMIT'));
+});
+
+test.each([['0', 0], ['10000', 10000]])('DATA_AGENT_SEARCH_PAUSE_MS=%s is accepted', (value, parsed) => {
+  expect(loadDataAgentEnv({ ...base, DATA_AGENT_SEARCH_PAUSE_MS: value }).DATA_AGENT_SEARCH_PAUSE_MS).toBe(parsed);
+});
+
+test.each(['-1', '10001', '1.5'])('DATA_AGENT_SEARCH_PAUSE_MS=%s is refused', (value) => {
+  failingPaths({ ...base, DATA_AGENT_SEARCH_PAUSE_MS: value }).toThrow(issueAt('DATA_AGENT_SEARCH_PAUSE_MS'));
 });
 
 test('accepts the highest port number', () => {

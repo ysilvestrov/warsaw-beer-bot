@@ -13,10 +13,15 @@ import { openReadOnlyDb } from '../../src/data-agent/db';
 import { createDataAgentApp } from '../../src/data-agent/server';
 import { startDataAgent } from '../../src/data-agent/start';
 import type { SkillDef } from '../../src/data-agent/skills/registry';
+import { searchSkill, type SearchInput } from '../../src/data-agent/skills/search-skill';
 import { snapshotSkill, type OpenWrite } from '../../src/data-agent/skills/snapshot-skill';
+import { createSearchBudget } from '../../src/data-agent/search-budget';
+import { createUntappdGate } from '../../src/data-agent/untappd-gate';
+import type { HydratedBeer, SearchResult } from '../../src/sources/untappd/search';
 import { openDb } from '../../src/storage/db';
 import { migrate } from '../../src/storage/schema';
 import { downloadFile, runSkill } from './client';
+import { remoteSearchFor } from './remote-search';
 
 const TOKEN = 'k'.repeat(32);
 
@@ -31,7 +36,8 @@ const thrower: SkillDef<Record<string, never>> = {
 };
 
 async function start(opts: {
-  stateDir?: string; publicUrl?: string; extraSkills?: SkillDef<Record<string, never>>[]; openWrite?: OpenWrite;
+  stateDir?: string; publicUrl?: string; extraSkills?: (SkillDef<Record<string, never>> | SkillDef<SearchInput>)[];
+  openWrite?: OpenWrite;
 } = {}) {
   // A file source, as in production: every snapshot opens its own read-only connection to it.
   const dbPath = join(mkdtempSync(join(tmpdir(), 'wbb-agent-src-')), 'bot.db');
@@ -56,7 +62,7 @@ async function start(opts: {
   });
   const server = app.listen(port, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
-  return { base, stateDir, server };
+  return { base, stateDir, server, dbPath };
 }
 
 let running: Awaited<ReturnType<typeof start>>;
@@ -166,6 +172,47 @@ test('a throwing skill reports its fixed failure text and no refusal', async () 
   const result = await runSkill(agent.base, TOKEN, { skill: 'thrower' }, { pollMs: 20 });
   await closeServer(agent.server);
   expect(result).toEqual({ state: 'TASK_STATE_FAILED', message: 'skill failed: thrower', data: [], files: [] });
+});
+
+describe('remote search through the real server', () => {
+  const RESULTS: SearchResult[] = [
+    { bid: 101, beer_name: 'Atak Chmielu', brewery_name: 'Pinta', style: 'IPA - American', abv: 6.1, global_rating: 3.8,
+      brewery_alias: ['Browar Pinta'], alias_alt: ['Atak'], rating_count: 12 },
+    { bid: 102, beer_name: 'Pierwsza Pomoc', brewery_name: 'Pinta', style: null, abv: null, global_rating: null },
+  ];
+  const BEER: HydratedBeer = { ...RESULTS[0], beer_slug: 'pinta-atak-chmielu', brewery_alias: ['Browar Pinta'] };
+
+  // The upstream is a fake: no test reaches Untappd. The gate reads the shared circuit from the
+  // test's own database through a read-only handle, as in production.
+  async function withSearch(limit: number) {
+    const upstream = {
+      search: async () => RESULTS,
+      hydrateByBid: async () => new Map<number, HydratedBeer | null>([[101, BEER], [102, null]]),
+    };
+    const gate = createUntappdGate({
+      upstream, db: openReadOnlyDb(running.dbPath), pauseMs: 0,
+      budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-agent-budget-')), limit),
+    });
+    const agent = await start({ extraSkills: [searchSkill({ gate })] });
+    return { agent, remote: remoteSearchFor(agent.base, TOKEN, { pollMs: 20 }) };
+  }
+
+  test('search and hydrate return what the upstream gave', async () => {
+    const { agent, remote } = await withSearch(10);
+    const results = await remote.search('pinta');
+    const map = await remote.hydrateByBid([101, 102, 103]);
+    await closeServer(agent.server);
+    expect({ results, map }).toEqual({ results: RESULTS, map: new Map<number, HydratedBeer | null>([[101, BEER], [102, null]]) });
+  });
+
+  test('a spent budget reaches the client as the refusal error', async () => {
+    const { agent, remote } = await withSearch(1);
+    await remote.search('pinta');
+    const second = remote.search('pinta').catch((e: unknown) => e);
+    const error = await second;
+    await closeServer(agent.server);
+    expect(error).toEqual(new Error('data-agent: search refused: budget_exhausted'));
+  });
 });
 
 test('the token is not sent to a transport on another origin than the agent', async () => {
@@ -341,6 +388,7 @@ test('the production service opens its own source connection per snapshot, so tw
   const agent = await startDataAgent({
     DATA_AGENT_TOKEN: TOKEN, DATA_AGENT_PORT: port, DATA_AGENT_PUBLIC_URL: base,
     DATA_AGENT_STATE_DIR: join(dir, 'state'), DATABASE_PATH: dbPath, LOG_LEVEL: 'info',
+    DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500,
   }, pino({ level: 'silent' }));
   const first = await runSkill(base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
   const second = await runSkill(base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });

@@ -40,6 +40,8 @@
     "scripts/data-agent-client/client.test.ts",
     "scripts/data-agent-client/client-task.test.ts",
     "scripts/data-agent-client/cli.ts",
-    "scripts/data-agent-client/cli.test.ts"
+    "scripts/data-agent-client/cli.test.ts",
+    "scripts/data-agent-client/remote-search.ts",
+    "scripts/data-agent-client/remote-search.test.ts"
   ]
 }
