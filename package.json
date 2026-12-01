@@ -18,6 +18,8 @@
     "adjudicate": "tsx scripts/adjudicate-runner.ts",
     "close-orphan-issue": "tsx scripts/close-orphan-issue.ts",
     "data-agent": "tsx scripts/data-agent-client/cli.ts",
+    "replay:links": "tsx scripts/replay/cli.ts links",
+    "replay:diff": "tsx scripts/replay/cli.ts diff",
     "pin-match": "tsx scripts/pin-match.ts",
     "repair-legacy-card": "tsx scripts/repair-legacy-card.ts",
     "dispose-legacy-orphan": "tsx scripts/dispose-legacy-orphan.ts",

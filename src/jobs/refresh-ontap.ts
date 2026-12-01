@@ -217,7 +217,7 @@ function isRememberedMerge(db: DB, link: MatchRow | null): boolean {
   return getBeer(db, link.untappd_beer_id)?.untappd_id != null;
 }
 
-function listBeerCatalog(db: DB): { id: number; brewery: string; name: string; style: string | null; abv: number | null }[] {
+export function listBeerCatalog(db: DB): { id: number; brewery: string; name: string; style: string | null; abv: number | null }[] {
   return db
     .prepare(`SELECT b.id, b.brewery, b.name, b.style, b.abv FROM beers b
       WHERE NOT ${inactiveLegacyOrphanPredicate}`)

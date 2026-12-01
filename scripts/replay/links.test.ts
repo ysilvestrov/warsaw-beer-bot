@@ -1,0 +1,173 @@
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb, type DB } from '../../src/storage/db';
+import { migrate } from '../../src/storage/schema';
+import { buildSnapshot } from '../../src/data-agent/snapshot';
+import { listBeerCatalog } from '../../src/jobs/refresh-ontap';
+import { formatLinksReplay, replayLinks } from './links';
+import { runCli, writeFileAtomic } from './cli';
+
+function insertBeer(db: DB, b: { brewery: string; name: string; abv: number | null }): number {
+  return Number(db.prepare(
+    `INSERT INTO beers (name, brewery, abv, normalized_name, normalized_brewery) VALUES (?, ?, ?, ?, ?)`,
+  ).run(b.name, b.brewery, b.abv, b.name.toLowerCase(), b.brewery.toLowerCase()).lastInsertRowid);
+}
+
+function insertSnapshot(db: DB, pubId: number, at: string): number {
+  return Number(db.prepare('INSERT INTO tap_snapshots (pub_id, snapshot_at) VALUES (?, ?)').run(pubId, at).lastInsertRowid);
+}
+
+function insertTap(db: DB, snapshotId: number, t: { beer_ref: string; brewery_ref: string | null; abv: number | null }): void {
+  db.prepare(
+    `INSERT INTO taps (snapshot_id, tap_number, beer_ref, brewery_ref, abv, ibu, style, u_rating)
+     VALUES (?, 1, ?, ?, ?, NULL, NULL, NULL)`,
+  ).run(snapshotId, t.beer_ref, t.brewery_ref, t.abv);
+}
+
+function insertLink(
+  db: DB, l: { id: number; ontap_ref: string; brewery_ref: string; beer: number | null; reviewed?: 0 | 1; merged_at?: string },
+): void {
+  db.prepare(
+    `INSERT INTO match_links (id, ontap_ref, brewery_ref, untappd_beer_id, confidence, reviewed_by_user, merged_at)
+     VALUES (?, ?, ?, ?, 1.0, ?, ?)`,
+  ).run(l.id, l.ontap_ref, l.brewery_ref, l.beer, l.reviewed ?? 0, l.merged_at ?? null);
+}
+
+function deactivate(db: DB, beerId: number): void {
+  db.prepare(
+    `INSERT INTO legacy_orphan_dispositions (beer_id, issue_number, card_brewery, card_name, card_abv,
+       brewery_text, name_text, abv_key, failure_source_url, reason, evidence_url, operator, inactive_at)
+     VALUES (?, 700, 'Zamkniety Browar', 'Stary Sierota', NULL, 'zamkniety browar', 'stary sierota', '',
+       'https://example.test/src', 'gone', 'https://example.test/evidence', 'owner', '2026-11-01T00:00:00Z')`,
+  ).run(beerId);
+}
+
+// The source the way production has it (openDb + migrate), the snapshot the way the data-agent builds it.
+async function fixture() {
+  const db = openDb(':memory:');
+  migrate(db);
+  const atak = insertBeer(db, { brewery: 'Pinta', name: 'Atak Chmielu', abv: 6.1 });
+  const rocznikLight = insertBeer(db, { brewery: 'Kingpin', name: 'Rocznik Specjalny', abv: 3.0 });
+  const rocznikStrong = insertBeer(db, { brewery: 'Kingpin', name: 'Rocznik Specjalny', abv: 5.0 });
+  const sierota = insertBeer(db, { brewery: 'Zamkniety Browar', name: 'Stary Sierota', abv: null });
+  deactivate(db, sierota);
+  const canonical = Number(db.prepare(`INSERT INTO beers (untappd_id, name, brewery, normalized_name, normalized_brewery)
+    VALUES (9001, 'Canonical', 'Elsewhere', 'canonical', 'elsewhere')`).run().lastInsertRowid);
+
+  const pubId = Number(db.prepare(`INSERT INTO pubs (slug, name, city) VALUES ('kufle', 'Kufle', 'warszawa')`).run().lastInsertRowid);
+  const older = insertSnapshot(db, pubId, '2026-11-20T10:00:00Z');
+  const newer = insertSnapshot(db, pubId, '2026-11-27T10:00:00Z');
+
+  insertTap(db, newer, { beer_ref: 'Atak Chmielu', brewery_ref: 'Pinta', abv: 6.1 });
+  insertTap(db, newer, { beer_ref: 'Nieistniejace Piwo Xyz', brewery_ref: 'Browar Qwerty Zzz', abv: 4.4 });
+  insertTap(db, newer, { beer_ref: 'Atak Chmielu', brewery_ref: 'Pinta Pinned', abv: 6.1 });
+  insertTap(db, newer, { beer_ref: 'N/A', brewery_ref: 'Pinta', abv: null });
+  insertTap(db, newer, { beer_ref: '   ', brewery_ref: 'Some Brewery', abv: null });
+  // Two rows of one pair: the older one's ABV would pick the 5.0 vintage, the newer one's the 3.0 vintage.
+  insertTap(db, older, { beer_ref: 'Rocznik Specjalny', brewery_ref: 'Kingpin', abv: 5.0 });
+  insertTap(db, newer, { beer_ref: 'Rocznik Specjalny', brewery_ref: 'Kingpin', abv: 3.0 });
+  insertTap(db, newer, { beer_ref: 'Stary Sierota', brewery_ref: 'Zamkniety Browar', abv: null });
+  insertTap(db, newer, { beer_ref: 'Atak Chmielu', brewery_ref: null, abv: 6.1 });
+  insertTap(db, newer, { beer_ref: 'Zupelnie Inne Piwo Qqq', brewery_ref: 'Browar Mmm Nnn', abv: 5.2 });
+
+  insertLink(db, { id: 2, ontap_ref: 'Atak Chmielu', brewery_ref: 'Pinta', beer: atak });
+  insertLink(db, { id: 3, ontap_ref: 'Nieistniejace Piwo Xyz', brewery_ref: 'Browar Qwerty Zzz', beer: null });
+  insertLink(db, { id: 4, ontap_ref: 'Atak Chmielu', brewery_ref: 'Pinta Pinned', beer: atak, reviewed: 1 });
+  insertLink(db, { id: 5, ontap_ref: 'Gone From Taps', brewery_ref: 'Pinta', beer: atak });
+  insertLink(db, { id: 6, ontap_ref: 'N/A', brewery_ref: 'Pinta', beer: null });
+  insertLink(db, { id: 7, ontap_ref: '   ', brewery_ref: 'Some Brewery', beer: null });
+  insertLink(db, { id: 10, ontap_ref: 'Rocznik Specjalny', brewery_ref: 'Kingpin', beer: rocznikStrong });
+  insertLink(db, { id: 11, ontap_ref: 'Stary Sierota', brewery_ref: 'Zamkniety Browar', beer: sierota });
+  // A tap without a brewery is stored as NULL in `taps` and as '' in `match_links` (#632).
+  insertLink(db, { id: 100, ontap_ref: 'Atak Chmielu', brewery_ref: '', beer: atak });
+  // A remembered merge (#366) the matcher misses: production keeps the link, the replay says null.
+  insertLink(db, { id: 101, ontap_ref: 'Zupelnie Inne Piwo Qqq', brewery_ref: 'Browar Mmm Nnn', beer: canonical, merged_at: '2026-11-01T00:00:00Z' });
+
+  const dir = mkdtempSync(join(tmpdir(), 'wbb-replay-'));
+  const snapshotPath = join(dir, 'snap.db');
+  const report = await buildSnapshot(db, snapshotPath);
+  return { db, dir, snapshotPath, schemaVersion: report.schemaVersion, ids: { atak, rocznikLight, rocznikStrong, sierota, canonical } };
+}
+
+test('answers every replayable link with the production matcher chain', async () => {
+  const { snapshotPath, ids } = await fixture();
+  const replay = await replayLinks(snapshotPath);
+  expect(replay.results).toEqual({
+    2: ids.atak,
+    3: null,
+    7: 'drop',
+    10: ids.rocznikLight,
+    11: null,
+    100: ids.atak,
+    101: null,
+  });
+});
+
+test('counts the links it does not replay by why', async () => {
+  const { snapshotPath } = await fixture();
+  const replay = await replayLinks(snapshotPath);
+  expect(replay.counts).toEqual({ replayed: 7, pinned: 1, noTapRow: 1, emptyRef: 1 });
+});
+
+test('a pinned link is counted, not answered', async () => {
+  const { snapshotPath } = await fixture();
+  const replay = await replayLinks(snapshotPath);
+  expect(Object.hasOwn(replay.results, '4')).toBe(false);
+});
+
+test('a link without a tap row and an empty ref are not answered', async () => {
+  const { snapshotPath } = await fixture();
+  const replay = await replayLinks(snapshotPath);
+  expect([Object.hasOwn(replay.results, '5'), Object.hasOwn(replay.results, '6')]).toEqual([false, false]);
+});
+
+test('names the snapshot by the sha256 of its file and reports both schema heads', async () => {
+  const { snapshotPath, schemaVersion } = await fixture();
+  const replay = await replayLinks(snapshotPath);
+  expect({
+    snapshotSha256: replay.snapshotSha256,
+    snapshotSchemaVersion: replay.snapshotSchemaVersion,
+    codeSchemaHead: replay.codeSchemaHead,
+  }).toEqual({
+    snapshotSha256: createHash('sha256').update(readFileSync(snapshotPath)).digest('hex'),
+    snapshotSchemaVersion: schemaVersion,
+    codeSchemaHead: schemaVersion,
+  });
+});
+
+test('leaves the snapshot file byte for byte as it was', async () => {
+  const { snapshotPath } = await fixture();
+  const before = readFileSync(snapshotPath);
+  await replayLinks(snapshotPath);
+  expect(readFileSync(snapshotPath).equals(before)).toBe(true);
+});
+
+test('two runs give equal objects and byte-identical files', async () => {
+  const { snapshotPath, dir } = await fixture();
+  const [first, second] = [await replayLinks(snapshotPath), await replayLinks(snapshotPath)];
+  const deps = { replay: replayLinks, writeAtomic: writeFileAtomic, readFile: readFileSync };
+  await runCli(['links', '--snapshot', snapshotPath, '--out', join(dir, 'a.json')], deps);
+  await runCli(['links', '--snapshot', snapshotPath, '--out', join(dir, 'b.json')], deps);
+  expect(second).toEqual(first);
+  expect(readFileSync(join(dir, 'b.json')).equals(readFileSync(join(dir, 'a.json')))).toBe(true);
+});
+
+test('the file lists results in ascending numeric id order and ends with a newline', async () => {
+  const { snapshotPath } = await fixture();
+  const text = formatLinksReplay(await replayLinks(snapshotPath));
+  expect([text.slice(-2), text.indexOf('"7"') < text.indexOf('"10"'), text.indexOf('"11"') < text.indexOf('"100"')])
+    .toEqual(['}\n', true, true]);
+});
+
+test('a missing snapshot file fails instead of being created', async () => {
+  const { dir } = await fixture();
+  await expect(replayLinks(join(dir, 'absent.db'))).rejects.toThrow(/ENOENT/);
+});
+
+// The one bot-code change of this task: listBeerCatalog is exported, its query is unchanged.
+test('listBeerCatalog still lists every beer except the ones with an active disposition', async () => {
+  const { db, ids } = await fixture();
+  expect(listBeerCatalog(db).map((b) => b.id)).toEqual([ids.atak, ids.rocznikLight, ids.rocznikStrong, ids.canonical]);
+});
