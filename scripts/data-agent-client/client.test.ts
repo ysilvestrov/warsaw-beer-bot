@@ -197,7 +197,7 @@ describe('remote search through the real server', () => {
     };
     const gate = createUntappdGate({
       upstream, db: openReadOnlyDb(running.dbPath), pauseMs: 0,
-      budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-agent-budget-')), limit),
+      budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-agent-budget-')), { daily: limit, adjudicateReserve: 0 }),
     });
     const agent = await start({ extraSkills: [searchSkill({ gate })] });
     return { agent, remote: remoteSearchFor(agent.base, TOKEN, { pollMs: 20 }) };
@@ -245,10 +245,11 @@ test('adjudicate through the real server returns a UUID verdict id whose file is
     hydrateByBid: async () => new Map<number, HydratedBeer | null>(),
   };
   const gate = createUntappdGate({
-    upstream, db, pauseMs: 0, budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-agent-budget-')), 100),
+    upstream, db, pauseMs: 0,
+    budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-agent-budget-')), { daily: 100, adjudicateReserve: 0 }),
   });
   const skill = adjudicateSkill({
-    db, gate, store: createVerdictStore(stateDir), log: pino({ level: 'silent' }), sleep: async () => {},
+    db, gate, store: createVerdictStore(stateDir), log: pino({ level: 'silent' }), sleep: async () => {}, callsPerRow: 8,
   });
   const agent = await start({ stateDir, extraSkills: [skill] });
   const result = await runSkill(agent.base, TOKEN, { skill: 'adjudicate', issue: 697 }, { pollMs: 20 });
@@ -439,6 +440,7 @@ test('the production service opens its own source connection per snapshot, so tw
     DATA_AGENT_TOKEN: TOKEN, DATA_AGENT_PORT: port, DATA_AGENT_PUBLIC_URL: base,
     DATA_AGENT_STATE_DIR: join(dir, 'state'), DATABASE_PATH: dbPath, LOG_LEVEL: 'info',
     DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500,
+    DATA_AGENT_ADJUDICATE_RESERVE: 90, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: 8,
   }, pino({ level: 'silent' }));
   const first = await runSkill(base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
   const second = await runSkill(base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });

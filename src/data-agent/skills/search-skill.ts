@@ -20,8 +20,10 @@ const data = (value: unknown): SkillOutcome => ({
 });
 
 /**
- * Untappd search through the gate. A gate refusal is answered as a refusal with the same reason;
- * any other error is thrown, and the server answers it with its fixed `skill failed: search`.
+ * Untappd search through the gate, charged to the `search` budget class. A gate refusal is answered
+ * as a refusal with the same reason; any other error is thrown, and the server answers it with its
+ * fixed `skill failed: search`. An answer carries the budget left after the call, so a caller can
+ * pace itself before it is refused.
  */
 export function searchSkill(deps: { gate: UntappdGate }): SkillDef<SearchInput> {
   return {
@@ -29,15 +31,19 @@ export function searchSkill(deps: { gate: UntappdGate }): SkillDef<SearchInput> 
     input: Input,
     maxConcurrent: 4,
     run: async (input) => {
+      const search = deps.gate.forClass('search');
       try {
-        if (input.op === 'search') return data({ results: await deps.gate.search.search(input.query) });
-        const found = await deps.gate.search.hydrateByBid(input.bids);
+        if (input.op === 'search') {
+          const results = await search.search(input.query);
+          return data({ results, budgetRemaining: deps.gate.remaining() });
+        }
+        const found = await search.hydrateByBid(input.bids);
         // Pairs, not an object: #616 tells "no such bid" (null) from "no trustworthy record"
         // (absent), and an absent bid stays absent here.
         const beers: Array<[number, HydratedBeer | null]> = input.bids
           .filter((bid) => found.has(bid))
           .map((bid) => [bid, found.get(bid) ?? null]);
-        return data({ beers });
+        return data({ beers, budgetRemaining: deps.gate.remaining() });
       } catch (err) {
         if (err instanceof GateRefused) return { kind: 'refused', reason: err.reason };
         throw err;

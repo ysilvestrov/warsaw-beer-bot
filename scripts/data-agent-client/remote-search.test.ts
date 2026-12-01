@@ -12,6 +12,7 @@ const RESULTS: SearchResult[] = [
 const BEER_101: HydratedBeer = { ...RESULTS[0], beer_slug: 'pinta-atak-chmielu', brewery_alias: ['Browar Pinta'] };
 
 const completed = (value: unknown): SkillResult => ({ state: 'TASK_STATE_COMPLETED', message: 'done', data: [value], files: [] });
+const LEFT = { search: 41, adjudicate: 130 };
 
 function recording(result: SkillResult) {
   const payloads: Record<string, unknown>[] = [];
@@ -20,13 +21,13 @@ function recording(result: SkillResult) {
 }
 
 test('search sends the skill call and returns the results', async () => {
-  const { search, payloads } = recording(completed({ results: RESULTS }));
+  const { search, payloads } = recording(completed({ results: RESULTS, budgetRemaining: LEFT }));
   expect({ results: await search.search('pinta atak'), payloads })
     .toEqual({ results: RESULTS, payloads: [{ skill: 'search', op: 'search', query: 'pinta atak' }] });
 });
 
 test('hydrateByBid builds the map from the pairs, keeping null and not inventing absent bids', async () => {
-  const { search, payloads } = recording(completed({ beers: [[102, null], [101, BEER_101]] }));
+  const { search, payloads } = recording(completed({ beers: [[102, null], [101, BEER_101]], budgetRemaining: LEFT }));
   const map = await search.hydrateByBid([101, 102, 103]);
   expect({ map, payloads }).toEqual({
     map: new Map<number, HydratedBeer | null>([[102, null], [101, BEER_101]]),
@@ -35,7 +36,7 @@ test('hydrateByBid builds the map from the pairs, keeping null and not inventing
 });
 
 test('hydrateByBid with no bids answers an empty map without calling the agent', async () => {
-  const { search, payloads } = recording(completed({ beers: [] }));
+  const { search, payloads } = recording(completed({ beers: [], budgetRemaining: LEFT }));
   expect({ map: await search.hydrateByBid([]), payloads }).toEqual({ map: new Map(), payloads: [] });
 });
 
@@ -63,24 +64,36 @@ test.each([
 
 test.each([
   ['no data part', []],
-  ['two data parts', [{ results: [] }, { results: [] }]],
-  ['results that are not an array', [{ results: 'none' }]],
-  ['a result without a bid', [{ results: [{ beer_name: 'x', brewery_name: 'y', style: null, abv: null, global_rating: null }] }]],
-  ['a result with a string abv', [{ results: [{ ...RESULTS[1], abv: '6%' }] }]],
-  ['beers instead of results', [{ beers: [] }]],
+  ['two data parts', [{ results: [], budgetRemaining: LEFT }, { results: [], budgetRemaining: LEFT }]],
+  ['results that are not an array', [{ results: 'none', budgetRemaining: LEFT }]],
+  ['a result without a bid', [{ results: [{ beer_name: 'x', brewery_name: 'y', style: null, abv: null, global_rating: null }], budgetRemaining: LEFT }]],
+  ['a result with a string abv', [{ results: [{ ...RESULTS[1], abv: '6%' }], budgetRemaining: LEFT }]],
+  ['beers instead of results', [{ beers: [], budgetRemaining: LEFT }]],
+  ['no budgetRemaining', [{ results: [] }]],
+  ['a budgetRemaining without its adjudicate count', [{ results: [], budgetRemaining: { search: 1 } }]],
+  ['a negative budgetRemaining', [{ results: [], budgetRemaining: { search: -1, adjudicate: 0 } }]],
+  ['a fractional budgetRemaining', [{ results: [], budgetRemaining: { search: 1.5, adjudicate: 0 } }]],
+  ['an extra key in budgetRemaining', [{ results: [], budgetRemaining: { ...LEFT, other: 1 } }]],
+  ['an extra key beside results', [{ results: [], budgetRemaining: LEFT, verdicts: [] }]],
 ])('a search answer with %s is malformed', async (_label, data) => {
   const { search } = recording({ state: 'TASK_STATE_COMPLETED', message: 'done', data, files: [] });
   await expect(search.search('pinta')).rejects.toThrow(new Error('data-agent: malformed search response'));
 });
 
 test.each([
-  ['results instead of beers', [{ results: [] }]],
-  ['a pair of three', [{ beers: [[101, null, 1]] }]],
-  ['a beer without its slug field', [{ beers: [[101, { ...RESULTS[0], brewery_alias: [] }]] }]],
-  ['a bid that is not an integer', [{ beers: [['101', null]] }]],
+  ['results instead of beers', [{ results: [], budgetRemaining: LEFT }]],
+  ['no budgetRemaining', [{ beers: [] }]],
+  ['a pair of three', [{ beers: [[101, null, 1]], budgetRemaining: LEFT }]],
+  ['a beer without its slug field', [{ beers: [[101, { ...RESULTS[0], brewery_alias: [] }]], budgetRemaining: LEFT }]],
+  ['a bid that is not an integer', [{ beers: [['101', null]], budgetRemaining: LEFT }]],
 ])('a hydrate answer with %s is malformed', async (_label, data) => {
   const { search } = recording({ state: 'TASK_STATE_COMPLETED', message: 'done', data, files: [] });
   await expect(search.hydrateByBid([101])).rejects.toThrow(new Error('data-agent: malformed search response'));
+});
+
+test('a budgetRemaining of zero for both classes is accepted', async () => {
+  const { search } = recording(completed({ results: RESULTS, budgetRemaining: { search: 0, adjudicate: 0 } }));
+  expect(await search.search('pinta')).toEqual(RESULTS);
 });
 
 test('none of its errors is an HttpError', async () => {

@@ -17,6 +17,7 @@ test('fills in the defaults', () => {
   expect(loadDataAgentEnv(base)).toEqual({
     ...base, DATA_AGENT_PORT: 3100, DATA_AGENT_STATE_DIR: '/var/lib/wbb-data-agent', LOG_LEVEL: 'info',
     DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500,
+    DATA_AGENT_ADJUDICATE_RESERVE: 90, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: 8,
   });
 });
 
@@ -42,8 +43,10 @@ test('carries the three search keys when they are set', () => {
   }).toEqual({ proxy: 'http://user:pass@proxy:80', appId: 'APPID123', key: 'abcdef0123456789' });
 });
 
+// With no reserve: the default reserve (90) must stay below the limit.
 test.each([['1', 1], ['5000', 5000]])('DATA_AGENT_SEARCH_DAILY_LIMIT=%s is accepted', (value, parsed) => {
-  expect(loadDataAgentEnv({ ...base, DATA_AGENT_SEARCH_DAILY_LIMIT: value }).DATA_AGENT_SEARCH_DAILY_LIMIT).toBe(parsed);
+  const env = loadDataAgentEnv({ ...base, DATA_AGENT_SEARCH_DAILY_LIMIT: value, DATA_AGENT_ADJUDICATE_RESERVE: '0' });
+  expect(env.DATA_AGENT_SEARCH_DAILY_LIMIT).toBe(parsed);
 });
 
 test.each(['0', '5001', '2.5', 'many'])('DATA_AGENT_SEARCH_DAILY_LIMIT=%s is refused', (value) => {
@@ -56,6 +59,32 @@ test.each([['0', 0], ['10000', 10000]])('DATA_AGENT_SEARCH_PAUSE_MS=%s is accept
 
 test.each(['-1', '10001', '1.5'])('DATA_AGENT_SEARCH_PAUSE_MS=%s is refused', (value) => {
   failingPaths({ ...base, DATA_AGENT_SEARCH_PAUSE_MS: value }).toThrow(issueAt('DATA_AGENT_SEARCH_PAUSE_MS'));
+});
+
+test('a reserve equal to the daily limit is refused, at the reserve\'s path', () => {
+  failingPaths({ ...base, DATA_AGENT_SEARCH_DAILY_LIMIT: '50', DATA_AGENT_ADJUDICATE_RESERVE: '50' })
+    .toThrow(issueAt('DATA_AGENT_ADJUDICATE_RESERVE'));
+});
+
+test('the default reserve over a daily limit below it is refused, at the reserve\'s path', () => {
+  failingPaths({ ...base, DATA_AGENT_SEARCH_DAILY_LIMIT: '90' }).toThrow(issueAt('DATA_AGENT_ADJUDICATE_RESERVE'));
+});
+
+test.each([['49', 49], ['0', 0]])('DATA_AGENT_ADJUDICATE_RESERVE=%s under a daily limit of 50 is accepted', (value, parsed) => {
+  const env = loadDataAgentEnv({ ...base, DATA_AGENT_SEARCH_DAILY_LIMIT: '50', DATA_AGENT_ADJUDICATE_RESERVE: value });
+  expect(env.DATA_AGENT_ADJUDICATE_RESERVE).toBe(parsed);
+});
+
+test.each(['-1', '2.5', 'many'])('DATA_AGENT_ADJUDICATE_RESERVE=%s is refused', (value) => {
+  failingPaths({ ...base, DATA_AGENT_ADJUDICATE_RESERVE: value }).toThrow(issueAt('DATA_AGENT_ADJUDICATE_RESERVE'));
+});
+
+test.each([['1', 1], ['50', 50]])('DATA_AGENT_ADJUDICATE_CALLS_PER_ROW=%s is accepted', (value, parsed) => {
+  expect(loadDataAgentEnv({ ...base, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: value }).DATA_AGENT_ADJUDICATE_CALLS_PER_ROW).toBe(parsed);
+});
+
+test.each(['0', '51', '1.5'])('DATA_AGENT_ADJUDICATE_CALLS_PER_ROW=%s is refused', (value) => {
+  failingPaths({ ...base, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: value }).toThrow(issueAt('DATA_AGENT_ADJUDICATE_CALLS_PER_ROW'));
 });
 
 test('accepts the highest port number', () => {

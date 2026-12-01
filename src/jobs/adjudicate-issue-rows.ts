@@ -79,7 +79,27 @@ export interface ProbeDeps {
   sleep?: (ms: number) => Promise<void>;
   sleepMs?: number;
   limit?: number;
+  // Лише рядки з `beer_id > afterBeerId` (курсор сторінки data-agent-а); undefined — як завжди.
+  afterBeerId?: number;
   now?: () => Date;
+}
+
+// Які рядки issue проба бере: одне джерело для запиту проби й для `countIssueRows`, щоб
+// лічильник і проба не розійшлися. Без курсора текст запиту побайтово той самий, що й до нього.
+function issueRowsFilter(issueNumber: number, afterBeerId: number | undefined): { sql: string; params: number[] } {
+  const base = `FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id
+        WHERE ef.issue_number = ?
+          AND ef.retired_at IS NULL
+          AND b.untappd_id IS NULL`;
+  return afterBeerId === undefined
+    ? { sql: base, params: [issueNumber] }
+    : { sql: `${base}\n          AND b.id > ?`, params: [issueNumber, afterBeerId] };
+}
+
+/** Скільки рядків issue проба взяла б без `limit` (з тим самим курсором). Лише читає. */
+export function countIssueRows(db: DB, issueNumber: number, afterBeerId?: number): number {
+  const { sql, params } = issueRowsFilter(issueNumber, afterBeerId);
+  return (db.prepare(`SELECT COUNT(*) AS n ${sql}`).get(...params) as { n: number }).n;
 }
 
 // #576: a throwing canary must read as a FAILED canary, not as a crash. A rotated key raises
@@ -115,17 +135,15 @@ export async function probeIssueRows(
     return { status: 'canary_failed', at: 'before' };
   }
 
+  const filter = issueRowsFilter(issueNumber, deps.afterBeerId);
   const rows = deps.db
     .prepare(
       `SELECT b.id, b.brewery, b.name, b.abv, b.untappd_lookup_at, b.untappd_lookup_count,
               b.rearm_count, ef.unrescued_at, ef.real_failure_count
-         FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id
-        WHERE ef.issue_number = ?
-          AND ef.retired_at IS NULL
-          AND b.untappd_id IS NULL
+         ${filter.sql}
         ORDER BY b.id`,
     )
-    .all(issueNumber) as {
+    .all(...filter.params) as {
       id: number; brewery: string; name: string; abv: number | null;
       untappd_lookup_at: string | null; untappd_lookup_count: number; rearm_count: number;
       unrescued_at: string | null; real_failure_count: number;

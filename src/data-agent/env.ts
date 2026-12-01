@@ -18,7 +18,19 @@ const Schema = z.object({
   // pause is the least time between the end of one gate call and the start of the next.
   DATA_AGENT_SEARCH_DAILY_LIMIT: z.coerce.number().int().min(1).max(5000).default(300),
   DATA_AGENT_SEARCH_PAUSE_MS: z.coerce.number().int().min(0).max(10000).default(500),
-});
+  // Of the daily limit, the slots only `adjudicate` may take; it must leave `search` at least one.
+  DATA_AGENT_ADJUDICATE_RESERVE: z.coerce.number().int().min(0).default(90),
+  // What `adjudicate` budgets for one row up front (a row measured 2-8 gate calls).
+  DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: z.coerce.number().int().min(1).max(50).default(8),
+}).superRefine((env, ctx) => {
+  if (env.DATA_AGENT_ADJUDICATE_RESERVE >= env.DATA_AGENT_SEARCH_DAILY_LIMIT) {
+    ctx.addIssue({
+      code: 'custom', path: ['DATA_AGENT_ADJUDICATE_RESERVE'],
+      message: 'must be less than DATA_AGENT_SEARCH_DAILY_LIMIT',
+    });
+  }
+// Only over keys that parsed: a limit already refused (say 0) must not add a second issue here.
+}, { when: (payload) => payload.issues.length === 0 });
 
 export type DataAgentEnv = z.infer<typeof Schema>;
 

@@ -1,6 +1,7 @@
 import pino from 'pino';
 import type { HydratedBeer, SearchResult } from '../../sources/untappd/search';
-import { GateRefused, type UntappdGate } from '../untappd-gate';
+import type { BudgetClass } from '../search-budget';
+import { GateRefused, type HydratingSearch, type UntappdGate } from '../untappd-gate';
 import { createSkillRegistry } from './registry';
 import { searchSkill } from './search-skill';
 
@@ -12,20 +13,30 @@ const RESULTS: SearchResult[] = [
 ];
 const BEER_101: HydratedBeer = { ...RESULTS[0], beer_slug: 'pinta-atak-chmielu', brewery_alias: ['Browar Pinta'] };
 
-function fakeGate(over: Partial<UntappdGate['search']> = {}) {
+const REMAINING = { search: 41, adjudicate: 130 };
+
+// `remaining` answers REMAINING until the first call reaches the fake, then one less search slot:
+// the skill must read it after the call.
+function fakeGate(over: Partial<HydratingSearch> = {}) {
   const calls: unknown[] = [];
-  const gate: UntappdGate = {
-    search: {
-      search: async (query) => { calls.push({ search: query }); return RESULTS; },
-      hydrateByBid: async (bids) => {
-        calls.push({ hydrate: bids });
-        // 101 known, 102 explicitly unknown (null), 103 untrusted (absent).
-        return new Map<number, HydratedBeer | null>([[101, BEER_101], [102, null]]);
-      },
-      ...over,
+  const classes: BudgetClass[] = [];
+  const state = { remaining: REMAINING };
+  const spend = () => { state.remaining = { search: 40, adjudicate: 129 }; };
+  const search: HydratingSearch = {
+    search: async (query) => { calls.push({ search: query }); spend(); return RESULTS; },
+    hydrateByBid: async (bids) => {
+      calls.push({ hydrate: bids });
+      spend();
+      // 101 known, 102 explicitly unknown (null), 103 untrusted (absent).
+      return new Map<number, HydratedBeer | null>([[101, BEER_101], [102, null]]);
     },
+    ...over,
   };
-  return { gate, calls };
+  const gate: UntappdGate = {
+    forClass: (cls) => { classes.push(cls); return search; },
+    remaining: () => state.remaining,
+  };
+  return { gate, calls, classes };
 }
 
 const dispatch = (request: Record<string, unknown>, gate = fakeGate().gate) =>
@@ -67,13 +78,21 @@ test.each([
   expect({ kind: outcome.kind, calls }).toEqual({ kind: 'completed', calls: [call] });
 });
 
-test('search returns the gate\'s results unchanged in one data part', async () => {
-  expect(await dispatch({ op: 'search', query: 'pinta' })).toEqual(dataPart({ results: RESULTS }));
+test('search returns the gate\'s results unchanged and the budget left after the call, in one data part', async () => {
+  expect(await dispatch({ op: 'search', query: 'pinta' }))
+    .toEqual(dataPart({ results: RESULTS, budgetRemaining: { search: 40, adjudicate: 129 } }));
 });
 
-test('hydrate answers pairs in request order, keeping null and leaving out absent bids', async () => {
+test('hydrate answers pairs in request order, keeping null and leaving out absent bids, and the budget left', async () => {
   expect(await dispatch({ op: 'hydrate', bids: [103, 102, 101] }))
-    .toEqual(dataPart({ beers: [[102, null], [101, BEER_101]] }));
+    .toEqual(dataPart({ beers: [[102, null], [101, BEER_101]], budgetRemaining: { search: 40, adjudicate: 129 } }));
+});
+
+test('search and hydrate are charged to the search class only', async () => {
+  const { gate, classes } = fakeGate();
+  await dispatch({ op: 'search', query: 'pinta' }, gate);
+  await dispatch({ op: 'hydrate', bids: [101] }, gate);
+  expect(classes).toEqual(['search', 'search']);
 });
 
 test.each(['circuit_open', 'budget_exhausted'] as const)('a gate refusal %s becomes a refusal with that reason', async (reason) => {

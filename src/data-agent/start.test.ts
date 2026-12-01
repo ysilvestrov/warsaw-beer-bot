@@ -19,7 +19,8 @@ function env(overrides: Partial<DataAgentEnv> = {}): DataAgentEnv {
   return {
     DATA_AGENT_TOKEN: 'k'.repeat(32), DATA_AGENT_PORT: 0, DATA_AGENT_PUBLIC_URL: 'http://127.0.0.1:1',
     DATA_AGENT_STATE_DIR: join(dir, 'state'), DATABASE_PATH: dbPath, LOG_LEVEL: 'info',
-    DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500, ...overrides,
+    DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500,
+    DATA_AGENT_ADJUDICATE_RESERVE: 90, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: 8, ...overrides,
   };
 }
 

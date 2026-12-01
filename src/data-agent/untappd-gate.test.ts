@@ -37,7 +37,7 @@ function fileDb(): { path: string; db: DB } {
 }
 
 // A scripted upstream: every call is recorded; `mode` decides how the next one ends.
-function harness(opts: { db?: DB; limit?: number; pauseMs?: number; onSleep?: () => void } = {}) {
+function harness(opts: { db?: DB; limit?: number; reserve?: number; pauseMs?: number; onSleep?: () => void } = {}) {
   const calls: string[] = [];
   const sleeps: number[] = [];
   const failure = new Error('upstream down');
@@ -55,14 +55,14 @@ function harness(opts: { db?: DB; limit?: number; pauseMs?: number; onSleep?: ()
     },
   };
   const stateDir = mkdtempSync(join(tmpdir(), 'wbb-gate-state-'));
-  const budget = createSearchBudget(stateDir, opts.limit ?? 100);
+  const budget = createSearchBudget(stateDir, { daily: opts.limit ?? 100, adjudicateReserve: opts.reserve ?? 0 });
   const gate = createUntappdGate({
     upstream, db: opts.db ?? fileDb().db, budget, pauseMs: opts.pauseMs ?? 500,
     now: () => new Date(state.nowMs),
     sleep: async (ms) => { sleeps.push(ms); opts.onSleep?.(); },
   });
   const budgetFile = () => readFileSync(join(stateDir, 'search-budget.json'), 'utf8');
-  return { gate, calls, sleeps, failure, state, budget, budgetFile, used: () => budget.used(new Date(state.nowMs)) };
+  return { gate, calls, sleeps, failure, state, budget, budgetFile, remaining: () => budget.remaining(new Date(state.nowMs)) };
 }
 
 const refusedWith = (reason: string) => expect.objectContaining({ name: 'GateRefused', reason });
@@ -72,16 +72,16 @@ describe('the shared circuit', () => {
     const { db } = fileDb();
     setJobState(db, CIRCUIT_KEY, new Date(START + MINUTE).toISOString());
     const h = harness({ db });
-    const outcome = h.gate.search.search('pinta').catch((e: unknown) => e);
-    expect({ outcome: await outcome, calls: h.calls, used: h.used() })
-      .toEqual({ outcome: refusedWith('circuit_open'), calls: [], used: 0 });
+    const outcome = h.gate.forClass('search').search('pinta').catch((e: unknown) => e);
+    expect({ outcome: await outcome, calls: h.calls, remaining: h.remaining() })
+      .toEqual({ outcome: refusedWith('circuit_open'), calls: [], remaining: { search: 100, adjudicate: 100 } });
   });
 
   test('an open circuit refuses hydrate as well', async () => {
     const { db } = fileDb();
     setJobState(db, CIRCUIT_KEY, new Date(START + MINUTE).toISOString());
     const h = harness({ db });
-    await expect(h.gate.search.hydrateByBid([101])).rejects.toEqual(refusedWith('circuit_open'));
+    await expect(h.gate.forClass('search').hydrateByBid([101])).rejects.toEqual(refusedWith('circuit_open'));
     expect(h.calls).toEqual([]);
   });
 
@@ -89,7 +89,7 @@ describe('the shared circuit', () => {
     const { db } = fileDb();
     setJobState(db, CIRCUIT_KEY, new Date(START - 1).toISOString());
     const h = harness({ db });
-    expect({ results: await h.gate.search.search('pinta'), calls: h.calls }).toEqual({ results: RESULTS, calls: ['pinta'] });
+    expect({ results: await h.gate.forClass('search').search('pinta'), calls: h.calls }).toEqual({ results: RESULTS, calls: ['pinta'] });
   });
 
   test('GateRefused is an Error carrying its reason', () => {
@@ -101,9 +101,9 @@ describe('the shared circuit', () => {
   test('a circuit that opens during the pause refuses the call, which spends no budget', async () => {
     const { db } = fileDb();
     const h = harness({ db, onSleep: () => setJobState(db, CIRCUIT_KEY, new Date(START + MINUTE).toISOString()) });
-    await h.gate.search.search('a');
+    await h.gate.forClass('search').search('a');
     const before = h.budgetFile();
-    const outcome = await h.gate.search.search('b').catch((e: unknown) => e);
+    const outcome = await h.gate.forClass('search').search('b').catch((e: unknown) => e);
     expect({ outcome, sleeps: h.sleeps, calls: h.calls, file: h.budgetFile() })
       .toEqual({ outcome: refusedWith('circuit_open'), sleeps: [500], calls: ['a'], file: before });
   });
@@ -112,23 +112,99 @@ describe('the shared circuit', () => {
 describe('the budget', () => {
   test('an exhausted budget refuses without calling the upstream', async () => {
     const h = harness({ limit: 1 });
-    await h.gate.search.search('first');
-    await expect(h.gate.search.search('second')).rejects.toEqual(refusedWith('budget_exhausted'));
-    expect({ calls: h.calls, used: h.used() }).toEqual({ calls: ['first'], used: 1 });
+    await h.gate.forClass('search').search('first');
+    await expect(h.gate.forClass('search').search('second')).rejects.toEqual(refusedWith('budget_exhausted'));
+    expect({ calls: h.calls, remaining: h.remaining() }).toEqual({ calls: ['first'], remaining: { search: 0, adjudicate: 0 } });
   });
 
   test('a failed call still spends its slot: attempts are counted', async () => {
     const h = harness();
     h.state.mode = 'fail';
-    await expect(h.gate.search.search('pinta')).rejects.toBe(h.failure);
-    expect(h.used()).toBe(1);
+    await expect(h.gate.forClass('search').search('pinta')).rejects.toBe(h.failure);
+    expect(h.remaining()).toEqual({ search: 99, adjudicate: 99 });
   });
 
   test('a refusal does not wait for the pause', async () => {
     const h = harness({ limit: 1 });
-    await h.gate.search.search('first');
-    await expect(h.gate.search.search('second')).rejects.toEqual(refusedWith('budget_exhausted'));
+    await h.gate.forClass('search').search('first');
+    await expect(h.gate.forClass('search').search('second')).rejects.toEqual(refusedWith('budget_exhausted'));
     expect(h.sleeps).toEqual([]);
+  });
+});
+
+describe('two budget classes behind one gate', () => {
+  test('each class is charged to its own count: search and hydrate alike', async () => {
+    const h = harness({ limit: 10, reserve: 3 });
+    await h.gate.forClass('search').search('a');
+    await h.gate.forClass('adjudicate').search('b');
+    await h.gate.forClass('adjudicate').hydrateByBid([101]);
+    expect(JSON.parse(h.budgetFile())).toEqual({ day: '2026-12-02', used: { search: 1, adjudicate: 2 } });
+  });
+
+  test('a search refused at its quota charges nothing, and adjudicate still has the reserve', async () => {
+    const h = harness({ limit: 3, reserve: 1 });
+    await h.gate.forClass('search').search('a');
+    await h.gate.forClass('search').search('b');
+    const refused = await h.gate.forClass('search').search('c').catch((e: unknown) => e);
+    const afterRefusal = { file: JSON.parse(h.budgetFile()), remaining: h.remaining(), sleeps: [...h.sleeps] };
+    const results = await h.gate.forClass('adjudicate').search('d');
+    expect({ refused, afterRefusal, results, remaining: h.remaining(), calls: h.calls }).toEqual({
+      refused: refusedWith('budget_exhausted'),
+      afterRefusal: { file: { day: '2026-12-02', used: { search: 2, adjudicate: 0 } }, remaining: { search: 0, adjudicate: 1 }, sleeps: [500] },
+      results: RESULTS,
+      remaining: { search: 0, adjudicate: 0 },
+      calls: ['a', 'b', 'd'],
+    });
+  });
+
+  test('the gate\'s own breaker is shared: three search failures refuse adjudicate', async () => {
+    const h = harness();
+    h.state.mode = 'fail';
+    for (const q of ['a', 'b', 'c']) await expect(h.gate.forClass('search').search(q)).rejects.toBe(h.failure);
+    h.state.mode = 'ok';
+    const outcome = await h.gate.forClass('adjudicate').search('d').catch((e: unknown) => e);
+    expect({ outcome, calls: h.calls }).toEqual({ outcome: refusedWith('circuit_open'), calls: ['a', 'b', 'c'] });
+  });
+
+  test('remaining answers both classes at the gate\'s clock', async () => {
+    const h = harness({ limit: 10, reserve: 3 });
+    await h.gate.forClass('search').search('a');
+    await h.gate.forClass('adjudicate').search('b');
+    expect(h.gate.remaining()).toEqual({ search: 6, adjudicate: 8 });
+  });
+
+  test('calls of the two classes share one queue and one pause', async () => {
+    const calls: string[] = [];
+    const sleeps: number[] = [];
+    const first = deferred<SearchResult[]>();
+    const called = [deferred<void>(), deferred<void>()];
+    const gate = createUntappdGate({
+      upstream: {
+        search: (q: string) => {
+          called[calls.length].resolve();
+          calls.push(q);
+          return calls.length === 1 ? first.promise : Promise.resolve([]);
+        },
+        hydrateByBid: async () => new Map(),
+      },
+      db: fileDb().db,
+      budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-gate-state-')), { daily: 10, adjudicateReserve: 3 }),
+      pauseMs: 500,
+      now: () => new Date(START),
+      sleep: async (ms) => { sleeps.push(ms); },
+    });
+    const a = gate.forClass('search').search('a');
+    const b = gate.forClass('adjudicate').search('b');
+    await called[0].promise;
+    const whileFirstRuns = { calls: [...calls], sleeps: [...sleeps] };
+    first.resolve(RESULTS);
+    expect({ whileFirstRuns, a: await a, b: await b, calls, sleeps }).toEqual({
+      whileFirstRuns: { calls: ['a'], sleeps: [] },
+      a: RESULTS,
+      b: [],
+      calls: ['a', 'b'],
+      sleeps: [500],
+    });
   });
 });
 
@@ -136,59 +212,60 @@ describe('the gate\'s own failure breaker', () => {
   test('every upstream error reaches the caller unchanged', async () => {
     const h = harness();
     h.state.mode = 'fail';
-    await expect(h.gate.search.search('a')).rejects.toBe(h.failure);
-    await expect(h.gate.search.hydrateByBid([101])).rejects.toBe(h.failure);
+    await expect(h.gate.forClass('search').search('a')).rejects.toBe(h.failure);
+    await expect(h.gate.forClass('search').hydrateByBid([101])).rejects.toBe(h.failure);
   });
 
   test('the third failure in a row opens it for 15 minutes', async () => {
     const h = harness();
     h.state.mode = 'fail';
-    for (const q of ['a', 'b', 'c']) await expect(h.gate.search.search(q)).rejects.toBe(h.failure);
+    for (const q of ['a', 'b', 'c']) await expect(h.gate.forClass('search').search(q)).rejects.toBe(h.failure);
     h.state.mode = 'ok';
-    await expect(h.gate.search.search('d')).rejects.toEqual(refusedWith('circuit_open'));
+    await expect(h.gate.forClass('search').search('d')).rejects.toEqual(refusedWith('circuit_open'));
     h.state.nowMs = START + 15 * MINUTE - 1;
-    await expect(h.gate.search.search('e')).rejects.toEqual(refusedWith('circuit_open'));
+    await expect(h.gate.forClass('search').search('e')).rejects.toEqual(refusedWith('circuit_open'));
     h.state.nowMs = START + 15 * MINUTE + 1;
-    const results = await h.gate.search.search('f');
-    expect({ results, calls: h.calls, used: h.used() }).toEqual({ results: RESULTS, calls: ['a', 'b', 'c', 'f'], used: 4 });
+    const results = await h.gate.forClass('search').search('f');
+    expect({ results, calls: h.calls, remaining: h.remaining() })
+      .toEqual({ results: RESULTS, calls: ['a', 'b', 'c', 'f'], remaining: { search: 96, adjudicate: 96 } });
   });
 
   test('after the window one more failure reopens it at once', async () => {
     const h = harness();
     h.state.mode = 'fail';
-    for (const q of ['a', 'b', 'c']) await expect(h.gate.search.search(q)).rejects.toBe(h.failure);
+    for (const q of ['a', 'b', 'c']) await expect(h.gate.forClass('search').search(q)).rejects.toBe(h.failure);
     h.state.nowMs = START + 15 * MINUTE + 1;
-    await expect(h.gate.search.search('d')).rejects.toBe(h.failure);
-    await expect(h.gate.search.search('e')).rejects.toEqual(refusedWith('circuit_open'));
+    await expect(h.gate.forClass('search').search('d')).rejects.toBe(h.failure);
+    await expect(h.gate.forClass('search').search('e')).rejects.toEqual(refusedWith('circuit_open'));
     expect(h.calls).toEqual(['a', 'b', 'c', 'd']);
   });
 
   test('a success between failures resets the count', async () => {
     const h = harness();
     h.state.mode = 'fail';
-    for (const q of ['a', 'b']) await expect(h.gate.search.search(q)).rejects.toBe(h.failure);
+    for (const q of ['a', 'b']) await expect(h.gate.forClass('search').search(q)).rejects.toBe(h.failure);
     h.state.mode = 'ok';
-    await h.gate.search.search('c');
+    await h.gate.forClass('search').search('c');
     h.state.mode = 'fail';
-    for (const q of ['d', 'e']) await expect(h.gate.search.search(q)).rejects.toBe(h.failure);
-    await expect(h.gate.search.search('f')).rejects.toBe(h.failure);
+    for (const q of ['d', 'e']) await expect(h.gate.forClass('search').search(q)).rejects.toBe(h.failure);
+    await expect(h.gate.forClass('search').search('f')).rejects.toBe(h.failure);
     expect(h.calls).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
   });
 
   test('failures of search and hydrate count together', async () => {
     const h = harness();
     h.state.mode = 'fail';
-    await expect(h.gate.search.search('a')).rejects.toBe(h.failure);
-    await expect(h.gate.search.hydrateByBid([101])).rejects.toBe(h.failure);
-    await expect(h.gate.search.search('b')).rejects.toBe(h.failure);
-    await expect(h.gate.search.hydrateByBid([102])).rejects.toEqual(refusedWith('circuit_open'));
+    await expect(h.gate.forClass('search').search('a')).rejects.toBe(h.failure);
+    await expect(h.gate.forClass('search').hydrateByBid([101])).rejects.toBe(h.failure);
+    await expect(h.gate.forClass('search').search('b')).rejects.toBe(h.failure);
+    await expect(h.gate.forClass('search').hydrateByBid([102])).rejects.toEqual(refusedWith('circuit_open'));
   });
 });
 
 describe('serialisation and the pause', () => {
   test('hydrate returns the upstream map unchanged', async () => {
     const h = harness();
-    expect({ map: await h.gate.search.hydrateByBid([101, 102]), calls: h.calls })
+    expect({ map: await h.gate.forClass('search').hydrateByBid([101, 102]), calls: h.calls })
       .toEqual({ map: HYDRATED, calls: ['hydrate:101,102'] });
   });
 
@@ -205,13 +282,13 @@ describe('serialisation and the pause', () => {
         hydrateByBid: async () => new Map(),
       },
       db: fileDb().db,
-      budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-gate-state-')), 10),
+      budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-gate-state-')), { daily: 10, adjudicateReserve: 0 }),
       pauseMs: 500,
       now: () => new Date(START),
       sleep: (ms) => { sleeps.push(ms); slept.resolve(); return pause.promise; },
     });
-    const a = gate.search.search('a');
-    const b = gate.search.search('b');
+    const a = gate.forClass('search').search('a');
+    const b = gate.forClass('search').search('b');
     await called[0].promise;
     const whileFirstRuns = { calls: [...calls], sleeps: [...sleeps] };
     answers[0].resolve(RESULTS);
@@ -231,35 +308,35 @@ describe('serialisation and the pause', () => {
 
   test('the pause counts from the end of the previous call: time already passed is not waited again', async () => {
     const h = harness();
-    await h.gate.search.search('a');
+    await h.gate.forClass('search').search('a');
     h.state.nowMs = START + 200;
-    await h.gate.search.search('b');
+    await h.gate.forClass('search').search('b');
     h.state.nowMs = START + 2000;
-    await h.gate.search.search('c');
+    await h.gate.forClass('search').search('c');
     expect(h.sleeps).toEqual([300]);
   });
 
   test('a clock stepped an hour backwards waits exactly the pause, never longer', async () => {
     const h = harness();
-    await h.gate.search.search('a');
+    await h.gate.forClass('search').search('a');
     h.state.nowMs = START - 60 * MINUTE;
-    await h.gate.search.search('b');
+    await h.gate.forClass('search').search('b');
     expect(h.sleeps).toEqual([500]);
   });
 
   test('a failed call is followed by the pause as well', async () => {
     const h = harness();
     h.state.mode = 'fail';
-    await expect(h.gate.search.search('a')).rejects.toBe(h.failure);
+    await expect(h.gate.forClass('search').search('a')).rejects.toBe(h.failure);
     h.state.mode = 'ok';
-    await h.gate.search.search('b');
+    await h.gate.forClass('search').search('b');
     expect(h.sleeps).toEqual([500]);
   });
 
   test('a pause of 0 never sleeps', async () => {
     const h = harness({ pauseMs: 0 });
-    await h.gate.search.search('a');
-    await h.gate.search.search('b');
+    await h.gate.forClass('search').search('a');
+    await h.gate.forClass('search').search('b');
     expect(h.sleeps).toEqual([]);
   });
 });
@@ -280,15 +357,15 @@ describe('the gate writes nothing to the bot database', () => {
 
   test('success, upstream error, own-breaker trip and budget refusal all run on a read-only handle', async () => {
     const h = harness({ db: readOnly(), limit: 5 });
-    const ok = await h.gate.search.search('ok');
+    const ok = await h.gate.forClass('search').search('ok');
     h.state.mode = 'fail';
     const errors: unknown[] = [];
-    for (const q of ['x', 'y', 'z']) errors.push(await h.gate.search.search(q).catch((e: unknown) => e));
-    const tripped = await h.gate.search.search('tripped').catch((e: unknown) => e);
+    for (const q of ['x', 'y', 'z']) errors.push(await h.gate.forClass('search').search(q).catch((e: unknown) => e));
+    const tripped = await h.gate.forClass('search').search('tripped').catch((e: unknown) => e);
     h.state.nowMs = START + 16 * MINUTE;
     h.state.mode = 'ok';
-    await h.gate.search.hydrateByBid([101]);
-    const exhausted = await h.gate.search.search('over').catch((e: unknown) => e);
+    await h.gate.forClass('search').hydrateByBid([101]);
+    const exhausted = await h.gate.forClass('search').search('over').catch((e: unknown) => e);
     expect({ ok, errors, tripped, exhausted }).toEqual({
       ok: RESULTS,
       errors: [h.failure, h.failure, h.failure],
@@ -299,11 +376,11 @@ describe('the gate writes nothing to the bot database', () => {
 
   test('a shared-circuit refusal runs on a read-only handle', async () => {
     const h = harness({ db: readOnly((db) => setJobState(db, CIRCUIT_KEY, new Date(START + MINUTE).toISOString())) });
-    await expect(h.gate.search.search('pinta')).rejects.toEqual(refusedWith('circuit_open'));
+    await expect(h.gate.forClass('search').search('pinta')).rejects.toEqual(refusedWith('circuit_open'));
   });
 
   test('an expired or malformed circuit value is read, not cleaned up', async () => {
     const h = harness({ db: readOnly((db) => setJobState(db, CIRCUIT_KEY, 'not-a-date')) });
-    expect(await h.gate.search.search('pinta')).toEqual(RESULTS);
+    expect(await h.gate.forClass('search').search('pinta')).toEqual(RESULTS);
   });
 });

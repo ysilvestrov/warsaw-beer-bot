@@ -35,8 +35,14 @@ const Hydrated: z.ZodType<HydratedBeer> = z.object({
   brewery_alias: z.array(z.string()),
 });
 
-const SearchAnswer = z.tuple([z.object({ results: z.array(Result) })]);
-const HydrateAnswer = z.tuple([z.object({ beers: z.array(z.tuple([z.number().int().positive(), Hydrated.nullable()])) })]);
+// The budget each class has left after the call. Validated as part of the answer's shape; a
+// BeerSearch has nowhere to return it, so it goes no further than here.
+const BudgetRemaining = z.strictObject({ search: z.number().int().min(0), adjudicate: z.number().int().min(0) });
+const SearchAnswer = z.tuple([z.strictObject({ results: z.array(Result), budgetRemaining: BudgetRemaining })]);
+const HydrateAnswer = z.tuple([z.strictObject({
+  beers: z.array(z.tuple([z.number().int().positive(), Hydrated.nullable()])),
+  budgetRemaining: BudgetRemaining,
+})]);
 
 export type SkillCall = (payload: Record<string, unknown>) => Promise<SkillResult>;
 
