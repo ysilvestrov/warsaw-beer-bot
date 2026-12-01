@@ -37,6 +37,8 @@
     "scripts/fest-mcp-login.ts",
     // Triage fixer: the data-agent client the cloud executor runs from the repo.
     "scripts/data-agent-client/client.ts",
-    "scripts/data-agent-client/client.test.ts"
+    "scripts/data-agent-client/client.test.ts",
+    "scripts/data-agent-client/cli.ts",
+    "scripts/data-agent-client/cli.test.ts"
   ]
 }
