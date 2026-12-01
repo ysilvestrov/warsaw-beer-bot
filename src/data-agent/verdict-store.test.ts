@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { VerdictFile } from '../jobs/adjudicate-issue-rows';
@@ -134,22 +134,46 @@ describe('retention', () => {
   test('save sweeps: an old file goes, the one just saved stays even when the clock says it is old', () => {
     const dir = stateDir();
     mkdirSync(join(dir, 'verdicts'));
-    seed(dir, 'old.json', 7 * DAY + 1);
-    // A clock eight days ahead makes the new file look old too; it must still survive its own save.
-    const store = createVerdictStore(dir, { now: () => new Date(Date.now() + 8 * DAY) });
+    // One clock for the whole test, eight days past the real time that stamps the saved file, so
+    // the new file looks old by it too; it must still survive its own save.
+    const clock = new Date(Date.now() + 8 * DAY);
+    writeFileSync(join(dir, 'verdicts', 'old.json'), '{}');
+    const oldAt = new Date(clock.getTime() - (7 * DAY + 1));
+    utimesSync(join(dir, 'verdicts', 'old.json'), oldAt, oldAt);
+    const store = createVerdictStore(dir, { now: () => clock });
     const id = store.save(FILE);
     expect({ left: readdirSync(join(dir, 'verdicts')), loaded: store.load(id) }).toEqual({ left: [`${id}.json`], loaded: FILE });
   });
 
   test('a sweep that fails after a save is reported, and the save still returns its id', () => {
     const dir = stateDir();
-    const errors: string[] = [];
-    const store = createVerdictStore(dir, { onSweepError: (err) => { errors.push((err as NodeJS.ErrnoException).code ?? '?'); } });
-    // Writable and searchable but not listable: the write succeeds, the sweep's listing fails.
-    chmodSync(join(dir, 'verdicts'), 0o300);
+    mkdirSync(join(dir, 'verdicts'));
+    seed(dir, 'stuck.json', 7 * DAY + 1);
+    const failure = Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+    const errors: unknown[] = [];
+    const store = createVerdictStore(dir, {
+      now: () => NOW, onSweepError: (err) => { errors.push(err); },
+      unlink: () => { throw failure; },
+    });
     const id = store.save(FILE);
-    chmodSync(join(dir, 'verdicts'), 0o700);
-    expect({ errors, loaded: store.load(id) }).toEqual({ errors: ['EACCES'], loaded: FILE });
+    expect({ errors, loaded: store.load(id), left: readdirSync(join(dir, 'verdicts')).sort() })
+      .toEqual({ errors: [failure], loaded: FILE, left: [`${id}.json`, 'stuck.json'].sort() });
+  });
+
+  test('a file that cannot be removed is reported by name and the sweep goes on; nothing throws', () => {
+    const dir = stateDir();
+    mkdirSync(join(dir, 'verdicts'));
+    seed(dir, 'a-stuck.json', 7 * DAY + 1);
+    seed(dir, 'b-old.json', 7 * DAY + 1);
+    const failure = Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+    const skipped: [string, unknown][] = [];
+    const unlink = (path: string) => {
+      if (path.endsWith('a-stuck.json')) throw failure;
+      unlinkSync(path);
+    };
+    const removed = sweepVerdictDir(dir, NOW, 7 * DAY, unlink, (name, err) => { skipped.push([name, err]); });
+    expect({ removed, skipped, left: readdirSync(join(dir, 'verdicts')) })
+      .toEqual({ removed: ['b-old.json'], skipped: [['a-stuck.json', failure]], left: ['a-stuck.json'] });
   });
 
   test('the default limit is seven days', () => {

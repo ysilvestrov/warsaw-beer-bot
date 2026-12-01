@@ -25,9 +25,13 @@ export type SignalFetch = (url: string, init?: FetchInitLike & { signal?: AbortS
  * is serial: one hung request would stall every search and adjudicate behind it. The timeout
  * rejects like any other network error (a `TimeoutError`), so the gate's breaker counts it.
  */
-export function withTimeout(fetchImpl: SignalFetch, timeoutMs: number): SignalFetch {
+export function withTimeout(
+  fetchImpl: SignalFetch, timeoutMs: number,
+  /** Test seam only: production's deadline is `AbortSignal.timeout`. */
+  deadlineOf: (ms: number) => AbortSignal = (ms) => AbortSignal.timeout(ms),
+): SignalFetch {
   return (url, init = {}) => {
-    const deadline = AbortSignal.timeout(timeoutMs);
+    const deadline = deadlineOf(timeoutMs);
     return fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, deadline]) : deadline });
   };
 }
@@ -52,7 +56,9 @@ export async function startDataAgent(env: DataAgentEnv, log: pino.Logger): Promi
   const store = createVerdictStore(env.DATA_AGENT_STATE_DIR, {
     onSweepError: (err) => { log.warn({ err }, 'data-agent: verdict sweep failed'); },
   });
-  const oldVerdicts = sweepVerdictDir(env.DATA_AGENT_STATE_DIR, new Date(), VERDICT_MAX_AGE_MS);
+  const oldVerdicts = sweepVerdictDir(env.DATA_AGENT_STATE_DIR, new Date(), VERDICT_MAX_AGE_MS, undefined, (file, err) => {
+    log.warn({ file, err }, 'data-agent: old verdict file could not be removed');
+  });
   if (oldVerdicts.length > 0) log.info({ removed: oldVerdicts.length }, 'data-agent: removed old verdict files');
   // Built as scripts/adjudicate-runner.ts builds it, and for the same reason without
   // `refreshKeys` (#576): a stale key fails closed, and the gate counts the failure.

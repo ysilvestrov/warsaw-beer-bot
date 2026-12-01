@@ -44,20 +44,25 @@ export function sweepSnapshotDir(stateDir: string): string[] {
   return names;
 }
 
-/** A finished gzip younger than this is kept whatever the count: a slow client may be fetching it. */
+/** A finished gzip younger than this may be kept beyond the count: a slow client may be fetching it. */
 export const SNAPSHOT_DOWNLOAD_WINDOW_MS = 15 * 60 * 1000;
+/** How many young files may be kept beyond the count; a caller building in a loop meets this bound. */
+export const SNAPSHOT_YOUNG_EXTRA = 7;
 
 /**
- * Retention of finished gzips: the newest `keep` by mtime, and any file younger than the download
- * window. `justWritten` sorts first among equal mtimes, so the order is total and the file a build
- * has just answered with is never the one that goes. Returns the names removed.
+ * Retention of finished gzips: the newest `keep` by mtime, plus at most SNAPSHOT_YOUNG_EXTRA more
+ * among those younger than the download window (the newest of them), so never more than
+ * `keep + 7` files. `justWritten` counts as the newest whatever its mtime: the file a build has
+ * just answered with is never the one that goes. Returns the names removed.
  */
 export function retainSnapshots(stateDir: string, now: number, keep = 3, justWritten?: string): string[] {
   const dir = dirOf(stateDir);
   const all = readdirSync(dir).filter((name) => name.endsWith('.db.gz'))
     .map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs }))
-    .sort((a, b) => b.mtime - a.mtime || (a.name === justWritten ? -1 : b.name === justWritten ? 1 : 0));
-  const removed = all.slice(keep).filter((old) => now - old.mtime >= SNAPSHOT_DOWNLOAD_WINDOW_MS);
+    .sort((a, b) => (a.name === justWritten ? -1 : b.name === justWritten ? 1 : b.mtime - a.mtime));
+  const older = all.slice(keep);
+  const young = older.filter((f) => now - f.mtime < SNAPSHOT_DOWNLOAD_WINDOW_MS).slice(0, SNAPSHOT_YOUNG_EXTRA);
+  const removed = older.filter((f) => !young.includes(f));
   for (const old of removed) unlinkSync(join(dir, old.name));
   return removed.map((old) => old.name);
 }

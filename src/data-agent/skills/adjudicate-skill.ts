@@ -5,7 +5,7 @@ import { lookupBeer } from '../../domain/untappd-lookup';
 import { countIssueRows, probeIssueRows, summarizeProbe, tallyVerdicts } from '../../jobs/adjudicate-issue-rows';
 import { CANARY_QUERY } from '../../jobs/enrich-orphans';
 import type { DB } from '../../storage/db';
-import { GateRefused, type GateRefusal, type UntappdGate } from '../untappd-gate';
+import { GateRefused, type GateRefusal, type HydratingSearch, type UntappdGate } from '../untappd-gate';
 import type { VerdictStore } from '../verdict-store';
 import type { BudgetRemaining } from '../search-budget';
 import type { SkillDef, SkillOutcome } from './registry';
@@ -32,6 +32,9 @@ export interface AdjudicateAnswer {
   summary: string;
   rowsTotal: number;
   probed: number;
+  /** Rows of the issue beyond the last processed row, counted after the run with the same filter. */
+  rowsRemaining: number;
+  /** Null exactly when `rowsRemaining` is 0; otherwise where the next call starts. */
   nextAfterBeerId: number | null;
   budgetRemaining: BudgetRemaining;
 }
@@ -57,8 +60,9 @@ const answer = (value: AdjudicateAnswer): SkillOutcome => ({
  * canaries. A run that cannot afford one row is refused as `budget_exhausted` before any call.
  * Before each row it looks again and stops unless a row and the closing canary still fit
  * (`callsPerRow + 1`): a concurrent `search` that takes the unreserved slots, or rows dearer than
- * budgeted, end the run early and it is stored with the rows it reached. Only a row dearer than
- * `callsPerRow` right before the end can still take the canary's slot; then the rules above apply.
+ * budgeted, end the run early and it is stored with the rows it reached. A row dearer than
+ * `callsPerRow` right before the end cannot take the canary's slot either: a lookup is refused
+ * before the gate while one slot or fewer is left, and that row is `inconclusive`.
  * An empty page (no rows after the cursor) is answered as done with no call and no file. The issue is paged by `beer_id`: `nextAfterBeerId` names where the next run starts, and a
  * row that disappears between two runs moves no other row across the cursor.
  */
@@ -87,7 +91,7 @@ export function adjudicateSkill(deps: {
       if (rowsTotal === 0) {
         return answer({
           verdictId: null, issue: input.issue, probedAt: null, tally: tallyVerdicts([]), summary: 'no rows to probe',
-          rowsTotal: 0, probed: 0, nextAfterBeerId: null, budgetRemaining: deps.gate.remaining(),
+          rowsTotal: 0, probed: 0, rowsRemaining: 0, nextAfterBeerId: null, budgetRemaining: deps.gate.remaining(),
         });
       }
       const search = deps.gate.forClass('adjudicate');
@@ -105,9 +109,20 @@ export function adjudicateSkill(deps: {
           throw err;
         }
       };
+      // Lookups never take the last slot: it belongs to the closing canary. The between-rows hook
+      // cannot stop a row whose ladder is dearer than `callsPerRow`; this refuses its next rung
+      // before the gate, `lookupBeer` answers it as transient and the row is `inconclusive`.
+      const guarded = <T>(call: () => Promise<T>): Promise<T> => {
+        if (deps.gate.remaining().adjudicate <= 1) return Promise.reject(new GateRefused('budget_exhausted'));
+        return call();
+      };
+      const lookupSearch: HydratingSearch = {
+        search: (query) => guarded(() => search.search(query)),
+        hydrateByBid: (bids) => guarded(() => search.hydrateByBid(bids)),
+      };
       const out = await probeIssueRows({
         db: deps.db, log: deps.log, breaker, canary,
-        lookup: (beer) => lookupBeer({ ...beer, search }),
+        lookup: (beer) => lookupBeer({ ...beer, search: lookupSearch }),
         limit: Math.min(input.limit ?? MAX_ROWS, allowed), afterBeerId: input.afterBeerId,
         // A row and the closing canary must still fit; otherwise stop here and keep what was probed.
         beforeRow: () => deps.gate.remaining().adjudicate >= deps.callsPerRow + 1,
@@ -118,14 +133,16 @@ export function adjudicateSkill(deps: {
       const verdictId = deps.store.save(out.file);
       const tally = tallyVerdicts(out.file.verdicts);
       const probed = out.file.verdicts.length;
-      // Verdicts follow the probe's `ORDER BY b.id`, so the last is the largest id. The cursor is
-      // given only when rows remain beyond it now, counted with the same filter.
-      const last = probed > 0 ? out.file.verdicts[probed - 1].beer_id : null;
-      const nextAfterBeerId = last !== null && countIssueRows(deps.db, input.issue, last) > 0 ? last : null;
+      // Verdicts follow the probe's `ORDER BY b.id`, so the last is the largest id. A run that
+      // stopped before its first row keeps the cursor it came with: `null` must only ever mean
+      // that nothing remains, counted now with the same filter.
+      const cursor = probed > 0 ? out.file.verdicts[probed - 1].beer_id : (input.afterBeerId ?? 0);
+      const rowsRemaining = countIssueRows(deps.db, input.issue, cursor);
+      const nextAfterBeerId = rowsRemaining === 0 ? null : cursor;
       deps.log.info({ issue: out.file.issue, verdictId, tally }, 'data-agent: adjudicate verdict file stored');
       return answer({
         verdictId, issue: out.file.issue, probedAt: out.file.probed_at, tally, summary: summarizeProbe(out.file),
-        rowsTotal, probed, nextAfterBeerId, budgetRemaining: deps.gate.remaining(),
+        rowsTotal, probed, rowsRemaining, nextAfterBeerId, budgetRemaining: deps.gate.remaining(),
       });
     },
   };

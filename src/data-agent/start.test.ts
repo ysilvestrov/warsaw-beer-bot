@@ -8,7 +8,7 @@ import { createAlgoliaSearch } from '../sources/untappd/algolia';
 import { openDb } from '../storage/db';
 import { migrate } from '../storage/schema';
 import type { DataAgentEnv } from './env';
-import { startDataAgent, withTimeout } from './start';
+import { startDataAgent, withTimeout, type SignalFetch } from './start';
 
 const log = pino({ level: 'silent' });
 
@@ -126,41 +126,49 @@ describe('the upstream fetch has a timeout', () => {
     expect(outcome).toBe('TimeoutError');
   });
 
-  test('the proxied attempt of the Algolia client is cut by the same timeout', async () => {
+  // A deadline that has already passed: what AbortSignal.timeout gives once its time is up, with
+  // no timer behind it.
+  const expired = () => AbortSignal.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+
+  test('the proxied attempt of the Algolia client gets the deadline too, and its TimeoutError reaches the caller', async () => {
     const proxy = await silent();
     const seen: string[] = [];
+    const asked: number[] = [];
     // Direct requests (no dispatcher) answer 403 at once, as an IP ban would; the client then
-    // retries through the proxy, which never answers.
-    const banned: Parameters<typeof withTimeout>[0] = async (url, init) => {
+    // retries through the proxy, with the real undici fetch and the proxy's dispatcher.
+    const banned: SignalFetch = async (url, init) => {
       if (init?.dispatcher === undefined) { seen.push('direct'); return { ok: false, status: 403, text: async () => '', json: async () => ({}) }; }
       seen.push('proxy');
       return undiciFetch(url, init);
     };
     const search = createAlgoliaSearch({
-      appId: 'APP', searchKey: 'key', proxyUrl: proxy.base, minGapMs: 0,
-      // Never contacted directly (the fake answers the direct attempt); the proxy tunnels to it.
-      endpointBase: proxy.base, fetchImpl: withTimeout(banned, 1),
+      appId: 'APP', searchKey: 'key', proxyUrl: proxy.base, minGapMs: 0, endpointBase: proxy.base,
+      fetchImpl: withTimeout(banned, 15_000, (ms) => { asked.push(ms); return expired(); }),
     });
     const outcome = await search.search('pinta').catch((e: unknown) => (e as Error).name);
     await proxy.close();
-    expect({ outcome, seen }).toEqual({ outcome: 'TimeoutError', seen: ['direct', 'proxy'] });
+    expect({ outcome, seen, asked }).toEqual({ outcome: 'TimeoutError', seen: ['direct', 'proxy'], asked: [15_000, 15_000] });
   });
 
   test('a signal the caller passed still aborts the request, and the dispatcher passes through', async () => {
     const got: { aborted?: boolean; reason?: string; dispatcher?: unknown }[] = [];
-    const recording: Parameters<typeof withTimeout>[0] = async (_url, init) => {
+    const recording: SignalFetch = async (_url, init) => {
       got.push({ aborted: init?.signal?.aborted, reason: (init?.signal?.reason as Error | undefined)?.name, dispatcher: init?.dispatcher });
       return { ok: true, status: 200, text: async () => '', json: async () => ({}) };
     };
+    // A deadline that never fires and holds no timer.
+    const pending = () => new AbortController().signal;
     const dispatcher = new Agent();
     const caller = new AbortController();
     caller.abort();
-    await withTimeout(recording, 60_000)('http://127.0.0.1:9/', { signal: caller.signal, dispatcher });
-    await withTimeout(recording, 60_000)('http://127.0.0.1:9/');
+    await withTimeout(recording, 15_000, pending)('http://127.0.0.1:9/', { signal: caller.signal, dispatcher });
+    await withTimeout(recording, 15_000, pending)('http://127.0.0.1:9/');
+    await withTimeout(recording, 15_000, expired)('http://127.0.0.1:9/');
     await dispatcher.close();
     expect(got).toEqual([
       { aborted: true, reason: 'AbortError', dispatcher },
       { aborted: false, reason: undefined, dispatcher: undefined },
+      { aborted: true, reason: 'TimeoutError', dispatcher: undefined },
     ]);
   });
 });

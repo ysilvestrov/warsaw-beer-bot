@@ -173,6 +173,47 @@ describe('retention keeps a file a slow client may still be downloading', () => 
     expect(retainSnapshots(stateDir, NOW)).toEqual(['d.db.gz']);
   });
 
+  // Finished gzips named by letter, aged in minutes (a negative age is a future mtime).
+  function aged(ages: [string, number][]) {
+    const { openSource, stateDir } = setup();
+    const dir = join(stateDir, 'snapshots');
+    mkdirSync(dir, { recursive: true });
+    for (const [name, age] of ages) {
+      writeFileSync(join(dir, name), 'x');
+      const at = new Date(NOW - age * MIN);
+      utimesSync(join(dir, name), at, at);
+    }
+    return { openSource, stateDir, dir };
+  }
+  const TWELVE: [string, number][] = [
+    ['a.db.gz', 1], ['b.db.gz', 2], ['c.db.gz', 3], ['d.db.gz', 4], ['e.db.gz', 5], ['f.db.gz', 6],
+    ['g.db.gz', 7], ['h.db.gz', 8], ['i.db.gz', 9], ['j.db.gz', 10], ['k.db.gz', 11], ['l.db.gz', 12],
+  ];
+
+  test('twelve files all younger than the window: exactly the ten newest stay', () => {
+    const { stateDir, dir } = aged(TWELVE);
+    expect({ removed: retainSnapshots(stateDir, NOW).sort(), left: readdirSync(dir).sort() }).toEqual({
+      removed: ['k.db.gz', 'l.db.gz'],
+      left: ['a.db.gz', 'b.db.gz', 'c.db.gz', 'd.db.gz', 'e.db.gz', 'f.db.gz', 'g.db.gz', 'h.db.gz', 'i.db.gz', 'j.db.gz'],
+    });
+  });
+
+  test('five files whose two oldest are past the window leave three', () => {
+    const { stateDir, dir } = aged([['a.db.gz', 1], ['b.db.gz', 2], ['c.db.gz', 3], ['d.db.gz', 16], ['e.db.gz', 17]]);
+    expect({ removed: retainSnapshots(stateDir, NOW).sort(), left: readdirSync(dir).sort() })
+      .toEqual({ removed: ['d.db.gz', 'e.db.gz'], left: ['a.db.gz', 'b.db.gz', 'c.db.gz'] });
+  });
+
+  test('the file a build just wrote stays even when twelve others carry newer mtimes', async () => {
+    // Every seeded file is dated ~70 days past NOW (and past the real clock that stamps the build),
+    // so by mtime the new build is the oldest of thirteen.
+    const { openSource, stateDir, dir } = aged(TWELVE.map(([name, age]): [string, number] => [name, age - 100_000]));
+    const built = await createSnapshotFile(openSource, stateDir, 3, undefined, () => NOW);
+    expect(readdirSync(dir).sort()).toEqual([
+      `${built.id}.db.gz`, 'a.db.gz', 'b.db.gz', 'c.db.gz', 'd.db.gz', 'e.db.gz', 'f.db.gz', 'g.db.gz', 'h.db.gz', 'i.db.gz',
+    ].sort());
+  });
+
   test('a build keeps every file younger than the window, beyond the count', async () => {
     const { openSource, stateDir } = setup();
     const files = [];

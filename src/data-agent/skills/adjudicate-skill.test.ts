@@ -123,6 +123,7 @@ test('a rescued and an unrescued row: one verdict file is stored and only its su
             summary: 'probed 2 rows for issue 697: 1 rescued / 1 unrescued / 0 inconclusive / 0 already marked',
             rowsTotal: 2,
             probed: 2,
+            rowsRemaining: 0,
             nextAfterBeerId: null,
             // Four gate calls (two canaries, one search a row) out of 100.
             budgetRemaining: { search: 96, adjudicate: 96 },
@@ -135,10 +136,10 @@ test('a rescued and an unrescued row: one verdict file is stored and only its su
   });
 });
 
-test('the data part carries no verdicts, only the nine summary keys', async () => {
+test('the data part carries no verdicts, only the ten summary keys', async () => {
   const outcome = await fixture().dispatch({ issue: 697 });
   expect(Object.keys(completedData(outcome)).sort()).toEqual([
-    'budgetRemaining', 'issue', 'nextAfterBeerId', 'probed', 'probedAt', 'rowsTotal', 'summary', 'tally', 'verdictId',
+    'budgetRemaining', 'issue', 'nextAfterBeerId', 'probed', 'probedAt', 'rowsRemaining', 'rowsTotal', 'summary', 'tally', 'verdictId',
   ]);
 });
 
@@ -274,8 +275,8 @@ test('a refused closing canary still discards the run: the shared circuit opens 
 test('limit probes only the first rows of the issue and names the cursor for the rest', async () => {
   const f = fixture();
   const data = completedData(await f.dispatch({ issue: 697, limit: 1 }));
-  expect({ tally: data.tally, rowsTotal: data.rowsTotal, probed: data.probed, next: data.nextAfterBeerId }).toEqual({
-    tally: { rescued: 1, unrescued: 0, inconclusive: 0, already_marked: 0 }, rowsTotal: 2, probed: 1, next: f.ids.atak,
+  expect({ tally: data.tally, rowsTotal: data.rowsTotal, probed: data.probed, remaining: data.rowsRemaining, next: data.nextAfterBeerId }).toEqual({
+    tally: { rescued: 1, unrescued: 0, inconclusive: 0, already_marked: 0 }, rowsTotal: 2, probed: 1, remaining: 1, next: f.ids.atak,
   });
 });
 
@@ -294,7 +295,7 @@ describe('an empty page costs nothing', () => {
         $case: 'data',
         value: {
           verdictId: null, issue, probedAt: null, tally: { rescued: 0, unrescued: 0, inconclusive: 0, already_marked: 0 },
-          summary: 'no rows to probe', rowsTotal: 0, probed: 0, nextAfterBeerId: null, budgetRemaining,
+          summary: 'no rows to probe', rowsTotal: 0, probed: 0, rowsRemaining: 0, nextAfterBeerId: null, budgetRemaining,
         },
       },
       metadata: undefined, filename: '', mediaType: 'application/json',
@@ -427,5 +428,88 @@ describe('what the run can afford, and paging by cursor', () => {
     const f = fixture();
     const data = completedData(await f.dispatch({ issue: 697, afterBeerId: 0 }));
     expect({ rowsTotal: data.rowsTotal, ids: f.probedIds(data.verdictId) }).toEqual({ rowsTotal: 2, ids: [f.ids.atak, f.ids.unknown] });
+  });
+});
+
+describe('nextAfterBeerId is null only when nothing remains', () => {
+  // A hand-made gate whose adjudicate budget drops to `drainTo` whenever a canary is searched, as a
+  // concurrent `search` draining the day would: at 1 the hook refuses the very first row. A test
+  // raises it (a new day) before the follow-up call.
+  function drainedAtCanary() {
+    const remaining = { search: 100, adjudicate: 100 };
+    const state = { drainTo: 1 };
+    const rowQueries: string[] = [];
+    const gate: UntappdGate = {
+      remaining: () => remaining,
+      forClass: () => ({
+        search: async (q) => {
+          if (q === CANARY_QUERY) { remaining.adjudicate = Math.min(remaining.adjudicate, state.drainTo); return [GUINNESS]; }
+          rowQueries.push(q);
+          return [];
+        },
+        hydrateByBid: async () => new Map<number, HydratedBeer | null>(),
+      }),
+    };
+    const newDay = () => { remaining.adjudicate = 100; state.drainTo = 100; };
+    return { gate, newDay, rowQueries };
+  }
+
+  test('a run stopped before its first row: probed 0, every row remaining, the cursor it came with (none → 0)', async () => {
+    const g = drainedAtCanary();
+    const f = fixture({ gate: g.gate });
+    const data = completedData(await f.dispatch({ issue: 697 }));
+    g.newDay();
+    const again = completedData(await f.dispatch({ issue: 697, afterBeerId: data.nextAfterBeerId }));
+    expect({
+      first: { probed: data.probed, rowsTotal: data.rowsTotal, remaining: data.rowsRemaining, next: data.nextAfterBeerId },
+      again: { ids: f.probedIds(again.verdictId), next: again.nextAfterBeerId, remaining: again.rowsRemaining },
+      rowQueries: g.rowQueries,
+    }).toEqual({
+      first: { probed: 0, rowsTotal: 2, remaining: 2, next: 0 },
+      again: { ids: [f.ids.atak, f.ids.unknown], next: null, remaining: 0 },
+      rowQueries: ['Pinta Atak Chmielu', 'Mad Brew Still unknown'],
+    });
+  });
+
+  test('a run stopped before its first row after cursor 7 answers cursor 7, and the next call probes row 8 once', async () => {
+    const added: number[] = [];
+    const g = drainedAtCanary();
+    const f = fixture({ gate: g.gate, seed: (w) => { for (let i = 3; i <= 8; i += 1) added.push(addLinkedRow(w, 'Mad Brew', `Row ${i}`, null)); } });
+    const data = completedData(await f.dispatch({ issue: 697, afterBeerId: 7 }));
+    g.newDay();
+    const again = completedData(await f.dispatch({ issue: 697, afterBeerId: data.nextAfterBeerId }));
+    expect({
+      added,
+      first: { probed: data.probed, rowsTotal: data.rowsTotal, remaining: data.rowsRemaining, next: data.nextAfterBeerId },
+      again: { ids: f.probedIds(again.verdictId), next: again.nextAfterBeerId },
+      rowQueries: g.rowQueries,
+    }).toEqual({
+      added: [3, 4, 5, 6, 7, 8],
+      first: { probed: 0, rowsTotal: 1, remaining: 1, next: 7 },
+      again: { ids: [8], next: null },
+      // The query ladder drops the trailing number of the name.
+      rowQueries: ['Mad Brew Row'],
+    });
+  });
+});
+
+test('a lookup never takes the closing canary\'s last slot: the row is inconclusive and the run is stored', async () => {
+  // Daily 3, one call a row: affords one row. The row's ladder has two rungs (one per brewery of the
+  // collab), both finding nothing. After the opening canary 2 are left; the first rung takes one;
+  // the second would take the last, so it is refused before the gate and the closing canary has it.
+  let row = 0;
+  const f = fixture({ budget: 3, callsPerRow: 1, seed: (w) => { row = addLinkedRow(w, 'Pinta & Hopito', 'Ultra Ciemna Strona Mocy', null, 699); } });
+  const seen: number[] = [];
+  f.upstreamState.onQuery = () => { seen.push(f.budget.remaining(NOW).adjudicate); };
+  const data = completedData(await f.dispatch({ issue: 699 }));
+  expect({
+    tally: data.tally, ids: f.probedIds(data.verdictId), queries: f.queries, seen,
+    file: JSON.parse(f.budgetFile()), budgetRemaining: data.budgetRemaining, stored: f.stored().length,
+  }).toEqual({
+    tally: { rescued: 0, unrescued: 0, inconclusive: 1, already_marked: 0 }, ids: [row],
+    queries: [CANARY_QUERY, 'Pinta Ultra Ciemna Strona Mocy', CANARY_QUERY],
+    // Left after each call's slot: one slot was left for the closing canary, and it took it.
+    seen: [2, 1, 0],
+    file: { day: '2026-12-01', used: { search: 0, adjudicate: 3 } }, budgetRemaining: { search: 0, adjudicate: 0 }, stored: 1,
   });
 });

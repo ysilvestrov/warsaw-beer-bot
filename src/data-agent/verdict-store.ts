@@ -23,30 +23,42 @@ const SWEPT = /\.json(?:\.tmp)?$/;
 
 const verdictDir = (stateDir: string) => join(stateDir, 'verdicts');
 
+export type Unlink = (path: string) => void;
+
 // Files only, only in `<stateDir>/verdicts/`, only `*.json` and `*.json.tmp`, removed one at a time.
-// A file that vanished between the listing and its turn is simply not counted.
-function sweep(stateDir: string, now: Date, maxAgeMs: number, keep?: string): string[] {
+// A file that vanished between the listing and its turn is simply not counted. Any other error on
+// one file goes to `onFileError`: the startup sweep reports it and goes on, the save path rethrows.
+function sweep(stateDir: string, now: Date, maxAgeMs: number, opts: {
+  keep?: string; unlink: Unlink; onFileError: (name: string, err: unknown) => void;
+}): string[] {
   const dir = verdictDir(stateDir);
   if (!existsSync(dir)) return [];
   const removed: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (!entry.isFile() || !SWEPT.test(entry.name) || entry.name === keep) continue;
+    if (!entry.isFile() || !SWEPT.test(entry.name) || entry.name === opts.keep) continue;
     const path = join(dir, entry.name);
     try {
       if (now.getTime() - statSync(path).mtimeMs <= maxAgeMs) continue;
-      unlinkSync(path);
+      opts.unlink(path);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw err;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') opts.onFileError(entry.name, err);
+      continue;
     }
     removed.push(entry.name);
   }
   return removed;
 }
 
-/** Removes verdict files older than `maxAgeMs` by mtime; returns their names. */
-export function sweepVerdictDir(stateDir: string, now: Date, maxAgeMs: number): string[] {
-  return sweep(stateDir, now, maxAgeMs);
+/**
+ * Removes verdict files older than `maxAgeMs` by mtime; returns the names removed. A file it cannot
+ * remove is handed to `onFileError` (name only) and the sweep goes on: an old file must never stop
+ * the service from starting.
+ */
+export function sweepVerdictDir(
+  stateDir: string, now: Date, maxAgeMs: number,
+  unlink: Unlink = unlinkSync, onFileError: (name: string, err: unknown) => void = () => {},
+): string[] {
+  return sweep(stateDir, now, maxAgeMs, { unlink, onFileError });
 }
 
 // Exactly what `randomUUID()` issues (lower-case v4). Checked before the id touches a path.
@@ -57,6 +69,8 @@ export function createVerdictStore(stateDir: string, opts: {
   maxAgeMs?: number;
   /** Told when the sweep after a save fails: the save itself has succeeded and stands. */
   onSweepError?: (err: unknown) => void;
+  /** Test seam only: production removes with `unlinkSync`. */
+  unlink?: Unlink;
 } = {}): VerdictStore {
   const dir = verdictDir(stateDir);
   const now = opts.now ?? (() => new Date());
@@ -79,7 +93,9 @@ export function createVerdictStore(stateDir: string, opts: {
       // Never the file just written, whatever the clock says. A failing sweep must not turn a
       // saved verdict into a failed call: the id would be lost while the file stays.
       try {
-        sweep(stateDir, now(), opts.maxAgeMs ?? VERDICT_MAX_AGE_MS, `${id}.json`);
+        sweep(stateDir, now(), opts.maxAgeMs ?? VERDICT_MAX_AGE_MS, {
+          keep: `${id}.json`, unlink: opts.unlink ?? unlinkSync, onFileError: (_name, err) => { throw err; },
+        });
       } catch (err) {
         opts.onSweepError?.(err);
       }
