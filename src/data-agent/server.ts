@@ -1,0 +1,125 @@
+import express from 'express';
+import { randomUUID } from 'node:crypto';
+import type pino from 'pino';
+import { AGENT_CARD_PATH, Role, TaskState, type AgentCard, type Part } from '@a2a-js/sdk';
+import {
+  AgentEvent, DefaultRequestHandler, InMemoryTaskStore,
+  type AgentExecutor, type ExecutionEventBus, type RequestContext,
+} from '@a2a-js/sdk/server';
+import { UserBuilder, agentCardHandler, jsonRpcHandler, restHandler } from '@a2a-js/sdk/server/express';
+import type { DB } from '../storage/db';
+import { isAuthorized } from './auth';
+import { createSnapshotFile, snapshotFilePath } from './skills/snapshot-skill';
+
+export interface DataAgentDeps {
+  db: DB;
+  token: string;
+  publicUrl: string;
+  stateDir: string;
+  log: pino.Logger;
+}
+
+type Skill = (request: Record<string, unknown>) => Promise<Part[]>;
+
+export function createDataAgentApp(deps: DataAgentDeps): express.Express {
+  const skills: Record<string, Skill> = {
+    snapshot: async () => {
+      const file = createSnapshotFile(deps.db, deps.stateDir);
+      return [{
+        content: { $case: 'url', value: `${deps.publicUrl}/files/snapshots/${file.id}` },
+        metadata: { sha256: file.sha256, bytes: file.bytes, schemaVersion: file.report.schemaVersion, tables: file.report.tables },
+        filename: 'snapshot.db.gz',
+        mediaType: 'application/gzip',
+      }];
+    },
+  };
+
+  const card: AgentCard = {
+    name: 'wbb-data-agent',
+    description: 'Warsaw Beer Bot: deterministic data-side agent (no LLM). Named operations only.',
+    version: '1.0.0',
+    provider: undefined,
+    supportedInterfaces: [
+      { url: `${deps.publicUrl}/a2a/jsonrpc`, protocolBinding: 'JSONRPC', protocolVersion: '1.0', tenant: '' },
+      { url: `${deps.publicUrl}/a2a/rest`, protocolBinding: 'HTTP+JSON', protocolVersion: '1.0', tenant: '' },
+    ],
+    capabilities: { streaming: true, pushNotifications: false, extensions: [] },
+    securitySchemes: {
+      bearer: { scheme: { $case: 'httpAuthSecurityScheme', value: { description: 'static token', scheme: 'Bearer', bearerFormat: '' } } },
+    },
+    securityRequirements: [{ schemes: { bearer: { list: [] } } }],
+    defaultInputModes: ['application/json'],
+    defaultOutputModes: ['application/json', 'application/gzip'],
+    skills: Object.keys(skills).map((id) => ({
+      id, name: id, description: `{"skill":"${id}"}`, tags: [], examples: [], inputModes: [], outputModes: [],
+      securityRequirements: [],
+    })),
+    signatures: [],
+  };
+
+  const status = (ctx: RequestContext, state: TaskState, text: string) =>
+    AgentEvent.statusUpdate({
+      taskId: ctx.taskId, contextId: ctx.contextId, metadata: undefined,
+      status: {
+        state, timestamp: new Date().toISOString(),
+        message: {
+          messageId: randomUUID(), contextId: ctx.contextId, taskId: ctx.taskId, role: Role.ROLE_AGENT,
+          parts: [{ content: { $case: 'text', value: text }, metadata: undefined, filename: '', mediaType: 'text/plain' }],
+          metadata: undefined, extensions: [], referenceTaskIds: [],
+        },
+      },
+    });
+
+  const executor: AgentExecutor = {
+    async execute(ctx: RequestContext, bus: ExecutionEventBus): Promise<void> {
+      const part = ctx.userMessage.parts.find((p) => p.content?.$case === 'data');
+      const request = (part?.content?.value ?? {}) as Record<string, unknown>;
+      bus.publish(AgentEvent.task({
+        id: ctx.taskId, contextId: ctx.contextId,
+        status: { state: TaskState.TASK_STATE_SUBMITTED, message: undefined, timestamp: new Date().toISOString() },
+        artifacts: [], history: [], metadata: undefined,
+      }));
+      const skill = typeof request.skill === 'string' && Object.hasOwn(skills, request.skill)
+        ? skills[request.skill] : undefined;
+      if (!skill) {
+        bus.publish(status(ctx, TaskState.TASK_STATE_REJECTED, `unknown skill: ${String(request.skill)}`));
+        bus.finished();
+        return;
+      }
+      bus.publish(status(ctx, TaskState.TASK_STATE_WORKING, 'started'));
+      try {
+        const parts = await skill(request);
+        bus.publish(AgentEvent.artifactUpdate({
+          taskId: ctx.taskId, contextId: ctx.contextId, append: false, lastChunk: true, metadata: undefined,
+          artifact: { artifactId: randomUUID(), name: String(request.skill), description: '', parts, metadata: undefined, extensions: [] },
+        }));
+        bus.publish(status(ctx, TaskState.TASK_STATE_COMPLETED, 'done'));
+      } catch (err) {
+        deps.log.error({ err, skill: request.skill }, 'data-agent: skill failed');
+        bus.publish(status(ctx, TaskState.TASK_STATE_FAILED, err instanceof Error ? err.message : String(err)));
+      }
+      bus.finished();
+    },
+    async cancelTask(): Promise<void> {},
+  };
+
+  const handler = new DefaultRequestHandler(card, new InMemoryTaskStore(), executor);
+  const app = express();
+  const auth: express.RequestHandler = (req, res, next) => {
+    if (!isAuthorized(req.headers.authorization, deps.token)) {
+      res.status(401).json({ error: 'unauthorized' });
+      return;
+    }
+    next();
+  };
+  app.get('/healthz', (_req, res) => { res.json({ ok: true }); });
+  app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: handler }));
+  app.get('/files/snapshots/:id', auth, (req, res) => {
+    const path = snapshotFilePath(deps.stateDir, String(req.params.id));
+    if (!path) { res.status(404).json({ error: 'not found' }); return; }
+    res.type('application/gzip').sendFile(path);
+  });
+  app.use('/a2a/jsonrpc', auth, jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }));
+  app.use('/a2a/rest', auth, restHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }));
+  return app;
+}

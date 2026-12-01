@@ -34,6 +34,9 @@
     "scripts/fest-eye/schedule.ts",
     "scripts/fest-eye/schedule.test.ts",
     // WFP: one-time MCP login on the laptop (the owner's Untappd token for the bot).
-    "scripts/fest-mcp-login.ts"
+    "scripts/fest-mcp-login.ts",
+    // Triage fixer: the data-agent client the cloud executor runs from the repo.
+    "scripts/data-agent-client/client.ts",
+    "scripts/data-agent-client/client.test.ts"
   ]
 }
