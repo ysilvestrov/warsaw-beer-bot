@@ -263,3 +263,40 @@ test('a finished build leaves the source connection outside any transaction', as
   await buildSnapshot(db, outFile(), { pubs: SNAPSHOT_ALLOWLIST.pubs });
   expect(db.inTransaction).toBe(false);
 });
+
+test('the snapshot carries the source indexes of beers and taps', async () => {
+  const { db } = source();
+  const out = outFile();
+  await buildSnapshot(db, out);
+  const snap = new Database(out, { readonly: true });
+  expect(snap.prepare(
+    `SELECT tbl_name, name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('beers', 'taps') AND sql IS NOT NULL ORDER BY tbl_name, name`,
+  ).all()).toEqual([
+    { tbl_name: 'beers', name: 'idx_beers_norm' },
+    { tbl_name: 'taps', name: 'idx_taps_snapshot' },
+  ]);
+});
+
+test('the output keeps a rollback journal next to its temp file while the build runs, and none after', async () => {
+  const { db } = source();
+  const out = outFile();
+  const build = buildSnapshot(db, out, { beers: SNAPSHOT_ALLOWLIST.beers }, { yieldEvery: 1 });
+  const during = existsSync(`${out}.tmp-journal`);
+  await build;
+  expect({ during, after: existsSync(`${out}.tmp-journal`) }).toEqual({ during: true, after: false });
+});
+
+test('a failing ROLLBACK does not replace the error that failed the build, and the temp file still goes', async () => {
+  const { db } = source();
+  db.exec('CREATE TABLE adhoc (id INTEGER, v INTEGER CHECK (v > 0))');
+  db.pragma('ignore_check_constraints = ON');
+  db.exec('INSERT INTO adhoc VALUES (1, 1), (2, -1)');
+  db.pragma('ignore_check_constraints = OFF');
+  const out = outFile();
+  const build = buildSnapshot(db, out, { adhoc: { id: 'copy', v: 'copy' } }, { yieldEvery: 1 });
+  // The build is parked at its first yield: from here on its only exec on the source is COMMIT or
+  // ROLLBACK, and the second row's CHECK failure makes it the ROLLBACK.
+  db.exec = () => { throw new Error('rollback failed'); };
+  await expect(build).rejects.toThrow('CHECK constraint failed: v > 0');
+  expect([existsSync(out), existsSync(`${out}.tmp`)]).toEqual([false, false]);
+});

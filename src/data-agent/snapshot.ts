@@ -12,6 +12,12 @@ const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
 const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+// A cleanup step on the failure path: its own error must never replace the one that failed the
+// build, so it is swallowed (there is no logger here; the original error is what gets reported).
+const bestEffort = (step: () => void) => {
+  try { step(); } catch { /* the original error propagates instead */ }
+};
+
 // Builds the snapshot constructively: an empty database that receives only the columns the
 // allowlist names. Never "copy everything, then delete" — a bug in the deleting half would ship
 // the whole production database.
@@ -60,6 +66,8 @@ export async function buildSnapshot(
     });
     out = new Database(tmpPath);
     out.pragma('journal_mode = DELETE');
+    // A throwaway temp file: no fsync needed, a crash mid-build is cleaned up by the startup sweep.
+    out.pragma('synchronous = OFF');
     // Allowlist order is not FK order, and the snapshot is a projection of rows, not a live schema.
     out.pragma('foreign_keys = OFF');
     const dst = out;
@@ -70,6 +78,12 @@ export async function buildSnapshot(
     let sinceYield = 0;
     for (const { table, policy, meta, actual } of plans) {
       dst.exec(meta.sql);
+      // Indexes go in before the rows, so their upkeep is spread across the row slices; building
+      // one afterwards sorts the whole table in a single synchronous call (~40-65 ms for beers).
+      const indexes = src.prepare(
+        `SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+      ).all(table) as { sql: string }[];
+      for (const index of indexes) dst.exec(index.sql);
       const copied = actual.filter((name) => policy[name] === 'copy');
       const replaced = actual.filter((name) => policy[name] !== 'copy');
       // A replaced column keeps NULL where the source is NULL, so row-level CHECKs copied with the DDL hold.
@@ -97,16 +111,6 @@ export async function buildSnapshot(
         }
       }
       tables[table] = count;
-      const indexes = src.prepare(
-        `SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
-      ).all(table) as { sql: string }[];
-      // Building an index sorts the whole table in one synchronous call (~30 ms for 66k rows), so
-      // each one gets a fresh turn of its own rather than sharing a slice with the last rows.
-      for (const index of indexes) {
-        await yieldToLoop();
-        sinceYield = 0;
-        dst.exec(index.sql);
-      }
     }
     const head = src.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number };
     src.exec('COMMIT');
@@ -116,13 +120,12 @@ export async function buildSnapshot(
     renameSync(tmpPath, outPath);
     return { tables, schemaVersion: head.v };
   } catch (err) {
-    try {
-      if (src.inTransaction) src.exec('ROLLBACK');
-    } finally {
-      // The temp file goes even if the ROLLBACK itself fails.
-      out?.close();
-      if (existsSync(tmpPath)) unlinkSync(tmpPath);
-    }
+    // Each step is guarded on its own: the temp file goes even if the ROLLBACK fails, and the
+    // caller always sees the error that failed the build. The output runs in DELETE journal mode
+    // (never WAL), so its only side file is `<tmp>-journal`, which closing the handle removes.
+    bestEffort(() => { if (src.inTransaction) src.exec('ROLLBACK'); });
+    bestEffort(() => out?.close());
+    bestEffort(() => { if (existsSync(tmpPath)) unlinkSync(tmpPath); });
     throw err;
   }
 }

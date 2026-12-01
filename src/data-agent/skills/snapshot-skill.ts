@@ -22,9 +22,16 @@ export type OpenWrite = (path: string) => Writable;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const dirOf = (stateDir: string) => join(stateDir, 'snapshots');
-// What a build leaves only when the process dies part-way: the raw database, its temp file, and
-// the gzip's temp file. A finished `*.db.gz` never matches.
-const LEFTOVER = /\.(?:db|db\.tmp|db\.gz\.tmp)$/;
+// What a build leaves only when the process dies part-way: the raw database, its temp file, that
+// temp file's rollback journal (the output runs in DELETE journal mode, never WAL, so no -wal or
+// -shm can exist), and the gzip's temp file. A finished `*.db.gz` never matches.
+const LEFTOVER = /\.(?:db|db\.tmp|db\.tmp-journal|db\.gz\.tmp)$/;
+
+// A cleanup step on the failure path: its own error must never replace the one that failed the
+// build, so it is swallowed (no logger here; the original error reaches the skill's log).
+const bestEffort = (step: () => void) => {
+  try { step(); } catch { /* the original error propagates instead */ }
+};
 
 /** Removes crash leftovers from `<stateDir>/snapshots/`, one file at a time; returns their names. */
 export function sweepSnapshotDir(stateDir: string): string[] {
@@ -74,17 +81,22 @@ export async function createSnapshotFile(
     const src = openSource();
     try {
       report = await buildSnapshot(src, raw);
-    } finally {
-      src.close();
+    } catch (err) {
+      bestEffort(() => src.close());
+      throw err;
     }
+    src.close();
     const { tap, result } = digestTap();
     await pipeline(createReadStream(raw), createGzip(), tap, openWrite(tmp));
     digest = result();
     renameSync(tmp, path);
-  } finally {
-    if (existsSync(raw)) unlinkSync(raw);
-    if (existsSync(tmp)) unlinkSync(tmp);
+  } catch (err) {
+    bestEffort(() => { if (existsSync(raw)) unlinkSync(raw); });
+    bestEffort(() => { if (existsSync(tmp)) unlinkSync(tmp); });
+    throw err;
   }
+  // Success: the gzip is in place, only the raw database is left to remove.
+  unlinkSync(raw);
   // Retention: newest `keep` by mtime, id as the tie-break so the order is total.
   const all = readdirSync(dir).filter((name) => name.endsWith('.db.gz'))
     .map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs }))

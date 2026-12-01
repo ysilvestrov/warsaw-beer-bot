@@ -101,6 +101,25 @@ test('reports the schema head and the row count of each copied table', async () 
     .toEqual({ schemaVersion: 9001, pubs: 1, beers: 0 });
 });
 
+test('a source that fails to close does not replace the error that failed the build', async () => {
+  const { writer, openSource, stateDir } = setup();
+  writer.exec('ALTER TABLE beers ADD COLUMN secret_note TEXT');
+  const failingClose = () => {
+    const db = openSource();
+    db.close = () => { throw new Error('close failed'); };
+    return db;
+  };
+  await expect(createSnapshotFile(failingClose, stateDir))
+    .rejects.toThrow('snapshot: beers has columns outside the allowlist: secret_note');
+});
+
+test('a gzip write that fails before creating its file still reports its own error', async () => {
+  const { openSource, stateDir } = setup();
+  const failsAtOnce = () => new Writable({ write(_chunk, _encoding, callback) { callback(new Error('no space')); } });
+  await expect(createSnapshotFile(openSource, stateDir, 3, failsAtOnce)).rejects.toThrow('no space');
+  expect(readdirSync(join(stateDir, 'snapshots'))).toEqual([]);
+});
+
 test('the source connection it opened is closed after a successful build', async () => {
   const { openSource, opened, stateDir } = setup();
   await createSnapshotFile(openSource, stateDir);
@@ -121,10 +140,10 @@ describe('sweepSnapshotDir', () => {
     const { stateDir } = setup();
     const dir = join(stateDir, 'snapshots');
     mkdirSync(dir, { recursive: true });
-    for (const name of ['a.db', 'b.db.tmp', 'c.db.gz.tmp', 'd.db.gz']) writeFileSync(join(dir, name), 'x');
+    for (const name of ['a.db', 'b.db.tmp', 'b.db.tmp-journal', 'c.db.gz.tmp', 'd.db.gz']) writeFileSync(join(dir, name), 'x');
     const removed = sweepSnapshotDir(stateDir);
     expect({ removed: removed.sort(), left: readdirSync(dir) })
-      .toEqual({ removed: ['a.db', 'b.db.tmp', 'c.db.gz.tmp'], left: ['d.db.gz'] });
+      .toEqual({ removed: ['a.db', 'b.db.tmp', 'b.db.tmp-journal', 'c.db.gz.tmp'], left: ['d.db.gz'] });
   });
 
   test('a directory that does not exist yet has nothing to sweep', () => {
