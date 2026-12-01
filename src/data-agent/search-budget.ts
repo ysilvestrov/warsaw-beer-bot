@@ -20,13 +20,18 @@ const State = z.strictObject({
 
 const utcDay = (d: Date) => d.toISOString().slice(0, 10);
 
+/** Why a read answered "spent" without a count to show for it. */
+export type BudgetRefusal = 'corrupt' | 'future-dated';
+
 /**
- * `onCorrupt` is told each time an unreadable or malformed file is read as a spent budget, so
- * the caller can log it. A corrupted file counts as spent for the UTC day of its mtime (refusing
- * is safer than unlimited search); it is not repaired on read, and the first consume on a later
- * day overwrites it.
+ * `onRefusal` is told each time the file is read as a spent budget for a reason other than its
+ * own count, so the caller can log it: an unreadable or malformed file ('corrupt'), or a valid
+ * file dated after today ('future-dated'). A corrupted file counts as spent from the UTC day of
+ * its mtime on, a later mtime day included (refusing is safer than unlimited search); only an
+ * earlier mtime day resets it. It is not repaired on read, and the first consume on a later day
+ * overwrites it.
  */
-export function createSearchBudget(stateDir: string, dailyLimit: number, onCorrupt?: () => void): SearchBudget {
+export function createSearchBudget(stateDir: string, dailyLimit: number, onRefusal?: (reason: BudgetRefusal) => void): SearchBudget {
   const path = join(stateDir, FILE);
 
   // How many slots `today` has spent. Everything here is synchronous, so one call reads and
@@ -48,7 +53,10 @@ export function createSearchBudget(stateDir: string, dailyLimit: number, onCorru
     if (!parsed.success) return corrupt(today);
     // ISO days compare as strings. Only an earlier day resets; a later one means the clock stepped
     // back over midnight, and that day's spending must not be handed out again.
-    if (parsed.data.day > today) return dailyLimit;
+    if (parsed.data.day > today) {
+      onRefusal?.('future-dated');
+      return dailyLimit;
+    }
     return parsed.data.day === today ? parsed.data.used : 0;
   }
 
@@ -59,8 +67,8 @@ export function createSearchBudget(stateDir: string, dailyLimit: number, onCorru
     } catch {
       writtenOn = today;
     }
-    if (writtenOn !== today) return 0;
-    onCorrupt?.();
+    if (writtenOn < today) return 0;
+    onRefusal?.('corrupt');
     return dailyLimit;
   }
 

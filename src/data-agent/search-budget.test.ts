@@ -101,10 +101,18 @@ describe('a corrupted file means the budget is spent for the day it was written'
     const now = at('2026-12-02T10:00:00Z');
     const dir = corrupt('garbage', now);
     const seen: string[] = [];
-    const budget = createSearchBudget(dir, 7, () => seen.push('corrupt'));
+    const budget = createSearchBudget(dir, 7, (reason) => seen.push(reason));
     budget.tryConsume(now);
     budget.used(now);
     expect(seen).toEqual(['corrupt', 'corrupt']);
+  });
+
+  test('a corrupted file whose mtime day is later than today (the clock stepped back) is refused, not reset', () => {
+    const dir = corrupt('garbage', at('2026-12-03T00:00:01Z'));
+    const now = at('2026-12-02T23:59:59Z');
+    const budget = createSearchBudget(dir, 7);
+    expect({ consumed: budget.tryConsume(now), used: budget.used(now), file: fileOf(dir) })
+      .toEqual({ consumed: false, used: 7, file: 'garbage' });
   });
 
   test('a corrupted file from an earlier day is overwritten by the next consume', () => {
@@ -122,6 +130,17 @@ test('a file dated after today (the clock stepped back over midnight) reads as s
   const now = at('2026-12-02T23:59:59Z');
   expect({ consumed: budget.tryConsume(now), used: budget.used(now), file: fileOf(dir) })
     .toEqual({ consumed: false, used: 5, file: text });
+});
+
+test('a file dated after today reports itself as future-dated once per read', () => {
+  const dir = freshDir();
+  writeFileSync(join(dir, 'search-budget.json'), JSON.stringify({ day: '2026-12-03', used: 1 }));
+  const seen: string[] = [];
+  const budget = createSearchBudget(dir, 5, (reason) => seen.push(reason));
+  const now = at('2026-12-02T23:59:59Z');
+  budget.tryConsume(now);
+  budget.used(now);
+  expect(seen).toEqual(['future-dated', 'future-dated']);
 });
 
 test('a file dated the day before today starts today from zero', () => {

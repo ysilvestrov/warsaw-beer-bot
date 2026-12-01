@@ -40,8 +40,8 @@ export async function startDataAgent(env: DataAgentEnv, log: pino.Logger): Promi
   // The service's one long-lived handle on bot.db, read-only: the gate reads the shared Untappd
   // circuit through it, `adjudicate` and `closeout` run their short synchronous reads on it.
   const readDb = openReadOnlyDb(env.DATABASE_PATH);
-  const budget = createSearchBudget(env.DATA_AGENT_STATE_DIR, env.DATA_AGENT_SEARCH_DAILY_LIMIT, () => {
-    log.warn('data-agent: search budget file unreadable, today\'s searches are refused');
+  const budget = createSearchBudget(env.DATA_AGENT_STATE_DIR, env.DATA_AGENT_SEARCH_DAILY_LIMIT, (reason) => {
+    log.warn(`data-agent: search budget file is ${reason}, today's searches are refused`);
   });
   const gate = createUntappdGate({ upstream, db: readDb, budget, pauseMs: env.DATA_AGENT_SEARCH_PAUSE_MS });
   // The production skill list: the only place skills are added.

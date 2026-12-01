@@ -38,9 +38,12 @@ function reachable(entry: string): string[] {
 }
 
 const reached = reachable(ENTRY);
-const agentFiles = reached.filter((p) => p.startsWith('src/data-agent/'));
-const containing = (needle: string) =>
-  agentFiles.filter((p) => readFileSync(resolve(ROOT, p), 'utf8').includes(needle));
+const sourceOf = (p: string) => readFileSync(resolve(ROOT, p), 'utf8');
+// Every reached file, not just the data-agent's own: the graph runs through the bot's modules too.
+const containing = (needle: string) => reached.filter((p) => sourceOf(p).includes(needle));
+// A call to `require`/`import` whose argument is not a plain string literal: the walk cannot see it.
+const NON_LITERAL_LOAD_RE = /\b(?:require|import)\(\s*(?!['"][^'"]*['"]\s*\))/;
+const OPENER_FILES = ['src/data-agent/db.ts', 'src/data-agent/snapshot.ts'];
 
 describe('runtimeSpecifiers', () => {
   test('keeps value imports, re-exports, side-effect imports and requires; drops type-only ones', () => {
@@ -68,6 +71,23 @@ describe('runtimeSpecifiers', () => {
   });
 });
 
+describe('NON_LITERAL_LOAD_RE', () => {
+  test.each([
+    ['a template literal', 'const m = await import(`./x/${name}`);'],
+    ['a variable', 'const m = require(name);'],
+    ['a concatenation', "const m = require('./x' + name);"],
+  ])('flags %s', (_label, line) => {
+    expect(NON_LITERAL_LOAD_RE.test(line)).toBe(true);
+  });
+
+  test.each([
+    ["const m = require('./x');"],
+    ['const m = await import("./x");'],
+  ])('lets a plain string literal through: %s', (line) => {
+    expect(NON_LITERAL_LOAD_RE.test(line)).toBe(false);
+  });
+});
+
 describe('data-agent runtime import graph', () => {
   test('the walk reaches the server, the skill registry and both database openers', () => {
     expect([
@@ -87,7 +107,16 @@ describe('data-agent runtime import graph', () => {
     expect(containing('openDb(')).toEqual([]);
   });
 
-  test('new Database( appears only in the read-only opener and the snapshot writer', () => {
-    expect(containing('new Database(')).toEqual(['src/data-agent/db.ts', 'src/data-agent/snapshot.ts']);
+  test('new Database( appears, among all reached files, only in the read-only opener and the snapshot writer', () => {
+    expect(containing('new Database(')).toEqual(OPENER_FILES);
+  });
+
+  test('the better-sqlite3 package is loaded as a value only by the read-only opener and the snapshot writer', () => {
+    const loaders = reached.filter((p) => runtimeSpecifiers(sourceOf(p)).includes('better-sqlite3'));
+    expect(loaders).toEqual(OPENER_FILES);
+  });
+
+  test('no reached file loads a module through a non-literal import( or require(', () => {
+    expect(reached.filter((p) => NON_LITERAL_LOAD_RE.test(sourceOf(p)))).toEqual([]);
   });
 });
