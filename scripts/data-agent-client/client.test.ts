@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -150,4 +150,16 @@ test('a served snapshot carries the gzip type and its declared length', async ()
   await res.arrayBuffer();
   expect({ type: res.headers.get('content-type'), length: res.headers.get('content-length') })
     .toEqual({ type: 'application/gzip', length: String(result.files[0].bytes) });
+});
+
+test('a snapshot that cannot be read answers 500 with a fixed JSON body', async () => {
+  const result = await runSkill(running.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  const id = result.files[0].url.split('/').at(-1);
+  const onDisk = join(running.stateDir, 'snapshots', `${id}.db.gz`);
+  // A directory under the same name still resolves and opens, but reading it fails (EISDIR).
+  unlinkSync(onDisk);
+  mkdirSync(onDisk);
+  const res = await fetch(result.files[0].url, { headers: { authorization: `Bearer ${TOKEN}` } });
+  expect({ status: res.status, type: res.headers.get('content-type'), body: await res.json() })
+    .toEqual({ status: 500, type: 'application/json; charset=utf-8', body: { error: 'read failed' } });
 });

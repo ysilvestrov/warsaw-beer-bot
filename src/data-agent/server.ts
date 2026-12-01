@@ -124,14 +124,23 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
     // (dotfiles: 'ignore'), so a state dir under e.g. `.claude/` answered 404. The path is already
     // fully resolved by snapshotFilePath (UUID, fixed directory, fixed suffix).
     const stream = createReadStream(path);
-    stream.once('open', (fd) => {
-      res.status(200).set({ 'content-type': 'application/gzip', 'content-length': String(fstatSync(fd).size) });
-      stream.pipe(res);
-    });
-    stream.once('error', (err) => {
+    // The stream lives exactly as long as the response: `pipe` never destroys its source, so a
+    // client that disconnects (before or after `open`) would otherwise leak the descriptor.
+    res.once('close', () => stream.destroy());
+    const fail = (err: unknown) => {
+      stream.destroy();
       deps.log.error({ err, id: req.params.id }, 'data-agent: snapshot read failed');
-      if (res.headersSent) res.destroy();
-      else res.status(500).json({ error: 'read failed' });
+      if (res.headersSent) { res.destroy(); return; }
+      res.removeHeader('content-type');
+      res.removeHeader('content-length');
+      res.status(500).json({ error: 'read failed' });
+    };
+    stream.once('error', fail);
+    stream.once('open', (fd) => {
+      let size: number;
+      try { size = fstatSync(fd).size; } catch (err) { fail(err); return; }
+      res.status(200).set({ 'content-type': 'application/gzip', 'content-length': String(size) });
+      stream.pipe(res);
     });
   });
   app.use('/a2a/jsonrpc', auth, jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }));
