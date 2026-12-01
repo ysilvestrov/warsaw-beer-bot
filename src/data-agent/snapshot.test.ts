@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../storage/db';
@@ -88,4 +88,60 @@ test('copies nothing when a table is empty', () => {
   const { db } = source();
   const report = buildSnapshot(db, outFile(), { pubs: SNAPSHOT_ALLOWLIST.pubs });
   expect(report.tables).toEqual({ pubs: 0 });
+});
+
+test('leaves no file behind after a column-outside-the-allowlist failure', () => {
+  const { db } = source();
+  db.exec('ALTER TABLE beers ADD COLUMN secret_note TEXT');
+  const out = outFile();
+  expect(() => buildSnapshot(db, out)).toThrow('columns outside the allowlist: secret_note');
+  expect([existsSync(out), existsSync(`${out}.tmp`)]).toEqual([false, false]);
+});
+
+test('validates every table before writing: a bad second table leaves nothing behind', () => {
+  const { db } = source();
+  const out = outFile();
+  expect(() => buildSnapshot(db, out, { pubs: SNAPSHOT_ALLOWLIST.pubs, no_such_table: { id: 'copy' } }))
+    .toThrow('snapshot: table no_such_table is missing in the source');
+  expect([existsSync(out), existsSync(`${out}.tmp`)]).toEqual([false, false]);
+});
+
+test('refuses an output path that already exists and leaves its bytes untouched', () => {
+  const { db } = source();
+  const out = outFile();
+  writeFileSync(out, 'precious');
+  expect(() => buildSnapshot(db, out)).toThrow(`snapshot: output path already exists: ${out}`);
+  expect(readFileSync(out, 'utf8')).toBe('precious');
+});
+
+test('refuses a leftover temp file and leaves its bytes untouched', () => {
+  const { db } = source();
+  const out = outFile();
+  writeFileSync(`${out}.tmp`, 'stale');
+  expect(() => buildSnapshot(db, out)).toThrow(`snapshot: output path already exists: ${out}.tmp`);
+  expect(readFileSync(`${out}.tmp`, 'utf8')).toBe('stale');
+});
+
+test('refuses a source column named like an Object.prototype member', () => {
+  const { db } = source();
+  db.exec('CREATE TABLE adhoc (id INTEGER, "constructor" TEXT)');
+  expect(() => buildSnapshot(db, outFile(), { adhoc: { id: 'copy' } }))
+    .toThrow('snapshot: adhoc has columns outside the allowlist: constructor');
+});
+
+test('redacts operator logins in legacy_orphan_dispositions and copies the reason verbatim', () => {
+  const { db } = source();
+  db.prepare(
+    `INSERT INTO legacy_orphan_dispositions
+       (beer_id, issue_number, card_brewery, card_name, brewery_text, name_text, abv_key,
+        failure_source_url, reason, evidence_url, operator, inactive_at,
+        reopened_at, reopening_reason, reopening_evidence_url, reopening_operator)
+     VALUES (1, 7, 'PINTA', 'Atak', 'pinta', 'atak', '6.1', 'http://s', 'not a beer', 'http://e',
+        'alice', '2026-01-01', '2026-02-01', 'back', 'http://r', 'bob')`,
+  ).run();
+  const out = outFile();
+  buildSnapshot(db, out);
+  const snap = new Database(out, { readonly: true });
+  expect(snap.prepare('SELECT reason, operator, reopening_operator FROM legacy_orphan_dispositions').get())
+    .toEqual({ reason: 'not a beer', operator: 'redacted', reopening_operator: null });
 });
