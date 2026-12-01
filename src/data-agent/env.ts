@@ -13,7 +13,9 @@ const Schema = z.object({
   WEBSHARE_PROXY: z.string().optional(),
   UNTAPPD_ALGOLIA_APP_ID: z.string().optional(),
   UNTAPPD_ALGOLIA_SEARCH_KEY: z.string().optional(),
-  // The gate's own limits: upstream attempts per UTC day, and the pause between two of them.
+  // The gate's own limits. The daily limit counts gate calls (search or hydrate) per UTC day; each
+  // may issue up to two HTTP requests to Algolia (direct, then via the proxy on a 401/403). The
+  // pause is the least time between the end of one gate call and the start of the next.
   DATA_AGENT_SEARCH_DAILY_LIMIT: z.coerce.number().int().min(1).max(5000).default(300),
   DATA_AGENT_SEARCH_PAUSE_MS: z.coerce.number().int().min(0).max(10000).default(500),
 });

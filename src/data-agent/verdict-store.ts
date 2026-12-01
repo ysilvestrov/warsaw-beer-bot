@@ -27,7 +27,8 @@ export function createVerdictStore(stateDir: string): VerdictStore {
       const path = join(dir, `${id}.json`);
       const tmp = `${path}.tmp`;
       try {
-        writeFileSync(tmp, JSON.stringify(file));
+        // Owner-only: the files name rows of the bot's database and are served to no one.
+        writeFileSync(tmp, JSON.stringify(file), { mode: 0o600 });
         renameSync(tmp, path);
       } catch (err) {
         try { unlinkSync(tmp); } catch { /* never written, or already renamed */ }

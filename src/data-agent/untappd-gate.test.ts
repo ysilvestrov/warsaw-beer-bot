@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HydratedBeer, SearchResult } from '../sources/untappd/search';
@@ -37,7 +37,7 @@ function fileDb(): { path: string; db: DB } {
 }
 
 // A scripted upstream: every call is recorded; `mode` decides how the next one ends.
-function harness(opts: { db?: DB; limit?: number; pauseMs?: number } = {}) {
+function harness(opts: { db?: DB; limit?: number; pauseMs?: number; onSleep?: () => void } = {}) {
   const calls: string[] = [];
   const sleeps: number[] = [];
   const failure = new Error('upstream down');
@@ -54,13 +54,15 @@ function harness(opts: { db?: DB; limit?: number; pauseMs?: number } = {}) {
       return HYDRATED;
     },
   };
-  const budget = createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-gate-state-')), opts.limit ?? 100);
+  const stateDir = mkdtempSync(join(tmpdir(), 'wbb-gate-state-'));
+  const budget = createSearchBudget(stateDir, opts.limit ?? 100);
   const gate = createUntappdGate({
     upstream, db: opts.db ?? fileDb().db, budget, pauseMs: opts.pauseMs ?? 500,
     now: () => new Date(state.nowMs),
-    sleep: async (ms) => { sleeps.push(ms); },
+    sleep: async (ms) => { sleeps.push(ms); opts.onSleep?.(); },
   });
-  return { gate, calls, sleeps, failure, state, budget, used: () => budget.used(new Date(state.nowMs)) };
+  const budgetFile = () => readFileSync(join(stateDir, 'search-budget.json'), 'utf8');
+  return { gate, calls, sleeps, failure, state, budget, budgetFile, used: () => budget.used(new Date(state.nowMs)) };
 }
 
 const refusedWith = (reason: string) => expect.objectContaining({ name: 'GateRefused', reason });
@@ -94,6 +96,16 @@ describe('the shared circuit', () => {
     const e = new GateRefused('budget_exhausted');
     expect({ isError: e instanceof Error, name: e.name, reason: e.reason, message: e.message })
       .toEqual({ isError: true, name: 'GateRefused', reason: 'budget_exhausted', message: 'untappd gate refused: budget_exhausted' });
+  });
+
+  test('a circuit that opens during the pause refuses the call, which spends no budget', async () => {
+    const { db } = fileDb();
+    const h = harness({ db, onSleep: () => setJobState(db, CIRCUIT_KEY, new Date(START + MINUTE).toISOString()) });
+    await h.gate.search.search('a');
+    const before = h.budgetFile();
+    const outcome = await h.gate.search.search('b').catch((e: unknown) => e);
+    expect({ outcome, sleeps: h.sleeps, calls: h.calls, file: h.budgetFile() })
+      .toEqual({ outcome: refusedWith('circuit_open'), sleeps: [500], calls: ['a'], file: before });
   });
 });
 
@@ -225,6 +237,14 @@ describe('serialisation and the pause', () => {
     h.state.nowMs = START + 2000;
     await h.gate.search.search('c');
     expect(h.sleeps).toEqual([300]);
+  });
+
+  test('a clock stepped an hour backwards waits exactly the pause, never longer', async () => {
+    const h = harness();
+    await h.gate.search.search('a');
+    h.state.nowMs = START - 60 * MINUTE;
+    await h.gate.search.search('b');
+    expect(h.sleeps).toEqual([500]);
   });
 
   test('a failed call is followed by the pause as well', async () => {

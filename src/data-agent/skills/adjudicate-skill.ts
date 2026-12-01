@@ -5,7 +5,7 @@ import { lookupBeer } from '../../domain/untappd-lookup';
 import { probeIssueRows, summarizeProbe, tallyVerdicts } from '../../jobs/adjudicate-issue-rows';
 import { CANARY_QUERY } from '../../jobs/enrich-orphans';
 import type { DB } from '../../storage/db';
-import type { UntappdGate } from '../untappd-gate';
+import { GateRefused, type GateRefusal, type UntappdGate } from '../untappd-gate';
 import type { VerdictStore } from '../verdict-store';
 import type { SkillDef } from './registry';
 
@@ -23,8 +23,9 @@ export type AdjudicateInput = z.infer<typeof Input>;
  *
  * Untappd is reached only through the gate, for the lookups and the canary alike. A gate refusal
  * inside a lookup is a thrown error to `lookupBeer`, which answers it as `transient`, which the
- * probe records as `inconclusive`; a refused canary is a failed canary, and the run is discarded.
- * So neither a spent budget nor an open circuit can produce an `unrescued` verdict.
+ * probe records as `inconclusive`; a refused canary is a failed canary, and the run is discarded,
+ * answered with the gate's own reason. So neither a spent budget nor an open circuit can produce
+ * an `unrescued` verdict.
  */
 export function adjudicateSkill(deps: {
   db: DB; gate: UntappdGate; store: VerdictStore; log: pino.Logger; now?: () => Date;
@@ -43,14 +44,25 @@ export function adjudicateSkill(deps: {
     input: Input,
     maxConcurrent: 1,
     run: async (input) => {
+      // Why a canary failed, when the gate refused it: "stop for now" (budget spent, circuit open)
+      // must not read as "Untappd search is broken". One run's own; only the canary records it, so
+      // a refused lookup stays an `inconclusive` row of a run that may still be stored.
+      let canaryRefusal: GateRefusal | null = null;
+      const canary = async () => {
+        try {
+          return (await deps.gate.search.search(CANARY_QUERY)).length > 0;
+        } catch (err) {
+          if (err instanceof GateRefused) canaryRefusal = err.reason;
+          throw err;
+        }
+      };
       const out = await probeIssueRows({
-        db: deps.db, log: deps.log, breaker,
+        db: deps.db, log: deps.log, breaker, canary,
         lookup: (beer) => lookupBeer({ ...beer, search: deps.gate.search }),
-        canary: async () => (await deps.gate.search.search(CANARY_QUERY)).length > 0,
         limit: input.limit, now: deps.now, sleep: deps.sleep,
       }, input.issue);
       if (out.status === 'circuit_open') return { kind: 'refused', reason: 'circuit_open' };
-      if (out.status === 'canary_failed') return { kind: 'refused', reason: 'canary_failed' };
+      if (out.status === 'canary_failed') return { kind: 'refused', reason: canaryRefusal ?? 'canary_failed' };
       const verdictId = deps.store.save(out.file);
       const tally = tallyVerdicts(out.file.verdicts);
       deps.log.info({ issue: out.file.issue, verdictId, tally }, 'data-agent: adjudicate verdict file stored');

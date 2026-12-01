@@ -113,3 +113,33 @@ describe('a corrupted file means the budget is spent for the day it was written'
     expect({ consumed, file: JSON.parse(fileOf(dir)) }).toEqual({ consumed: true, file: { day: '2026-12-02', used: 1 } });
   });
 });
+
+test('a file dated after today (the clock stepped back over midnight) reads as spent and is not rewritten', () => {
+  const dir = freshDir();
+  const text = JSON.stringify({ day: '2026-12-03', used: 1 });
+  writeFileSync(join(dir, 'search-budget.json'), text);
+  const budget = createSearchBudget(dir, 5);
+  const now = at('2026-12-02T23:59:59Z');
+  expect({ consumed: budget.tryConsume(now), used: budget.used(now), file: fileOf(dir) })
+    .toEqual({ consumed: false, used: 5, file: text });
+});
+
+test('a file dated the day before today starts today from zero', () => {
+  const dir = freshDir();
+  writeFileSync(join(dir, 'search-budget.json'), JSON.stringify({ day: '2026-12-01', used: 5 }));
+  const budget = createSearchBudget(dir, 5);
+  const now = at('2026-12-02T00:00:00Z');
+  expect({ used: budget.used(now), consumed: budget.tryConsume(now), file: JSON.parse(fileOf(dir)) })
+    .toEqual({ used: 0, consumed: true, file: { day: '2026-12-02', used: 1 } });
+});
+
+test('hasRoom answers whether a slot is left and takes none', () => {
+  const dir = freshDir();
+  const budget = createSearchBudget(dir, 1);
+  const now = at('2026-12-02T10:00:00Z');
+  const empty = { room: budget.hasRoom(now), used: budget.used(now) };
+  budget.tryConsume(now);
+  const text = fileOf(dir);
+  const full = budget.hasRoom(now);
+  expect({ empty, full, file: fileOf(dir) }).toEqual({ empty: { room: true, used: 0 }, full: false, file: text });
+});

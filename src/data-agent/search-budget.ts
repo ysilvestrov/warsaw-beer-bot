@@ -7,6 +7,8 @@ import { z } from 'zod';
 export interface SearchBudget {
   /** Takes one slot for `now`'s UTC day; false, writing nothing, once the day's limit is reached. */
   tryConsume(now: Date): boolean;
+  /** Whether `now`'s UTC day has a slot left, taking none: a cheap check before waiting. */
+  hasRoom(now: Date): boolean;
   used(now: Date): number;
 }
 
@@ -44,6 +46,9 @@ export function createSearchBudget(stateDir: string, dailyLimit: number, onCorru
       return corrupt(today);
     }
     if (!parsed.success) return corrupt(today);
+    // ISO days compare as strings. Only an earlier day resets; a later one means the clock stepped
+    // back over midnight, and that day's spending must not be handed out again.
+    if (parsed.data.day > today) return dailyLimit;
     return parsed.data.day === today ? parsed.data.used : 0;
   }
 
@@ -71,6 +76,7 @@ export function createSearchBudget(stateDir: string, dailyLimit: number, onCorru
       renameSync(tmp, path);
       return true;
     },
+    hasRoom: (now) => spent(utcDay(now)) < dailyLimit,
     used: (now) => spent(utcDay(now)),
   };
 }

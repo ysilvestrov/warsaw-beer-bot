@@ -7,7 +7,8 @@ import type { SearchBudget } from './search-budget';
 // text may confuse, and Untappd has blocked this project before; so every call is serialised and
 // passes, in order: the bot's shared circuit (read only: `isCircuitOpen` deletes nothing, unlike
 // `createPersistentCircuitBreaker.canAttempt`), the gate's own failure breaker, the daily budget,
-// and a pause after the previous call. Nothing here writes to the bot database.
+// and a pause after the previous call, after which the shared circuit is read once more before
+// the budget slot is taken. Nothing here writes to the bot database.
 
 export type GateRefusal = 'circuit_open' | 'budget_exhausted';
 
@@ -42,15 +43,22 @@ export function createUntappdGate(deps: {
   let ownOpenUntil = 0;
   let lastEndedAt: number | null = null;
 
+  // Order: shared circuit, own breaker, budget peek (no slot taken), pause, shared circuit again,
+  // take the slot, call. A refusal known before the pause does not wait for it; a circuit that
+  // opened during the pause refuses the call before a slot is spent.
   async function admitted<T>(call: () => Promise<T>): Promise<T> {
     const at = now();
     if (isCircuitOpen(deps.db, SHARED_CIRCUIT_KEY, at)) throw new GateRefused('circuit_open');
     if (at.getTime() < ownOpenUntil) throw new GateRefused('circuit_open');
-    if (!deps.budget.tryConsume(at)) throw new GateRefused('budget_exhausted');
+    if (!deps.budget.hasRoom(at)) throw new GateRefused('budget_exhausted');
     if (lastEndedAt !== null) {
-      const wait = lastEndedAt + deps.pauseMs - now().getTime();
+      // Never longer than the pause itself, however far a clock stepped back.
+      const wait = Math.min(deps.pauseMs, lastEndedAt + deps.pauseMs - now().getTime());
       if (wait > 0) await sleep(wait);
     }
+    const callAt = now();
+    if (isCircuitOpen(deps.db, SHARED_CIRCUIT_KEY, callAt)) throw new GateRefused('circuit_open');
+    if (!deps.budget.tryConsume(callAt)) throw new GateRefused('budget_exhausted');
     try {
       const result = await call();
       failures = 0;

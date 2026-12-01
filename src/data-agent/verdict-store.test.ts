@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { VerdictFile } from '../jobs/adjudicate-issue-rows';
@@ -34,6 +34,12 @@ test('save writes <stateDir>/verdicts/<id>.json and leaves no temp file behind',
   const dir = stateDir();
   const id = createVerdictStore(dir).save(FILE);
   expect(readdirSync(join(dir, 'verdicts'))).toEqual([`${id}.json`]);
+});
+
+test('a verdict file is readable by its owner only (mode 0600)', () => {
+  const dir = stateDir();
+  const id = createVerdictStore(dir).save(FILE);
+  expect(statSync(join(dir, 'verdicts', `${id}.json`)).mode & 0o777).toBe(0o600);
 });
 
 test('two saves get two different ids', () => {
