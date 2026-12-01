@@ -3,29 +3,66 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { fetchSnapshot, formatError, parseCliArgs, pickToken, writeFileAtomic } from './cli';
-import type { SkillFile } from './client';
+import { fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic } from './cli';
+import type { SkillFile, SkillResult } from './client';
 
-const USAGE = 'usage: npm run data-agent -- snapshot --out <file>';
+const USAGE = [
+  'usage:',
+  '  npm run data-agent -- snapshot --out <file>',
+  '  npm run data-agent -- search --query <text>',
+  '  npm run data-agent -- hydrate --bids <n,n,...>',
+  '  npm run data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
+  '  npm run data-agent -- closeout --issue <n>',
+].join('\n');
 
-test('asks for usage when --out is an empty string', () => {
-  expect(parseCliArgs(['snapshot', '--out', ''])).toEqual({ command: 'usage', reason: USAGE });
+test.each([
+  [['snapshot', '--out', '/tmp/s.db'], { command: 'snapshot', out: '/tmp/s.db' }],
+  [['search', '--query', 'Pinta Atak Chmielu'], { command: 'search', query: 'Pinta Atak Chmielu' }],
+  [['hydrate', '--bids', '5,17,3'], { command: 'hydrate', bids: [5, 17, 3] }],
+  [['adjudicate', '--issue', '42'], { command: 'adjudicate', issue: 42 }],
+  [['adjudicate', '--after-beer-id', '0', '--limit', '200', '--issue', '42'], { command: 'adjudicate', issue: 42, limit: 200, afterBeerId: 0 }],
+  [['closeout', '--issue', '7'], { command: 'closeout', issue: 7 }],
+  [['hydrate', '--bids', Array.from({ length: 50 }, (_, i) => i + 1).join(',')], { command: 'hydrate', bids: Array.from({ length: 50 }, (_, i) => i + 1) }],
+])('parses %j', (argv, expected) => {
+  expect(parseCliArgs(argv)).toEqual(expected);
 });
 
-test('parses the snapshot command', () => {
-  expect(parseCliArgs(['snapshot', '--out', '/tmp/s.db'])).toEqual({ command: 'snapshot', out: '/tmp/s.db' });
+test.each([
+  ['no command', []],
+  ['unknown command', ['apply', '--out', '/tmp/s.db']],
+  ['an inherited property name as the command', ['constructor']],
+  ['snapshot without --out', ['snapshot']],
+  ['snapshot with an empty --out', ['snapshot', '--out', '']],
+  ['--out without a value', ['snapshot', '--out']],
+  ['an unknown flag', ['snapshot', '--out', '/tmp/s.db', '--force', '1']],
+  ['a flag of another command', ['closeout', '--issue', '7', '--limit', '5']],
+  ['a repeated flag', ['closeout', '--issue', '7', '--issue', '8']],
+  ['a positional argument', ['closeout', '7']],
+  ['search with an empty --query', ['search', '--query', '']],
+  ['search without --query', ['search']],
+  ['hydrate with an empty --bids', ['hydrate', '--bids', '']],
+  ['hydrate with an empty item', ['hydrate', '--bids', '5,,6']],
+  ['hydrate with a trailing comma', ['hydrate', '--bids', '5,6,']],
+  ['hydrate with duplicates', ['hydrate', '--bids', '5,6,5']],
+  ['hydrate with 51 bids', ['hydrate', '--bids', Array.from({ length: 51 }, (_, i) => i + 1).join(',')]],
+  ['hydrate with a zero bid', ['hydrate', '--bids', '0,5']],
+  ['hydrate with a non-numeric bid', ['hydrate', '--bids', '5,abc']],
+  ['adjudicate without --issue', ['adjudicate', '--limit', '5']],
+  ['a zero --issue', ['closeout', '--issue', '0']],
+  ['a negative --issue', ['closeout', '--issue', '-3']],
+  ['a non-numeric --issue', ['closeout', '--issue', 'abc']],
+  ['an exponent number', ['closeout', '--issue', '1e3']],
+  ['a signed number', ['closeout', '--issue', '+5']],
+  ['a decimal number', ['closeout', '--issue', '5.0']],
+  ['a number beyond the safe integers', ['closeout', '--issue', '9007199254740993']],
+  ['a zero --limit', ['adjudicate', '--issue', '5', '--limit', '0']],
+  ['a negative --after-beer-id', ['adjudicate', '--issue', '5', '--after-beer-id', '-1']],
+])('asks for usage on %s', (_name, argv) => {
+  expect(parseCliArgs(argv)).toEqual({ command: 'usage', reason: USAGE });
 });
 
-test('asks for usage when there is no command', () => {
-  expect(parseCliArgs([])).toEqual({ command: 'usage', reason: USAGE });
-});
-
-test('asks for usage on an unknown command', () => {
-  expect(parseCliArgs(['apply', '--out', '/tmp/s.db'])).toEqual({ command: 'usage', reason: USAGE });
-});
-
-test('asks for usage when --out has no value', () => {
-  expect(parseCliArgs(['snapshot', '--out'])).toEqual({ command: 'usage', reason: USAGE });
+test('the reasons map to their exit codes', () => {
+  expect(REFUSAL_EXIT_CODES).toEqual({ invalid_input: 10, busy: 11, circuit_open: 12, budget_exhausted: 13, canary_failed: 14 });
 });
 
 const plain = Buffer.from('not really sqlite, but bytes are bytes');
@@ -149,4 +186,109 @@ test('formats an error with its cause chain, one per line', () => {
 
 test('formats an error without a cause as one line', () => {
   expect(formatError(new Error('alone'))).toBe('Error: alone');
+});
+
+// runCommand: dispatch, output contract and exit codes, with a fake client.
+function fakeClient(result: SkillResult | Error, body: Buffer = packed) {
+  const calls: Record<string, unknown>[] = [];
+  const written: { path: string; data: Buffer }[] = [];
+  return {
+    calls, written,
+    deps: {
+      client: {
+        runSkill: async (payload: Record<string, unknown>) => { calls.push(payload); if (result instanceof Error) throw result; return result; },
+        downloadFile: async () => body,
+      },
+      writeAtomic: (path: string, data: Buffer) => { written.push({ path, data }); },
+    },
+  };
+}
+const answer = (data: unknown[]): SkillResult => ({ state: 'TASK_STATE_COMPLETED', data, files: [] });
+
+test.each([
+  [['search', '--query', 'Atak'], { skill: 'search', op: 'search', query: 'Atak' }, { results: [{ bid: 1 }], budgetRemaining: { search: 9, adjudicate: 4 } }],
+  [['hydrate', '--bids', '5,6'], { skill: 'search', op: 'hydrate', bids: [5, 6] }, { beers: [[5, null], [6, { bid: 6 }]], budgetRemaining: { search: 9, adjudicate: 4 } }],
+  [['adjudicate', '--issue', '42', '--after-beer-id', '0'], { skill: 'adjudicate', issue: 42, afterBeerId: 0 }, { verdictId: null, issue: 42, nextAfterBeerId: null }],
+  [['adjudicate', '--issue', '42', '--limit', '10'], { skill: 'adjudicate', issue: 42, limit: 10 }, { verdictId: 'v1', issue: 42, nextAfterBeerId: 77 }],
+  [['closeout', '--issue', '7'], { skill: 'closeout', issue: 7 }, { issue: 7, remaining: [] }],
+])('%j sends %j and prints the data part unchanged', async (argv, payload, data) => {
+  const c = fakeClient(answer([data]));
+  const outcome = await runCommand(argv, c.deps);
+  expect({ outcome, calls: c.calls }).toEqual({
+    outcome: { exitCode: 0, stdout: JSON.stringify(data), stderr: [] },
+    calls: [payload],
+  });
+});
+
+test('snapshot prints its report and writes the unpacked file', async () => {
+  const c = fakeClient(done());
+  const outcome = await runCommand(['snapshot', '--out', '/tmp/s.db'], c.deps);
+  expect({ outcome, calls: c.calls, written: c.written }).toEqual({
+    outcome: { exitCode: 0, stdout: JSON.stringify({ bytes: plain.length, sha256, schemaVersion: 51 }), stderr: [] },
+    calls: [{ skill: 'snapshot' }],
+    written: [{ path: '/tmp/s.db', data: plain }],
+  });
+});
+
+test.each([
+  ['invalid_input', 10], ['busy', 11], ['circuit_open', 12], ['budget_exhausted', 13], ['canary_failed', 14],
+] as const)('a %s refusal prints it as JSON and exits %i', async (refusal, exitCode) => {
+  const c = fakeClient({ state: 'TASK_STATE_REJECTED', message: `refused: ${refusal}`, data: [], files: [], refusal });
+  const outcome = await runCommand(['closeout', '--issue', '7'], c.deps);
+  expect(outcome).toEqual({ exitCode, stdout: JSON.stringify({ refused: refusal }), stderr: [] });
+});
+
+test('a busy refusal of snapshot is a refusal, not an error, and writes nothing', async () => {
+  const c = fakeClient({ state: 'TASK_STATE_REJECTED', message: 'refused: busy', data: [], files: [], refusal: 'busy' });
+  const outcome = await runCommand(['snapshot', '--out', '/tmp/s.db'], c.deps);
+  expect({ outcome, written: c.written }).toEqual({
+    outcome: { exitCode: 11, stdout: '{"refused":"busy"}', stderr: [] }, written: [],
+  });
+});
+
+test('a rejection without a recognised refusal is a runtime failure with the status text on stderr', async () => {
+  const c = fakeClient({ state: 'TASK_STATE_REJECTED', message: 'unknown skill', data: [], files: [] });
+  const outcome = await runCommand(['closeout', '--issue', '7'], c.deps);
+  expect(outcome).toEqual({
+    exitCode: 1, stdout: null, stderr: ['Error: data-agent: closeout task ended as TASK_STATE_REJECTED: unknown skill'],
+  });
+});
+
+test('a failed skill is exit 1 with nothing on stdout', async () => {
+  const c = fakeClient({ state: 'TASK_STATE_FAILED', message: 'skill failed: boom', data: [], files: [] });
+  const outcome = await runCommand(['search', '--query', 'x'], c.deps);
+  expect(outcome).toEqual({
+    exitCode: 1, stdout: null, stderr: ['Error: data-agent: search task ended as TASK_STATE_FAILED: skill failed: boom'],
+  });
+});
+
+test.each([
+  [0, []],
+  [2, [{ a: 1 }, { b: 2 }]],
+])('a completed task with %i data parts is exit 1', async (n, data) => {
+  const c = fakeClient(answer(data));
+  const outcome = await runCommand(['closeout', '--issue', '7'], c.deps);
+  expect(outcome).toEqual({
+    exitCode: 1, stdout: null, stderr: [`Error: data-agent: closeout returned ${n} data parts, expected 1`],
+  });
+});
+
+test('a network error is exit 1 with its cause chain on stderr and nothing on stdout', async () => {
+  const c = fakeClient(new Error('fetch failed', { cause: new Error('ECONNRESET') }));
+  const outcome = await runCommand(['hydrate', '--bids', '5'], c.deps);
+  expect(outcome).toEqual({ exitCode: 1, stdout: null, stderr: ['Error: fetch failed\ncaused by: Error: ECONNRESET'] });
+});
+
+test('a snapshot download failure is exit 1 and writes nothing', async () => {
+  const c = fakeClient(done(), gzipSync(Buffer.from('tampered')));
+  const outcome = await runCommand(['snapshot', '--out', '/tmp/s.db'], c.deps);
+  expect({ outcome, written: c.written }).toEqual({
+    outcome: { exitCode: 1, stdout: null, stderr: ['Error: data-agent: snapshot checksum mismatch'] }, written: [],
+  });
+});
+
+test('a usage error makes no request and prints the usage on stderr', async () => {
+  const c = fakeClient(answer([{}]));
+  const outcome = await runCommand(['hydrate', '--bids', '5,5'], c.deps);
+  expect({ outcome, calls: c.calls }).toEqual({ outcome: { exitCode: 2, stdout: null, stderr: [USAGE] }, calls: [] });
 });
