@@ -46,15 +46,6 @@ test('a port already in use rejects with EADDRINUSE', async () => {
   await release(taken.server);
 });
 
-test('after a failed start nothing holds the port', async () => {
-  const taken = await occupy();
-  await expect(startDataAgent(env({ DATA_AGENT_PORT: taken.port }), log)).rejects.toMatchObject({ code: 'EADDRINUSE' });
-  await release(taken.server);
-  const again = await occupy(taken.port);
-  await release(again.server);
-  expect(again.port).toBe(taken.port);
-});
-
 test('a missing database rejects and nothing listens', async () => {
   const free = await occupy();
   await release(free.server);

@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../storage/db';
@@ -39,6 +39,8 @@ test('refuses DDL', () => {
   expect(() => db.exec('CREATE TABLE zz_probe (x)')).toThrow('attempt to write a readonly database');
 });
 
-test('refuses a path that does not exist instead of creating a database', () => {
-  expect(() => openReadOnlyDb(join(tmpdir(), 'wbb-no-such-dir', 'bot.db'))).toThrow();
+test('refuses a missing file in an existing directory instead of creating a database', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'wbb-ro-')), 'absent.db');
+  expect(() => openReadOnlyDb(path)).toThrow(expect.objectContaining({ code: 'SQLITE_CANTOPEN' }));
+  expect(existsSync(path)).toBe(false);
 });

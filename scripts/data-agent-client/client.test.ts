@@ -134,6 +134,18 @@ test('a file on another origin is not downloaded with the token', async () => {
   expect(other.seen).toEqual([]);
 });
 
+test('a redirect from the agent to another origin is refused and never followed', async () => {
+  const other = await foreignOrigin();
+  const redirecting = createHttpServer((_req, res) => { res.writeHead(302, { location: `${other.base}/stolen` }).end(); });
+  await new Promise<void>((resolve) => redirecting.listen(0, '127.0.0.1', resolve));
+  const agentBase = `http://127.0.0.1:${(redirecting.address() as AddressInfo).port}`;
+  const outcome = downloadFile(agentBase, `${agentBase}/files/snapshots/x`, TOKEN);
+  await expect(outcome).rejects.toThrow('fetch failed');
+  await closeServer(redirecting);
+  await closeServer(other.server);
+  expect(other.seen).toEqual([]);
+});
+
 test('a snapshot is served when the state directory sits under a dot-directory', async () => {
   const hidden = join(mkdtempSync(join(tmpdir(), 'wbb-agent-')), '.hidden', 'state');
   mkdirSync(hidden, { recursive: true });

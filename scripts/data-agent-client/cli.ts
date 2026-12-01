@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { downloadFile, runSkill, type SkillResult } from './client';
 
@@ -14,10 +14,37 @@ export function parseCliArgs(argv: string[]): CliArgs {
   return { command: 'usage', reason: USAGE };
 }
 
+export function writeFileAtomic(path: string, data: Buffer): void {
+  const tmp = `${path}.tmp`;
+  try {
+    writeFileSync(tmp, data);
+    renameSync(tmp, path);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { /* the temporary file was never created */ }
+    throw err;
+  }
+}
+
+/** In the cloud the proxy overrides the header, so an unset or empty token only needs a placeholder. */
+export const pickToken = (env: string | undefined): string => env || 'proxy-injected';
+
+export function formatError(err: unknown): string {
+  const lines = [String(err)];
+  const seen = new Set<unknown>([err]);
+  let cause = err instanceof Error ? err.cause : undefined;
+  while (cause !== undefined && !seen.has(cause)) {
+    seen.add(cause);
+    lines.push(`caused by: ${String(cause)}`);
+    cause = cause instanceof Error ? cause.cause : undefined;
+  }
+  return lines.join('\n');
+}
+
 export interface SnapshotDeps {
   runSkill: (payload: Record<string, unknown>) => Promise<SkillResult>;
   downloadFile: (url: string) => Promise<Buffer>;
-  writeFile: (path: string, data: Buffer) => void;
+  /** Must be atomic: a failure leaves any file already at `path` as it was. */
+  writeAtomic: (path: string, data: Buffer) => void;
 }
 
 export async function fetchSnapshot(deps: SnapshotDeps, out: string): Promise<{ bytes: number; sha256: string }> {
@@ -33,8 +60,11 @@ export async function fetchSnapshot(deps: SnapshotDeps, out: string): Promise<{ 
   if (createHash('sha256').update(packed).digest('hex') !== file.sha256) {
     throw new Error('data-agent: snapshot checksum mismatch');
   }
-  const plain = gunzipSync(packed);
-  deps.writeFile(out, plain);
+  let plain: Buffer;
+  try { plain = gunzipSync(packed); } catch (err) {
+    throw new Error('data-agent: snapshot is not a valid gzip', { cause: err });
+  }
+  deps.writeAtomic(out, plain);
   return { bytes: plain.length, sha256: file.sha256 };
 }
 
@@ -45,16 +75,16 @@ async function main(argv: string[]): Promise<number> {
   if (!baseUrl) { console.error('DATA_AGENT_URL is not set'); return 2; }
   // In the cloud the proxy attaches the real bearer and overrides this header (spec probe П5),
   // so the placeholder is enough there; on the owner's host the real token comes from the env.
-  const token = process.env.DATA_AGENT_TOKEN ?? 'proxy-injected';
+  const token = pickToken(process.env.DATA_AGENT_TOKEN);
   const report = await fetchSnapshot({
     runSkill: (payload) => runSkill(baseUrl, token, payload),
     downloadFile: (url) => downloadFile(baseUrl, url, token),
-    writeFile: (path, data) => writeFileSync(path, data),
+    writeAtomic: writeFileAtomic,
   }, args.out);
   console.log(JSON.stringify(report));
   return 0;
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then((code) => process.exit(code), (err) => { console.error(String(err)); process.exit(1); });
+  main(process.argv.slice(2)).then((code) => process.exit(code), (err) => { console.error(formatError(err)); process.exit(1); });
 }

@@ -108,6 +108,7 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
 
   const handler = new DefaultRequestHandler(card, new InMemoryTaskStore(), executor);
   const app = express();
+  app.disable('x-powered-by');
   const auth: express.RequestHandler = (req, res, next) => {
     if (!isAuthorized(req.headers.authorization, deps.token)) {
       res.status(401).json({ error: 'unauthorized' });
@@ -117,7 +118,10 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
   };
   app.get('/healthz', (_req, res) => { res.json({ ok: true }); });
   app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: handler }));
-  app.get('/files/snapshots/:id', auth, (req, res) => {
+  // Everything below this line, known path or not, any method, needs the token: route-param
+  // decoding and routing errors must never produce an answer for an unauthenticated caller.
+  app.use(auth);
+  app.get('/files/snapshots/:id', (req, res) => {
     const path = snapshotFilePath(deps.stateDir, String(req.params.id));
     if (!path) { res.status(404).json({ error: 'not found' }); return; }
     // Streamed by hand, not res.sendFile: `send` refuses any path with a dot-directory segment
@@ -143,7 +147,17 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
       stream.pipe(res);
     });
   });
-  app.use('/a2a/jsonrpc', auth, jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }));
-  app.use('/a2a/rest', auth, restHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }));
+  app.use('/a2a/jsonrpc', jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }));
+  app.use('/a2a/rest', restHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }));
+  app.use((_req, res) => { res.status(404).json({ error: 'not found' }); });
+  // Fixed JSON only: Express's default handler prints the stack with absolute install paths.
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    deps.log.error({ err }, 'data-agent: request failed');
+    if (res.headersSent) { res.destroy(); return; }
+    const e = err as { status?: unknown; statusCode?: unknown } | null;
+    const code = [e?.status, e?.statusCode].find((c) => typeof c === 'number' && c >= 400 && c < 500);
+    if (code !== undefined) { res.status(400).json({ error: 'bad request' }); return; }
+    res.status(500).json({ error: 'internal error' });
+  });
   return app;
 }

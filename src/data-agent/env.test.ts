@@ -19,11 +19,23 @@ test('fills in the defaults', () => {
   });
 });
 
-test('does not ask for the bot\'s own keys', () => {
-  expect(Object.keys(loadDataAgentEnv(base)).sort()).toEqual([
-    'DATABASE_PATH', 'DATA_AGENT_PORT', 'DATA_AGENT_PUBLIC_URL', 'DATA_AGENT_STATE_DIR',
-    'DATA_AGENT_TOKEN', 'LOG_LEVEL',
-  ]);
+test('does not carry the bot\'s own keys even when the environment holds them', () => {
+  const result = loadDataAgentEnv({
+    ...base, TELEGRAM_BOT_TOKEN: 'bot-secret', WEBSHARE_PROXY: 'http://proxy', UNTAPPD_COOKIE: 'cookie-secret',
+  });
+  expect({
+    telegram: Object.hasOwn(result, 'TELEGRAM_BOT_TOKEN'),
+    webshare: Object.hasOwn(result, 'WEBSHARE_PROXY'),
+    untappd: Object.hasOwn(result, 'UNTAPPD_COOKIE'),
+  }).toEqual({ telegram: false, webshare: false, untappd: false });
+});
+
+test('accepts the highest port number', () => {
+  expect(loadDataAgentEnv({ ...base, DATA_AGENT_PORT: '65535' }).DATA_AGENT_PORT).toBe(65535);
+});
+
+test('refuses a port above 65535', () => {
+  failingPaths({ ...base, DATA_AGENT_PORT: '65536' }).toThrow(issueAt('DATA_AGENT_PORT'));
 });
 
 test('refuses a token shorter than 32 characters', () => {

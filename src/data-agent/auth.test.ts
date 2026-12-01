@@ -21,3 +21,15 @@ test('refuses a token of another length', () => {
 test('refuses the bare token without the scheme', () => {
   expect(isAuthorized(token, token)).toBe(false);
 });
+
+test('refuses an empty token even when the header is exactly "Bearer "', () => {
+  expect(isAuthorized('Bearer ', '')).toBe(false);
+});
+
+test('refuses a lowercase scheme', () => {
+  expect(isAuthorized(`bearer ${token}`, token)).toBe(false);
+});
+
+test('refuses a missing header when the configured token is empty', () => {
+  expect(isAuthorized(undefined, '')).toBe(false);
+});

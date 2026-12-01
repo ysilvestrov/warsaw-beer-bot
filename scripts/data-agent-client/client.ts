@@ -24,7 +24,7 @@ const withToken = (baseUrl: string, token: string): typeof fetch => {
     if (target !== origin) throw new Error(`data-agent: refusing to send the token to ${target}`);
     const headers = new Headers(init.headers);
     headers.set('authorization', `Bearer ${token}`);
-    return fetch(url, { ...init, headers });
+    return fetch(url, { ...init, headers, redirect: 'error' });
   };
 };
 

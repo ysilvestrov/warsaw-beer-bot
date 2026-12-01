@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { openDb } from '../../storage/db';
+import { openDb, type DB } from '../../storage/db';
 import { migrate } from '../../storage/schema';
 import { createSnapshotFile, snapshotFilePath } from './snapshot-skill';
 
@@ -79,4 +79,38 @@ test('retention counts only finished gzips, not another run\'s temporary file', 
   const newest = createSnapshotFile(db, stateDir, 1);
   expect(readdirSync(join(stateDir, 'snapshots')).sort())
     .toEqual([`${newest.id}.db.gz`, 'other.db.gz.tmp']);
+});
+
+type Plant = (db: DB, sentinel: string) => void;
+
+// Each row hides the sentinel where the snapshot must not carry it: a table outside the
+// allowlist, a replaced column of an allowlisted table, and both operator columns of a reopened row.
+const PLANTS: [string, string, Plant][] = [
+  ['a table outside the allowlist', 'SENTINEL-7f3a9c-table', (db, s) => {
+    db.prepare(`INSERT INTO job_state (key, value) VALUES ('probe', ?)`).run(s);
+  }],
+  ['beers.untappd_id_source', 'SENTINEL-7f3a9c-source', (db, s) => {
+    // The column has a CHECK on its values; the probe needs an arbitrary string there.
+    db.pragma('ignore_check_constraints = ON');
+    db.prepare(`UPDATE beers SET untappd_id_source = ?`).run(s);
+    db.pragma('ignore_check_constraints = OFF');
+  }],
+  ['both operator columns of a reopened disposition', 'SENTINEL-7f3a9c-operator', (db, s) => {
+    db.prepare(
+      `INSERT INTO legacy_orphan_dispositions
+         (beer_id, issue_number, card_brewery, card_name, brewery_text, name_text, abv_key,
+          failure_source_url, reason, evidence_url, operator, inactive_at,
+          reopened_at, reopening_reason, reopening_evidence_url, reopening_operator)
+       VALUES (1, 7, 'PINTA', 'Atak', 'pinta', 'atak', '6.1', 'http://s', 'r', 'http://e',
+          ?, '2026-01-01', '2026-02-01', 'back', 'http://r', ?)`,
+    ).run(s, s);
+  }],
+];
+
+test.each(PLANTS)('the gunzipped snapshot holds no byte of a sentinel hidden in %s', (_where, sentinel, plant) => {
+  const { db, stateDir } = setup();
+  db.prepare(`INSERT INTO beers (name, brewery, normalized_name, normalized_brewery) VALUES ('B', 'PINTA', 'b', 'pinta')`).run();
+  plant(db, sentinel);
+  const file = createSnapshotFile(db, stateDir);
+  expect(gunzipSync(readFileSync(file.path)).includes(Buffer.from(sentinel))).toBe(false);
 });
