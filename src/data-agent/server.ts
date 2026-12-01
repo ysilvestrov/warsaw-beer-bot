@@ -1,5 +1,6 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
+import { createReadStream, fstatSync } from 'node:fs';
 import type pino from 'pino';
 import { AGENT_CARD_PATH, Role, TaskState, type AgentCard, type Part } from '@a2a-js/sdk';
 import {
@@ -119,7 +120,19 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
   app.get('/files/snapshots/:id', auth, (req, res) => {
     const path = snapshotFilePath(deps.stateDir, String(req.params.id));
     if (!path) { res.status(404).json({ error: 'not found' }); return; }
-    res.type('application/gzip').sendFile(path);
+    // Streamed by hand, not res.sendFile: `send` refuses any path with a dot-directory segment
+    // (dotfiles: 'ignore'), so a state dir under e.g. `.claude/` answered 404. The path is already
+    // fully resolved by snapshotFilePath (UUID, fixed directory, fixed suffix).
+    const stream = createReadStream(path);
+    stream.once('open', (fd) => {
+      res.status(200).set({ 'content-type': 'application/gzip', 'content-length': String(fstatSync(fd).size) });
+      stream.pipe(res);
+    });
+    stream.once('error', (err) => {
+      deps.log.error({ err, id: req.params.id }, 'data-agent: snapshot read failed');
+      if (res.headersSent) res.destroy();
+      else res.status(500).json({ error: 'read failed' });
+    });
   });
   app.use('/a2a/jsonrpc', auth, jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }));
   app.use('/a2a/rest', auth, restHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }));

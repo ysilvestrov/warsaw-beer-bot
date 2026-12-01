@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -132,4 +132,22 @@ test('a file on another origin is not downloaded with the token', async () => {
   await expect(outcome).rejects.toThrow(`data-agent: refusing to send the token to ${other.base}`);
   await closeServer(other.server);
   expect(other.seen).toEqual([]);
+});
+
+test('a snapshot is served when the state directory sits under a dot-directory', async () => {
+  const hidden = join(mkdtempSync(join(tmpdir(), 'wbb-agent-')), '.hidden', 'state');
+  mkdirSync(hidden, { recursive: true });
+  const agent = await start({ stateDir: hidden });
+  const result = await runSkill(agent.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  const bytes = await downloadFile(agent.base, result.files[0].url, TOKEN);
+  await closeServer(agent.server);
+  expect(createHash('sha256').update(bytes).digest('hex')).toBe(result.files[0].sha256);
+});
+
+test('a served snapshot carries the gzip type and its declared length', async () => {
+  const result = await runSkill(running.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  const res = await fetch(result.files[0].url, { headers: { authorization: `Bearer ${TOKEN}` } });
+  await res.arrayBuffer();
+  expect({ type: res.headers.get('content-type'), length: res.headers.get('content-length') })
+    .toEqual({ type: 'application/gzip', length: String(result.files[0].bytes) });
 });
