@@ -16,6 +16,7 @@ const TEMPLATE = join(ROOT, 'deploy/image/warsaw-beer-bot.container');
 const NO_VOLUME_NEEDED: Record<string, string> = {
   '/usr/bin/id': "a binary of the image itself; inside the container WBB_OPERATOR_UID replaces the lookup of 'ysi'",
   '/proc/self/fd/': "the container's own procfs (hardened-json.ts reopens a file through its directory fd)",
+  '/var/lib/wbb-data-agent': 'default state dir of the data-agent, a separate host process that is not part of the bot image (src/data-agent/env.ts)',
 };
 
 const HOST_PATH_LITERAL =
