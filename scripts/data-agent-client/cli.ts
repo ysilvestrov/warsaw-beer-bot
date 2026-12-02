@@ -54,8 +54,10 @@ export const DEPLOYED_EXIT_CODES = {
 /**
  * How long the data-agent process must have run on a revision containing the fix before the deploy
  * counts as settled. deploy/autodeploy.sh watches a deploy for WINDOW_S=600 s and may roll back code
- * and database inside it; the rollback itself (deploy.sh of the old commit, which restarts the
- * data-agent) takes several minutes more, so the threshold is twice the window: 1200 s.
+ * and database inside it. The decision comes at most ~603 s after the data-agent starts (WINDOW_S
+ * plus the 3 s health timeout); the rollback restarts the data-agent typically ~20 s later and within
+ * ~170 s even if every unit stop timeout runs out (host journal, 2026-12-01). 1200 s leaves a margin;
+ * it can be exceeded only if the old commit's `npm ci`/`tsc` stalls for more than ~7 minutes.
  */
 export const SETTLE_SECONDS = 1200;
 
@@ -322,8 +324,9 @@ async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandO
   if (shallow.status !== 0) {
     return notProven([`data-agent: git rev-parse failed (exit ${shallow.status}) — is this a git checkout?`]);
   }
+  if (shallow.stdout.trim() === 'true') return notProven([SHALLOW_HINT]);
   if (shallow.stdout.trim() !== 'false') {
-    return notProven(shallow.stdout.trim() === 'true' ? [SHALLOW_HINT] : []);
+    return notProven(['data-agent: git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits']);
   }
   const { status } = deps.run('git', ['merge-base', '--is-ancestor', commit, revision]);
   if (status === 0) {

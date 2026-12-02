@@ -7,7 +7,7 @@ import { Role, TaskState, type AgentCard, type Task } from '@a2a-js/sdk';
 import { ClientFactory, JsonRpcTransportFactory } from '@a2a-js/sdk/client';
 import pino from 'pino';
 import { z } from 'zod';
-import { createDataAgentApp } from './server';
+import { createDataAgentApp, monotonicNow } from './server';
 import type { SkillDef } from './skills/registry';
 
 const TOKEN = 'k'.repeat(32);
@@ -90,6 +90,33 @@ describe('/healthz names the code revision and the uptime, without a token', () 
 
   test('999 ms after the start is still 0 and 1000 ms is 1', async () => {
     expect([(await healthOf(null, [0, 999])).body.uptimeSeconds, (await healthOf(null, [0, 1000])).body.uptimeSeconds]).toEqual([0, 1]);
+  });
+});
+
+describe('the default uptime clock is monotonic', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  test('a wall clock that jumps back ten seconds does not move monotonicNow backwards', () => {
+    const wall = vi.spyOn(Date, 'now');
+    wall.mockReturnValueOnce(1_000_000).mockReturnValue(990_000);
+    const first = monotonicNow();
+    const second = monotonicNow();
+    expect(second - first).toBeGreaterThanOrEqual(0);
+  });
+
+  test('an app on the default clock reports uptime 0, not a negative number, after the wall clock jumps back', async () => {
+    const wall = vi.spyOn(Date, 'now');
+    wall.mockReturnValueOnce(1_000_000).mockReturnValue(990_000);
+    const app = createDataAgentApp({
+      token: TOKEN, publicUrl: 'http://127.0.0.1:1', stateDir: mkdtempSync(join(tmpdir(), 'wbb-server-')),
+      log: pino({ level: 'silent' }), skills: [], revision: null,
+    });
+    const own = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => own.once('listening', resolve));
+    const res = await fetch(`http://127.0.0.1:${(own.address() as AddressInfo).port}/healthz`);
+    const body = await res.json();
+    await new Promise<void>((resolve) => { own.close(() => resolve()); });
+    expect(body).toEqual({ ok: true, revision: null, uptimeSeconds: 0 });
   });
 });
 

@@ -517,6 +517,17 @@ describe('deployed --contains', () => {
     });
   });
 
+  test('a shallow check that exits 0 with neither true nor false is exit 21 and says so', async () => {
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { 'rev-parse --is-shallow-repository': { status: 0, stdout: 'maybe\n' } });
+    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
+      outcome: {
+        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
+        stderr: ['data-agent: git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits'],
+      },
+      git: ['git rev-parse --is-shallow-repository'],
+    });
+  });
+
   test('a failing shallow check is not taken for "not shallow": exit 21, merge-base is not tried', async () => {
     const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { 'rev-parse --is-shallow-repository': { status: 128 } });
     expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({

@@ -35,8 +35,11 @@ export interface DataAgentDeps {
   taskLimits?: { ttlMs: number; maxTasks: number };
 }
 
+/** The uptime clock: monotonic, so a wall-clock step (NTP, a manual set) cannot move the uptime. */
+export const monotonicNow = (): number => performance.now();
+
 export function createDataAgentApp(deps: DataAgentDeps): express.Express {
-  const now = deps.now ?? (() => performance.now());
+  const now = deps.now ?? monotonicNow;
   const startedAt = now();
   const registry = createSkillRegistry(deps.skills, { log: deps.log });
 

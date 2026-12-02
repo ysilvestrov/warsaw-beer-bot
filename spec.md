@@ -2845,7 +2845,7 @@ submit сторінки до backend або паузу між сторінкам
   відповідей `adjudicate` і `closeout`; відсутній, порожній, `dirty` чи не 40-hex файл — `null`.
   Це заявка сервісу про себе: що байти `dist/` відповідають sha, не доведено. Закривати issue, яке
   чинить фікс, можна лише після `deployed --contains <merge-коміт>` з кодом 0. `/healthz` ще дає
-  `uptimeSeconds` (ціле, монотонний годинник сервера від старту процесу).
+  `uptimeSeconds` (ціле, монотонний годинник сервера від створення HTTP-застосунку, після відкриття бази).
 - **Журнал.** На кожен виклик зареєстрованого skill-а — один рядок `data-agent: skill call`
   (`skill`, `outcome`, `reason`, `ms`) без вмісту запиту.
 - **Клієнт** (`scripts/data-agent-client/`): `npm run -s data-agent -- snapshot|search|hydrate|

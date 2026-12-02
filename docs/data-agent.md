@@ -241,9 +241,12 @@ npm run -s data-agent -- <команда> …
   Відповідь у stdout — один рядок `{"revision":…,"contains":…,"settled":…,"uptimeSeconds":…}`, а код
   виходу різнить чотири випадки (§5.3). «Устоявся» (`settled`) — це коли код містить коміт **і**
   процес data-agent працює щонайменше 1200 с (`SETTLE_SECONDS`): автодеплой ще 600 с (`WINDOW_S`) може
-  відкотити код і базу, а сам відкат триває кілька хвилин після вікна, тож поріг — подвійне вікно.
-  Час рахує сервер монотонним годинником від старту процесу (`uptimeSeconds` у `/healthz`); годинник
-  клієнта не бере участі. Код 22 друкує в stderr `data-agent: the fix is deployed but not settled —
+  відкотити код і базу. Рішення про відкат падає щонайпізніше через ~603 с після старту data-agent
+  (`WINDOW_S` + 3 с на перевірку здоров'я); відкат перезапускає data-agent зазвичай ще через ~20 с і
+  щонайбільше за ~170 с, навіть якщо вичерпаються таймаути зупинки всіх юнітів (журнал хоста,
+  2026-12-01), тож 1200 с лишають запас; його можна вичерпати, лише якщо `npm ci`/`tsc` старого коміту
+  зависне довше ~7 хвилин. Час рахує сервер монотонним годинником від створення HTTP-застосунку (після
+  відкриття бази, а не від запуску процесу; `uptimeSeconds` у `/healthz`); годинник клієнта не бере участі. Код 22 друкує в stderr `data-agent: the fix is deployed but not settled —
   wait <1200−N> s (a failed deploy is rolled back within this window)`. Якщо `/healthz` не дає цілого
   `uptimeSeconds` ≥ 0 (старіший сервіс, дробове чи від'ємне), а код містить коміт, — 21, `settled: null`,
   а stderr каже `data-agent: the fix is deployed, but /healthz gives no usable uptimeSeconds (<значення>)
@@ -308,7 +311,7 @@ npm run -s data-agent -- <команда> …
 | `tally.already_marked` > 0 | ці рядки мають маркер `unrescued` і не пробувались; новий вердикт по них вимагає явного ре-арму |
 | у відповіді бракує поля, яке тут названо | розбіжність версій: не вважати виконаним; зупинитися й повідомити |
 | `search` 0, порожній `results` | не висновок про відсутність; для `hydrate`: відсутній bid — немає надійного запису, `null` — такого bid немає |
-| закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 22 → чекати названий у stderr час і повторити, не закривати; 21 → не закривати, залишити коментар (причину друкує stderr: `the service names no code revision …`, `shallow clone — run git fetch --unshallow`, `git could not be started — is git installed?`, `git rev-parse failed (exit <n>) — is this a git checkout?` або `git could not compare <commit> with <revision> (exit <n>) — is the commit fetched?`) |
+| закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 22 → чекати названий у stderr час і повторити, не закривати; 21 → не закривати, залишити коментар (причину друкує stderr: `the service names no code revision …`, `shallow clone — run git fetch --unshallow`, `git could not be started — is git installed?`, `git rev-parse failed (exit <n>) — is this a git checkout?`, `git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits`, `git could not compare <commit> with <revision> (exit <n>) — is the commit fetched?` або, коли код уже містить коміт, `the fix is deployed, but /healthz gives no usable uptimeSeconds (<значення>) — the service is older than this check or broken`) |
 | `closeout` 0 | закривати issue лише при `ready: true`; після закриття — `closeout` ще раз і опублікувати результат |
 | `closeout` 0, `rows: []` і `ready: true` | не закривати: `inspectOrphanIssue` каже «готово» і для порожнього набору рядків. Перевірити номер issue й мітку `orphan-triage`; коментар і `agent:needs-human` |
 | `adjudicate` 0, `verdictId` не null (стадії 1–2) | одразу передати людині `verdictId` і `probedAt`: вікно застосування — 4 години від `probedAt` (§7). Що застосовано, видно в `closeout`: рядок стає `rescued` або `blocked` з причиною `unrescued replay is not a closeout disposition` |
@@ -338,10 +341,13 @@ npm run -s data-agent -- <команда> …
 (§8). Що байти `dist/` справді відповідають цьому sha, не доведено; `dirty` у файлі, відсутній або
 зіпсований файл дають `null`. Тому `deployed --contains` — умова закриття, а не доказ коду: на `null`
 він відповідає 21. Поки цю зміну не задеплоєно, працюючий сервіс ревізії не має (`/healthz` без поля
-`revision`), і `deployed --contains` відповідає 21. **«Устоявся» говорить про процес data-agent, не про бота.** Якщо відкат сам зламався посередині
-(`rollback_failed` в автодеплої), data-agent може лишитись на новому коді й пройти поріг: у цьому стані
-бот зупинений, а власник має алерт автодеплою, але `deployed --contains` цього не розрізняє. Так само
-відкат на коміт, що ще не має кроку перезапуску data-agent, його не перезапускає. **Щоденний звіт юніта не бачить**: падіння
+`revision`), і `deployed --contains` відповідає 21. **«Устоявся» говорить про процес data-agent, не про бота.** Якщо відкат сам зламався
+посередині (`rollback_failed` в автодеплої) або був обірваний (тік убито за таймаутом systemd, алерт
+«ROLLBACK INTERRUPTED»), data-agent лишається на новому коді з наростаючим uptime й проходить поріг: у
+цьому стані бот зупинений або наполовину відновлений, а власник має алерт автодеплою, але
+`deployed --contains` цього не розрізняє. Відкат на коміт без кроку перезапуску data-agent його не
+перезапустив би, але продакшен і `main` цей крок уже мають (з #1019), тож це стосується лише ручного
+деплою старішого коміту. **Щоденний звіт юніта не бачить**: падіння
 data-agent видно лише в попередженні деплою й у журналі.
 
 ## 6. Доказ реплею
