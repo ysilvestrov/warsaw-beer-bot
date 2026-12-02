@@ -46,6 +46,21 @@ test('the instruction states the settle threshold the client enforces', () => {
   expect(secondCell('поріг «устоялось» (`SETTLE_SECONDS`)')).toBe(`${SETTLE_SECONDS} с`);
 });
 
+// The app marker is the only thing that tells the agent's writes from the owner's (both carry the
+// owner's login): it is defined once, in env.sh, and every filter reads it from there.
+test('the instruction defines AGENT_APP=claude exactly once', () => {
+  expect(instruction.match(/AGENT_APP=claude/g)).toHaveLength(1);
+});
+
+// The session's shell tool kills a foreground command at 10 minutes; the waits are stated once each.
+test.each([
+  ['найдовший один цикл очікування на передньому плані', '600 с'],
+  ['найдовше очікування AI-рев\'ю', '1800 с'],
+  ['найдовше очікування коду 22 в одній сесії', '900 с'],
+])('the instruction states the wait limit %s as %s', (label, value) => {
+  expect(secondCell(label)).toBe(value);
+});
+
 const npmScripts = [...new Set([...instruction.matchAll(/npm run -s ([a-z][a-z0-9:-]*)/g)].map((m) => m[1]))].sort();
 
 test('the instruction runs exactly these npm scripts', () => {
