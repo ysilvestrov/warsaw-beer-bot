@@ -270,7 +270,7 @@ test('a busy refusal of snapshot is a refusal, not an error, and writes nothing'
   const c = fakeClient({ state: 'TASK_STATE_REJECTED', message: 'refused: busy', data: [], files: [], refusal: 'busy' });
   const outcome = await runCommand(['snapshot', '--out', '/tmp/s.db'], c.deps);
   expect({ outcome, written: c.written }).toEqual({
-    outcome: { exitCode: 11, stdout: '{"refused":"busy"}', stderr: [] }, written: [],
+    outcome: { exitCode: REFUSAL_EXIT_CODES.busy, stdout: '{"refused":"busy"}', stderr: [] }, written: [],
   });
 });
 
