@@ -1,0 +1,50 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readDeployedRevision, REVISION_FILE } from './revision';
+
+const SHA = '0123456789abcdef0123456789abcdef01234567';
+
+/** Serves one file body for any path: the unit under test only ever asks for its own file. */
+const serving = (body: string) => () => body;
+
+test('names the file it reads', () => {
+  expect(REVISION_FILE).toBe('REVISION');
+});
+
+test.each([
+  ['a 40-hex sha', SHA, SHA],
+  ['a sha with the trailing newline echo writes', `${SHA}\n`, SHA],
+  ['an empty file', '', null],
+  ['only whitespace', '\n', null],
+  ['the word dirty', 'dirty\n', null],
+  ['39 hex characters', SHA.slice(0, 39), null],
+  ['41 hex characters', `${SHA}0`, null],
+  ['40 characters with one upper-case letter', `A${SHA.slice(1)}`, null],
+  ['40 characters, one of them not hex', `g${SHA.slice(1)}`, null],
+  ['a sha followed by more text', `${SHA} extra`, null],
+])('%s gives %j', (_name, body, expected) => {
+  expect(readDeployedRevision('/dist', serving(body))).toBe(expected);
+});
+
+test('reads <distDir>/REVISION', () => {
+  const asked: string[] = [];
+  readDeployedRevision('/opt/app/dist', (path) => { asked.push(path); return SHA; });
+  expect(asked).toEqual(['/opt/app/dist/REVISION']);
+});
+
+test('a read that throws EACCES gives null instead of throwing', () => {
+  const denied = () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); };
+  expect(readDeployedRevision('/dist', denied)).toBeNull();
+});
+
+test('a missing file on the real file system gives null', () => {
+  expect(readDeployedRevision(mkdtempSync(join(tmpdir(), 'wbb-revision-')))).toBeNull();
+});
+
+test('a file written by deploy.sh on the real file system gives its sha', () => {
+  const dist = mkdtempSync(join(tmpdir(), 'wbb-revision-'));
+  mkdirSync(join(dist, 'data-agent'));
+  writeFileSync(join(dist, REVISION_FILE), `${SHA}\n`);
+  expect(readDeployedRevision(dist)).toBe(SHA);
+});

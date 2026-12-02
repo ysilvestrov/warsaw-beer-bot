@@ -38,17 +38,25 @@ async function occupy(port = 0): Promise<{ server: Server; port: number }> {
 const release = (server: Server) => new Promise<void>((resolve) => server.close(() => resolve()));
 
 test('a free port starts the service and health answers', async () => {
-  const agent = await startDataAgent(env(), log);
+  const agent = await startDataAgent(env(), log, null);
   const port = (agent.server.address() as AddressInfo).port;
   const res = await fetch(`http://127.0.0.1:${port}/healthz`);
   const body = await res.json();
   await agent.close();
-  expect({ status: res.status, body }).toEqual({ status: 200, body: { ok: true } });
+  expect({ status: res.status, body }).toEqual({ status: 200, body: { ok: true, revision: null } });
+});
+
+test('the revision it is started with is what /healthz names', async () => {
+  const agent = await startDataAgent(env(), log, 'abcdef0123456789abcdef0123456789abcdef01');
+  const port = (agent.server.address() as AddressInfo).port;
+  const body = await (await fetch(`http://127.0.0.1:${port}/healthz`)).json();
+  await agent.close();
+  expect(body).toEqual({ ok: true, revision: 'abcdef0123456789abcdef0123456789abcdef01' });
 });
 
 test('a port already in use rejects with EADDRINUSE', async () => {
   const taken = await occupy();
-  const outcome = startDataAgent(env({ DATA_AGENT_PORT: taken.port }), log);
+  const outcome = startDataAgent(env({ DATA_AGENT_PORT: taken.port }), log, null);
   await expect(outcome).rejects.toMatchObject({ code: 'EADDRINUSE' });
   await release(taken.server);
 });
@@ -57,7 +65,7 @@ test('a missing database rejects and nothing listens', async () => {
   const free = await occupy();
   await release(free.server);
   const missing = join(mkdtempSync(join(tmpdir(), 'wbb-start-')), 'absent.db');
-  await expect(startDataAgent(env({ DATABASE_PATH: missing, DATA_AGENT_PORT: free.port }), log))
+  await expect(startDataAgent(env({ DATABASE_PATH: missing, DATA_AGENT_PORT: free.port }), log, null))
     .rejects.toMatchObject({ code: 'SQLITE_CANTOPEN' });
   const again = await occupy(free.port);
   await release(again.server);
@@ -65,7 +73,7 @@ test('a missing database rejects and nothing listens', async () => {
 });
 
 test('close stops the listener', async () => {
-  const agent = await startDataAgent(env(), log);
+  const agent = await startDataAgent(env(), log, null);
   const port = (agent.server.address() as AddressInfo).port;
   await agent.close();
   const again = await occupy(port);
@@ -78,7 +86,7 @@ test('crash leftovers in the snapshot directory are swept before the service lis
   const dir = join(e.DATA_AGENT_STATE_DIR, 'snapshots');
   mkdirSync(dir, { recursive: true });
   for (const name of ['a.db', 'b.db.tmp', 'c.db.gz.tmp', 'd.db.gz']) writeFileSync(join(dir, name), 'x');
-  const agent = await startDataAgent(e, log);
+  const agent = await startDataAgent(e, log, null);
   const left = readdirSync(dir);
   await agent.close();
   expect(left).toEqual(['d.db.gz']);
@@ -92,7 +100,7 @@ test('verdict files older than a week are swept before the service listens, youn
   for (const name of ['old.json', 'old.json.tmp', 'new.json']) writeFileSync(join(dir, name), '{}');
   utimesSync(join(dir, 'old.json'), old, old);
   utimesSync(join(dir, 'old.json.tmp'), old, old);
-  const agent = await startDataAgent(e, log);
+  const agent = await startDataAgent(e, log, null);
   const left = readdirSync(dir);
   await agent.close();
   expect(left).toEqual(['new.json']);
@@ -100,7 +108,7 @@ test('verdict files older than a week are swept before the service listens, youn
 
 // The one pin of the production skill list (it grows with each skill a task adds).
 test('the production skill list is adjudicate, closeout, search and snapshot', async () => {
-  const agent = await startDataAgent(env(), log);
+  const agent = await startDataAgent(env(), log, null);
   const port = (agent.server.address() as AddressInfo).port;
   const card = await (await fetch(`http://127.0.0.1:${port}/.well-known/agent-card.json`)).json() as { skills: { id: string }[] };
   await agent.close();
@@ -211,7 +219,7 @@ describe('shutdown is bounded', () => {
   test('a connection that never finishes holds close() until the grace timer fires, then close() resolves', async () => {
     const t = timer();
     const db = recordingOpen();
-    const agent = await startDataAgent(env(), log, { schedule: t.schedule, openDb: db.openDb });
+    const agent = await startDataAgent(env(), log, null, { schedule: t.schedule, openDb: db.openDb });
     const client = await stuckClient(agent);
     const gone = once(client, 'close');
     const closing = agent.close();
@@ -230,7 +238,7 @@ describe('shutdown is bounded', () => {
   test('with no open connection close() resolves without the timer firing, and the timer is cancelled', async () => {
     const t = timer();
     const db = recordingOpen();
-    const agent = await startDataAgent(env(), log, { schedule: t.schedule, openDb: db.openDb });
+    const agent = await startDataAgent(env(), log, null, { schedule: t.schedule, openDb: db.openDb });
     await agent.close();
     expect({ openAfter: db.opened.map((d) => d.open), graces: t.graces, cancelled: t.state.cancelled })
       .toEqual({ openAfter: [false, false], graces: [SHUTDOWN_GRACE_MS], cancelled: 1 });
@@ -238,7 +246,7 @@ describe('shutdown is bounded', () => {
 
   test('a second close joins the shutdown under way and resolves with it', async () => {
     const t = timer();
-    const agent = await startDataAgent(env(), log, { schedule: t.schedule });
+    const agent = await startDataAgent(env(), log, null, { schedule: t.schedule });
     const first = agent.close();
     const second = agent.close();
     await Promise.all([first, second]);

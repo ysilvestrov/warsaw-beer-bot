@@ -9,6 +9,7 @@ import {
 } from '@a2a-js/sdk/server';
 import { UserBuilder, agentCardHandler, jsonRpcHandler, restHandler } from '@a2a-js/sdk/server/express';
 import { isAuthorized } from './auth';
+import type { DeployedRevision } from './revision';
 import { refusalText } from './skills/refusal';
 import { createSkillRegistry, type SkillDef } from './skills/registry';
 import { snapshotFilePath } from './skills/snapshot-skill';
@@ -23,6 +24,8 @@ export interface DataAgentDeps {
   publicUrl: string;
   stateDir: string;
   log: pino.Logger;
+  /** The commit this process's dist/ was built from, or null. Public, like the repository: /healthz names it. */
+  revision: DeployedRevision;
   /** The whole skill set; start.ts assembles the production list. No request can add one. */
   // `any`: see createSkillRegistry — differently typed skills share no narrower type.
   skills: SkillDef<any>[];
@@ -122,7 +125,7 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
     }
     next();
   };
-  app.get('/healthz', (_req, res) => { res.json({ ok: true }); });
+  app.get('/healthz', (_req, res) => { res.json({ ok: true, revision: deps.revision }); });
   app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: handler }));
   // Everything below this line, known path or not, any method, needs the token: route-param
   // decoding and routing errors must never produce an answer for an unauthenticated caller.

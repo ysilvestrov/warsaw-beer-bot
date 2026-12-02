@@ -10,6 +10,7 @@ import type { DB } from '../../storage/db';
 import { GateRefused, type GateRefusal, type HydratingSearch, type UntappdGate } from '../untappd-gate';
 import type { VerdictStore } from '../verdict-store';
 import type { BudgetRemaining } from '../search-budget';
+import type { DeployedRevision } from '../revision';
 import type { SkillDef, SkillOutcome } from './registry';
 
 const MAX_ROWS = 200;
@@ -39,6 +40,8 @@ export interface AdjudicateAnswer {
   /** Null exactly when `rowsRemaining` is 0; otherwise where the next call starts. */
   nextAfterBeerId: number | null;
   budgetRemaining: BudgetRemaining;
+  /** The commit this service's dist/ was built from; null when unknown. The same on every branch. */
+  codeRevision: DeployedRevision;
 }
 
 const answer = (value: AdjudicateAnswer): SkillOutcome => ({
@@ -87,6 +90,7 @@ export function adjudicateSkill(deps: {
   db: DB; gate: UntappdGate; store: VerdictStore; log: pino.Logger; now?: () => Date;
   /** Gate calls budgeted for one row (DATA_AGENT_ADJUDICATE_CALLS_PER_ROW). */
   callsPerRow: number;
+  codeRevision: DeployedRevision;
   /** The probe's pause between rows; the gate paces the searches themselves. Tests pass a no-op. */
   sleep?: (ms: number) => Promise<void>;
 }): SkillDef<AdjudicateInput> {
@@ -108,7 +112,7 @@ export function adjudicateSkill(deps: {
       if (rowsTotal === 0) {
         return answer({
           verdictId: null, issue: input.issue, probedAt: null, tally: tallyVerdicts([]), summary: 'no rows to probe',
-          rowsTotal: 0, probed: 0, rowsRemaining: 0, nextAfterBeerId: null, budgetRemaining: deps.gate.remaining(),
+          rowsTotal: 0, probed: 0, rowsRemaining: 0, nextAfterBeerId: null, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision,
         });
       }
       const search = deps.gate.forClass('adjudicate');
@@ -166,7 +170,7 @@ export function adjudicateSkill(deps: {
       if (probed === 0) {
         return answer({
           verdictId: null, issue: input.issue, probedAt: null, tally: tallyVerdicts([]), summary: 'no rows probed',
-          rowsTotal, probed: 0, rowsRemaining, nextAfterBeerId, budgetRemaining: deps.gate.remaining(),
+          rowsTotal, probed: 0, rowsRemaining, nextAfterBeerId, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision,
         });
       }
       const verdictId = deps.store.save(file);
@@ -174,7 +178,7 @@ export function adjudicateSkill(deps: {
       deps.log.info({ issue: file.issue, verdictId, tally }, 'data-agent: adjudicate verdict file stored');
       return answer({
         verdictId, issue: file.issue, probedAt: file.probed_at, tally, summary: summarizeProbe(file),
-        rowsTotal, probed, rowsRemaining, nextAfterBeerId, budgetRemaining: deps.gate.remaining(),
+        rowsTotal, probed, rowsRemaining, nextAfterBeerId, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision,
       });
     },
   };

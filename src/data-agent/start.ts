@@ -6,6 +6,7 @@ import { ALGOLIA_DEFAULTS, createAlgoliaSearch } from '../sources/untappd/algoli
 import type { DB } from '../storage/db';
 import { openReadOnlyDb as openReadOnlyDbFile } from './db';
 import type { DataAgentEnv } from './env';
+import type { DeployedRevision } from './revision';
 import { createSearchBudget } from './search-budget';
 import { createDataAgentApp } from './server';
 import { adjudicateSkill } from './skills/adjudicate-skill';
@@ -68,7 +69,12 @@ export interface StartSeams {
 // Resolves only once the socket is really listening and rejects on a listen error. Express 5's
 // `app.listen(cb)` hands a listen error to the same callback as success, which let the service
 // log "listening" over an EADDRINUSE and exit 0.
-export async function startDataAgent(env: DataAgentEnv, log: pino.Logger, seams: StartSeams = {}): Promise<DataAgentHandle> {
+export async function startDataAgent(
+  env: DataAgentEnv, log: pino.Logger,
+  /** Read once by index.ts at start (dist/REVISION): what /healthz and the answers name. */
+  revision: DeployedRevision,
+  seams: StartSeams = {},
+): Promise<DataAgentHandle> {
   const openReadOnlyDb = seams.openDb ?? openReadOnlyDbFile;
   const schedule = seams.schedule ?? realSchedule;
   // Fail at startup, not at the first skill, when the database is missing or unreadable. Each
@@ -110,12 +116,12 @@ export async function startDataAgent(env: DataAgentEnv, log: pino.Logger, seams:
     snapshotSkill({ openSource, stateDir: env.DATA_AGENT_STATE_DIR, publicUrl: env.DATA_AGENT_PUBLIC_URL,
       reuseSeconds: env.DATA_AGENT_SNAPSHOT_REUSE_SECONDS }),
     searchSkill({ gate }),
-    adjudicateSkill({ db: readDb, gate, store, log, callsPerRow: env.DATA_AGENT_ADJUDICATE_CALLS_PER_ROW }),
-    closeoutSkill({ db: readDb }),
+    adjudicateSkill({ db: readDb, gate, store, log, callsPerRow: env.DATA_AGENT_ADJUDICATE_CALLS_PER_ROW, codeRevision: revision }),
+    closeoutSkill({ db: readDb, codeRevision: revision }),
   ];
   const app = createDataAgentApp({
     token: env.DATA_AGENT_TOKEN, publicUrl: env.DATA_AGENT_PUBLIC_URL,
-    stateDir: env.DATA_AGENT_STATE_DIR, log, skills,
+    stateDir: env.DATA_AGENT_STATE_DIR, log, skills, revision,
   });
   const server = createServer(app);
   try {

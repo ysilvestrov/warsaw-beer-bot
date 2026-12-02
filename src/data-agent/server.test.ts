@@ -18,7 +18,7 @@ let base: string;
 beforeEach(async () => {
   const app = createDataAgentApp({
     token: TOKEN, publicUrl: 'http://127.0.0.1:1', stateDir: mkdtempSync(join(tmpdir(), 'wbb-server-')),
-    log: pino({ level: 'silent' }), skills: [],
+    log: pino({ level: 'silent' }), skills: [], revision: null,
   });
   server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -59,6 +59,30 @@ test('health and the agent card stay public', async () => {
   expect({ health: health.status, card: card.status }).toEqual({ health: 200, card: 200 });
 });
 
+describe('/healthz names the code revision, without a token', () => {
+  const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+  async function healthOf(revision: string | null) {
+    const app = createDataAgentApp({
+      token: TOKEN, publicUrl: 'http://127.0.0.1:1', stateDir: mkdtempSync(join(tmpdir(), 'wbb-server-')),
+      log: pino({ level: 'silent' }), skills: [], revision,
+    });
+    const own = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => own.once('listening', resolve));
+    const res = await fetch(`http://127.0.0.1:${(own.address() as AddressInfo).port}/healthz`);
+    const body = await res.json();
+    await new Promise<void>((resolve) => { own.close(() => resolve()); });
+    return { status: res.status, body };
+  }
+
+  test('a known revision is in the body', async () => {
+    expect(await healthOf(SHA)).toEqual({ status: 200, body: { ok: true, revision: SHA } });
+  });
+
+  test('an unknown revision is an explicit null, not an absent field', async () => {
+    expect(await healthOf(null)).toEqual({ status: 200, body: { ok: true, revision: null } });
+  });
+});
+
 describe('the task store is bounded', () => {
   const refuser: SkillDef<Record<string, never>> = {
     id: 'refuser', input: z.strictObject({}), maxConcurrent: 1,
@@ -68,7 +92,7 @@ describe('the task store is bounded', () => {
   test('after maxTasks + 1 refused calls the first task is unknown and the last is known', async () => {
     const app = createDataAgentApp({
       token: TOKEN, publicUrl: 'http://127.0.0.1:1', stateDir: mkdtempSync(join(tmpdir(), 'wbb-server-')),
-      log: pino({ level: 'silent' }), skills: [refuser], taskLimits: { ttlMs: 60_000, maxTasks: 2 },
+      log: pino({ level: 'silent' }), skills: [refuser], revision: null, taskLimits: { ttlMs: 60_000, maxTasks: 2 },
     });
     const agent = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => agent.once('listening', resolve));

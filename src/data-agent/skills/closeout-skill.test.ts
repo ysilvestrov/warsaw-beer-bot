@@ -10,6 +10,7 @@ import { openReadOnlyDb } from '../db';
 import { closeoutSkill } from './closeout-skill';
 import { createSkillRegistry } from './registry';
 
+const REV = 'abcdef0123456789abcdef0123456789abcdef01';
 const ctx = { log: pino({ level: 'silent' }) };
 
 // A file database seeded through a writable handle, then handed to the skill read-only, as the
@@ -37,7 +38,7 @@ function addLinkedRow(db: ReturnType<typeof openDb>, name: string, issue: number
 }
 
 const dispatch = (db: ReturnType<typeof openReadOnlyDb>, request: Record<string, unknown>) =>
-  createSkillRegistry([closeoutSkill({ db })]).dispatch({ skill: 'closeout', ...request }, ctx);
+  createSkillRegistry([closeoutSkill({ db, codeRevision: REV })]).dispatch({ skill: 'closeout', ...request }, ctx);
 
 const dataPart = (value: unknown) => ({
   kind: 'completed',
@@ -46,7 +47,7 @@ const dataPart = (value: unknown) => ({
 
 test('an issue with no rows reports an empty cohort, ready, as inspectOrphanIssue does', async () => {
   expect(await dispatch(readOnlyFixture(), { issue: 697 }))
-    .toEqual(dataPart({ issueNumber: 697, rows: [], repairs: [], ready: true }));
+    .toEqual(dataPart({ issueNumber: 697, rows: [], repairs: [], ready: true, codeRevision: REV }));
 });
 
 test('one blocked row is reported with its exact reason, on a read-only handle', async () => {
@@ -57,13 +58,14 @@ test('one blocked row is reported with its exact reason, on a read-only handle',
     rows: [{ beerId, state: 'blocked', reason: 'no current positive replay or active disposition' }],
     repairs: [],
     ready: false,
+    codeRevision: REV,
   }));
 });
 
 test('rows of another issue are not reported', async () => {
   const db = readOnlyFixture((w) => { addLinkedRow(w, 'Still unknown', 698); });
   expect(await dispatch(db, { issue: 697 }))
-    .toEqual(dataPart({ issueNumber: 697, rows: [], repairs: [], ready: true }));
+    .toEqual(dataPart({ issueNumber: 697, rows: [], repairs: [], ready: true, codeRevision: REV }));
 });
 
 test.each([
@@ -78,5 +80,11 @@ test.each([
 });
 
 test('closeout admits four calls at once', () => {
-  expect(closeoutSkill({ db: readOnlyFixture() }).maxConcurrent).toBe(4);
+  expect(closeoutSkill({ db: readOnlyFixture(), codeRevision: REV }).maxConcurrent).toBe(4);
+});
+
+test('a service that read no revision answers codeRevision null', async () => {
+  const outcome = await createSkillRegistry([closeoutSkill({ db: readOnlyFixture(), codeRevision: null })])
+    .dispatch({ skill: 'closeout', issue: 697 }, ctx);
+  expect(outcome).toEqual(dataPart({ issueNumber: 697, rows: [], repairs: [], ready: true, codeRevision: null }));
 });
