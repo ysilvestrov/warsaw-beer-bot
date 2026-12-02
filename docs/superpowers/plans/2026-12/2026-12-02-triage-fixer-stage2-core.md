@@ -129,3 +129,21 @@ export function readDeployedRevision(distDir: string, readFile?: (path: string) 
 - Покриття спеки: §9 п. 2 «`gate.sh`, setup script» — задача 3; «проба вкладеного cross-review» — задача 0; «інструкція, мітки, рутина» — свідомо в обв'язці. Блокер стадії 2 з наскрізного рев'ю обв'язки В — задача 1. Знахідки розгортання 1–3 — задачі 2 і 4.
 - Узгодженість імен: `readDeployedRevision`, `DeployedRevision`, поле `revision` у `/healthz`, поле `codeRevision` у відповідях навичок, команда `deployed --contains`, коди 20/21 — однакові в задачах 1 і 5.
 - Спільні файли: `docs/data-agent.md` правлять задачі 2, 4 і 5 — різні розділи; задача 5 іде останньою й звіряє цілий документ. `scripts/data-agent-client/cli.ts` — лише задача 1; `package.json` — лише задача 2.
+
+---
+
+### Task 6 (додано після наскрізного рев'ю; рішення власника 02.12): закриття чекає, поки деплой устоїться
+
+**Чому.** `deployed --contains` відповідав «так», щойно data-agent перезапустився на новому коді. Автодеплой (`deploy/autodeploy.sh`, `WINDOW_S=600`) ще 10 хвилин може відкотити код і базу, а закрите issue він не відкриє: бот прочитає закриття як «фікс приїхав». Відкат іде через `deploy.sh` старого коміту, який перезапускає data-agent, тож після відкату ревізія інша, а час роботи процесу скинутий. Сам відкат триває кілька хвилин після кінця вікна, тому поріг — 20 хвилин, а не 10.
+
+**Files:** `src/data-agent/server.ts`, `src/data-agent/start.ts` (+ тести), `scripts/data-agent-client/cli.ts` (+ `cli.test.ts`), `docs/data-agent.md`, `spec.md`, дизайн-спека (поправка 3: новий рядок §8 «Фікс задеплоєно й устоявся»).
+
+- `/healthz` → `{"ok":true,"revision":…,"uptimeSeconds":<ціле ≥ 0>}`. Час рахує сервер монотонним годинником від старту процесу (ін'єктований `now` для тесту); годинник клієнта не бере участі.
+- Клієнт: `export const SETTLE_SECONDS = 1200` (закріплює один тест, з коментарем про `WINDOW_S=600` і тривалість відкату). `deployed --contains`:
+  - `contains: true` і `uptimeSeconds ≥ 1200` → stdout `{"revision":"…","contains":true,"settled":true,"uptimeSeconds":N}`, код 0;
+  - `contains: true` і `uptimeSeconds < 1200` → `"settled":false`, код 22, stderr `data-agent: the fix is deployed but not settled — wait <1200−N> s (a failed deploy is rolled back within this window)`;
+  - `contains: true`, а `uptimeSeconds` немає або воно не ціле ≥ 0 → `"settled":null`, код 21, stderr називає причину;
+  - `contains: false` (код 20) і `null` (код 21) — як раніше; поля `settled` і `uptimeSeconds` присутні завжди (`null`, коли невідомі).
+- Межі в тестах: 1199 → 22 (чекати 1 с), 1200 → 0, 0 → 22, поле відсутнє → 21, дробове чи від'ємне → 21.
+- Документи: таблиця кодів (0/20/21/22), рядок у таблиці рішень «22 → чекати названий час і повторити; не закривати», відоме обмеження: якщо відкат сам зламався посередині (`rollback_failed`), data-agent може лишитись на новому коді — у цьому стані бот зупинений і власник має алерт автодеплою; механіка цього не розрізняє.
+- [ ] тести → реалізація → повний гейт → коміт `feat(data-agent): closure waits for the deploy to settle — uptime in /healthz, exit 22 in the client`.
