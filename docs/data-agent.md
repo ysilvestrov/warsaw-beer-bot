@@ -240,7 +240,13 @@ npm run -s data-agent -- <команда> …
   чи опція до `git` не потрапляють: інакше код виходу 2). Читає публічний `/healthz` (токен не
   потрібен і не надсилається; відповідь без `ok: true` — це код 21 з рядком `/healthz did not answer ok:true`) і питає
   локальний `git --no-replace-objects merge-base --is-ancestor <commit> <revision>` (кожен виклик `git` має
-  ліміт 60 с; вичерпаний — код 21 з рядком `git timed out after 60 s`).
+  ліміт 60 с; вичерпаний — код 21 з рядком `git timed out after 60 s`). Перед цим, після перевірки
+  на неглибокий клон, — той самий виклик проти `origin/main`: коміт, якого там немає, — код 21 з рядком
+  `data-agent: <commit> is not on origin/main — pass the merge commit of the fix (merge_commit_sha), not the
+  branch head`, незалежно від того, чи є він у сервісі (голова гілки після rebase-мерджу інакше читалася б
+  як «не задеплоєно», код 20, назавжди); невідомий `origin/main` чи відсутній коміт — теж 21, з рядком
+  `data-agent: git could not compare <commit> with origin/main (exit <n>) — run git fetch origin main (and
+  make sure the commit is fetched)`.
   Відповідь у stdout — один рядок `{"revision":…,"contains":…,"settled":…,"uptimeSeconds":…}`, а код
   виходу різнить чотири випадки (§5.3). «Устоявся» (`settled`) — це коли код містить коміт **і**
   процес data-agent працює щонайменше 1200 с (`SETTLE_SECONDS`): автодеплой ще 600 с (`WINDOW_S`) може
@@ -255,7 +261,7 @@ npm run -s data-agent -- <команда> …
   а stderr каже `data-agent: the fix is deployed, but /healthz gives no usable uptimeSeconds (<значення>)
   — the service is older than this check or broken`.
   «Не доведено» (21) — це будь-яка нездатність знати: сервіс не назвав ревізії, клон неглибокий,
-  `git` не може порівняти (коміту чи ревізії немає локально, `git` не встановлено). Збій `git` ніколи не
+  `git` не може порівняти (коміту чи ревізії немає локально, `git` не встановлено), коміт не на `origin/main`. Збій `git` ніколи не
   читається як «ні». Для сервісу без ревізії stderr каже `data-agent: the service names no code revision (an older service,
   a deploy from a dirty tree, or a failed REVISION write)`, для неглибокого клона `data-agent: shallow
   clone — run git fetch --unshallow`, для відсутнього `git` `data-agent: git could not be started — is
@@ -269,8 +275,12 @@ npm run -s data-agent -- <команда> …
   {"verdictId":"<uuid>|null","issue":0,"probedAt":"<ISO>|null",
    "tally":{"rescued":0,"unrescued":0,"inconclusive":0,"already_marked":0},
    "summary":"…","rowsTotal":0,"probed":0,"rowsRemaining":0,"nextAfterBeerId":null,
-   "budgetRemaining":{"search":0,"adjudicate":0},"codeRevision":"<sha>|null"}
+   "budgetRemaining":{"search":0,"adjudicate":0},"codeRevision":"<sha>|null","callsPerRow":0}
   ```
+
+  `callsPerRow` — скільки викликів gate сервіс закладає на один рядок (`DATA_AGENT_ADJUDICATE_CALLS_PER_ROW`,
+  це K з §4); його несуть усі три гілки відповіді (збережений прогін, порожня сторінка, прогін без жодного
+  пробуваного рядка). Розмір прогону рахуй із цього числа, а не з типового.
 
   `codeRevision` — sha коміту, з якого `deploy.sh` зібрав `dist/` сервісу, що виконав цей виклик, або
   `null`, якщо сервіс його не знає (§8). Його ж несе відповідь `closeout`.
@@ -295,8 +305,8 @@ npm run -s data-agent -- <команда> …
 | 13 | `{"refused":"budget_exhausted"}` | у класу немає слотів (для `adjudicate` — не вистачає на один рядок і дві канарки) |
 | 14 | `{"refused":"canary_failed"}` | канарка `adjudicate` не пройшла: пошук Untappd схоже зламаний; вердиктів немає |
 | 15 | `{"refused":"unknown"}` | сервер відмовив з причиною, якої цей клієнт не знає (сервер новіший) |
-| 20 | `{"revision":"<sha>","contains":false,"settled":null,…}` | лише `deployed`: працюючий код **не містить** коміт — фікс ще не задеплоєно |
-| 21 | `{"revision":…,"contains":null\|true,"settled":null,…}` | лише `deployed`: **не доведено** ні так, ні ні, або код є, а придатного `uptimeSeconds` нема (див. вище) |
+| 20 | `{"revision":"<sha>","contains":false,"settled":null,…}` | лише `deployed`: коміт є на `origin/main`, але працюючий код його **не містить** — фікс ще не задеплоєно |
+| 21 | `{"revision":…,"contains":null\|true,"settled":null,…}` | лише `deployed`: **не доведено** ні так, ні ні (зокрема коміт не на `origin/main`), або код є, а придатного `uptimeSeconds` нема (див. вище) |
 | 22 | `{"revision":"<sha>","contains":true,"settled":false,"uptimeSeconds":<N<1200>}` | лише `deployed`: фікс задеплоєно, але ще не устоявся — чекати названі секунди |
 
 ### 5.4 Таблиця рішень

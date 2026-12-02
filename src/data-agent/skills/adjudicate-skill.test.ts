@@ -133,6 +133,7 @@ test('a rescued and an unrescued row: one verdict file is stored and only its su
             // Four gate calls (two canaries, one search a row) out of 100.
             budgetRemaining: { search: 96, adjudicate: 96 },
             codeRevision: REV,
+            callsPerRow: 8,
           },
         },
         metadata: undefined, filename: '', mediaType: 'application/json',
@@ -142,10 +143,10 @@ test('a rescued and an unrescued row: one verdict file is stored and only its su
   });
 });
 
-test('the data part carries no verdicts, only the eleven summary keys', async () => {
+test('the data part carries no verdicts, only the twelve summary keys', async () => {
   const outcome = await fixture().dispatch({ issue: 697 });
   expect(Object.keys(completedData(outcome)).sort()).toEqual([
-    'budgetRemaining', 'codeRevision', 'issue', 'nextAfterBeerId', 'probed', 'probedAt', 'rowsRemaining', 'rowsTotal', 'summary', 'tally', 'verdictId',
+    'budgetRemaining', 'callsPerRow', 'codeRevision', 'issue', 'nextAfterBeerId', 'probed', 'probedAt', 'rowsRemaining', 'rowsTotal', 'summary', 'tally', 'verdictId',
   ]);
 });
 
@@ -197,6 +198,31 @@ test('an empty canary is refused as canary_failed, no row is probed, and nothing
     .toEqual({ outcome: { kind: 'refused', reason: 'canary_failed' }, stored: [], queries: [CANARY_QUERY] });
 });
 
+// The caller sizes its own run from this number, so it is the server's configured value, not a default.
+describe('callsPerRow is the value the skill was built with, on every answer', () => {
+  test('a stored run names it', async () => {
+    const data = completedData(await fixture({ callsPerRow: 3 }).dispatch({ issue: 697 }));
+    expect(data.callsPerRow).toBe(3);
+  });
+
+  test('an empty page names it', async () => {
+    const data = completedData(await fixture({ callsPerRow: 5 }).dispatch({ issue: 999 }));
+    expect({ rowsTotal: data.rowsTotal, callsPerRow: data.callsPerRow }).toEqual({ rowsTotal: 0, callsPerRow: 5 });
+  });
+
+  test('a run in which no row was really probed names it', async () => {
+    const refusing = gateOf({
+      search: async (q) => {
+        if (q === CANARY_QUERY) return [GUINNESS];
+        throw new GateRefused('budget_exhausted');
+      },
+      hydrateByBid: async () => new Map<number, HydratedBeer | null>(),
+    });
+    const data = completedData(await fixture({ gate: refusing, callsPerRow: 11 }).dispatch({ issue: 697 }));
+    expect({ probed: data.probed, callsPerRow: data.callsPerRow }).toEqual({ probed: 0, callsPerRow: 11 });
+  });
+});
+
 test('a gate that refuses every lookup after the canary stores nothing and is not done, never unrescued', async () => {
   const refusing = gateOf({
     search: async (q) => {
@@ -212,7 +238,7 @@ test('a gate that refuses every lookup after the canary stores nothing and is no
     data: {
       verdictId: null, issue: 697, probedAt: null, tally: { rescued: 0, unrescued: 0, inconclusive: 0, already_marked: 0 },
       summary: 'no rows probed', rowsTotal: 2, probed: 0, rowsRemaining: 2, nextAfterBeerId: 0,
-      budgetRemaining: { search: 100, adjudicate: 100 }, codeRevision: REV,
+      budgetRemaining: { search: 100, adjudicate: 100 }, codeRevision: REV, callsPerRow: 8,
     },
     stored: [],
   });
@@ -335,7 +361,7 @@ describe('an empty page costs nothing', () => {
         $case: 'data',
         value: {
           verdictId: null, issue, probedAt: null, tally: { rescued: 0, unrescued: 0, inconclusive: 0, already_marked: 0 },
-          summary: 'no rows to probe', rowsTotal: 0, probed: 0, rowsRemaining: 0, nextAfterBeerId: null, budgetRemaining, codeRevision: REV,
+          summary: 'no rows to probe', rowsTotal: 0, probed: 0, rowsRemaining: 0, nextAfterBeerId: null, budgetRemaining, codeRevision: REV, callsPerRow: 8,
         },
       },
       metadata: undefined, filename: '', mediaType: 'application/json',
@@ -546,7 +572,7 @@ test('a lookup never takes the closing canary\'s last slot, and the row it could
     data: {
       verdictId: null, issue: 699, probedAt: null, tally: { rescued: 0, unrescued: 0, inconclusive: 0, already_marked: 0 },
       summary: 'no rows probed', rowsTotal: 1, probed: 0, rowsRemaining: 1, nextAfterBeerId: 0,
-      budgetRemaining: { search: 0, adjudicate: 0 }, codeRevision: REV,
+      budgetRemaining: { search: 0, adjudicate: 0 }, codeRevision: REV, callsPerRow: 1,
     },
     queries: [CANARY_QUERY, 'Pinta Ultra Ciemna Strona Mocy', CANARY_QUERY],
     // Left after each call's slot: one slot was left for the closing canary, and it took it.

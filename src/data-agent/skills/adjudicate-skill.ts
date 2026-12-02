@@ -42,6 +42,11 @@ export interface AdjudicateAnswer {
   budgetRemaining: BudgetRemaining;
   /** The commit this service's dist/ was built from; null when unknown. The same on every branch. */
   codeRevision: DeployedRevision;
+  /**
+   * Gate calls this service budgets for one row (DATA_AGENT_ADJUDICATE_CALLS_PER_ROW): the K of its
+   * own sizing. A caller sizes its run from this value, not from the documented default.
+   */
+  callsPerRow: number;
 }
 
 const answer = (value: AdjudicateAnswer): SkillOutcome => ({
@@ -112,7 +117,7 @@ export function adjudicateSkill(deps: {
       if (rowsTotal === 0) {
         return answer({
           verdictId: null, issue: input.issue, probedAt: null, tally: tallyVerdicts([]), summary: 'no rows to probe',
-          rowsTotal: 0, probed: 0, rowsRemaining: 0, nextAfterBeerId: null, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision,
+          rowsTotal: 0, probed: 0, rowsRemaining: 0, nextAfterBeerId: null, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision, callsPerRow: deps.callsPerRow,
         });
       }
       const search = deps.gate.forClass('adjudicate');
@@ -170,7 +175,7 @@ export function adjudicateSkill(deps: {
       if (probed === 0) {
         return answer({
           verdictId: null, issue: input.issue, probedAt: null, tally: tallyVerdicts([]), summary: 'no rows probed',
-          rowsTotal, probed: 0, rowsRemaining, nextAfterBeerId, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision,
+          rowsTotal, probed: 0, rowsRemaining, nextAfterBeerId, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision, callsPerRow: deps.callsPerRow,
         });
       }
       const verdictId = deps.store.save(file);
@@ -178,7 +183,7 @@ export function adjudicateSkill(deps: {
       deps.log.info({ issue: file.issue, verdictId, tally }, 'data-agent: adjudicate verdict file stored');
       return answer({
         verdictId, issue: file.issue, probedAt: file.probed_at, tally, summary: summarizeProbe(file),
-        rowsTotal, probed, rowsRemaining, nextAfterBeerId, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision,
+        rowsTotal, probed, rowsRemaining, nextAfterBeerId, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision, callsPerRow: deps.callsPerRow,
       });
     },
   };

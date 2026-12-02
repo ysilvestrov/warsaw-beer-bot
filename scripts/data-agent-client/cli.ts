@@ -316,7 +316,9 @@ const SHALLOW_HINT = 'data-agent: shallow clone — run git fetch --unshallow';
  * Whether the running revision contains `commit` and has settled: 0 yes, 20 no, 21 not proven, 22 not settled yet. "Not proven" is
  * every way of not knowing — the service names no revision, the clone is shallow (or cannot say),
  * git cannot compare (commit missing locally, ambiguous, git absent). Only git's own exit status 1
- * from `merge-base --is-ancestor` means "not an ancestor"; a failure is never read as "no".
+ * from `merge-base --is-ancestor` means "not an ancestor"; a failure is never read as "no". The commit
+ * must also be an ancestor of `origin/main` (checked after the shallow check, before the comparison
+ * with the service): otherwise it is 21, whether or not the service has it.
  */
 async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandOutcome> {
   const health = await deps.health();
@@ -341,6 +343,16 @@ async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandO
   if (shallow.stdout.trim() === 'true') return notProven([SHALLOW_HINT]);
   if (shallow.stdout.trim() !== 'false') {
     return notProven(['data-agent: git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits']);
+  }
+  // Before the comparison with the service: a branch head that a rebase-merge replaced is on no
+  // branch of main, so "is it in the service" would answer 20 for it forever.
+  const onMain = deps.run('git', [...GIT_SAFE, 'merge-base', '--is-ancestor', commit, 'origin/main']);
+  if (onMain.status === 1) {
+    return notProven([`data-agent: ${commit} is not on origin/main — pass the merge commit of the fix (merge_commit_sha), not the branch head`]);
+  }
+  if (onMain.status !== 0) {
+    if (onMain.timedOut === true) return notProven([GIT_TIMEOUT]);
+    return notProven([`data-agent: git could not compare ${commit} with origin/main (exit ${onMain.status}) — run git fetch origin main (and make sure the commit is fetched)`]);
   }
   const ancestry = deps.run('git', [...GIT_SAFE, 'merge-base', '--is-ancestor', commit, revision]);
   const { status } = ancestry;

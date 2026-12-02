@@ -2844,7 +2844,7 @@ submit сторінки до backend або паузу між сторінкам
   старті (`src/data-agent/revision.ts`) і називає його в `/healthz` (`revision`) та в `codeRevision`
   відповідей `adjudicate` і `closeout`; відсутній, порожній, `dirty` чи не 40-hex файл — `null`.
   Це заявка сервісу про себе: що байти `dist/` відповідають sha, не доведено. Закривати issue, яке
-  чинить фікс, можна лише після `deployed --contains <merge-коміт>` з кодом 0. `/healthz` ще дає
+  чинить фікс, можна лише після `deployed --contains <merge-коміт>` з кодом 0 (коміт мусить бути на `origin/main`, інакше 21; `adjudicate` називає `callsPerRow` сервісу). `/healthz` ще дає
   `uptimeSeconds` (ціле, монотонний годинник сервера від створення HTTP-застосунку, після відкриття бази)
   і йде з `Cache-Control: no-store`. `deployed --contains` приймає лише повний 40-значний hex у нижньому регістрі,
   читає `/healthz` лише з `ok: true`, викликає `git --no-replace-objects` із лімітом 60 с на виклик; збій або вичерпання часу — код 21.

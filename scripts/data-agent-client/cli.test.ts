@@ -411,18 +411,21 @@ describe('deployed --contains', () => {
   }
   const SHALLOW_NO = { 'rev-parse --is-shallow-repository': { status: 0, stdout: 'false\n' } };
   const ANCESTOR = `merge-base --is-ancestor ${FIX} ${SHA}`;
+  const ON_MAIN = `merge-base --is-ancestor ${FIX} origin/main`;
+  /** Not shallow, and the fix is on origin/main: what every comparison with the service's revision starts from. */
+  const READY = { ...SHALLOW_NO, [ON_MAIN]: { status: 0 } };
 
   test('a fix that is an ancestor of a revision that has run long enough: contains true, settled true, exit 0', async () => {
-    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...SHALLOW_NO, [ANCESTOR]: { status: 0 } });
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...READY, [ANCESTOR]: { status: 0 } });
     const outcome = await runCommand(['deployed', '--contains', FIX], r.deps);
     expect({ outcome, git: r.gitCalls }).toEqual({
       outcome: { exitCode: 0, stdout: `{"revision":"${SHA}","contains":true,"settled":true,"uptimeSeconds":5000}`, stderr: [] },
-      git: ['git --no-replace-objects rev-parse --is-shallow-repository', `git --no-replace-objects ${ANCESTOR}`],
+      git: ['git --no-replace-objects rev-parse --is-shallow-repository', `git --no-replace-objects ${ON_MAIN}`, `git --no-replace-objects ${ANCESTOR}`],
     });
   });
 
   const contained = (uptimeSeconds: number | null) => {
-    const r = rig({ revision: SHA, uptimeSeconds }, { ...SHALLOW_NO, [ANCESTOR]: { status: 0 } });
+    const r = rig({ revision: SHA, uptimeSeconds }, { ...READY, [ANCESTOR]: { status: 0 } });
     return runCommand(['deployed', '--contains', FIX], r.deps);
   };
 
@@ -458,7 +461,7 @@ describe('deployed --contains', () => {
   });
 
   test('a fix that is not an ancestor: contains false, exit 20', async () => {
-    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...SHALLOW_NO, [ANCESTOR]: { status: 1 } });
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...READY, [ANCESTOR]: { status: 1 } });
     expect(await runCommand(['deployed', '--contains', FIX], r.deps))
       .toEqual({ exitCode: 20, stdout: `{"revision":"${SHA}","contains":false,"settled":null,"uptimeSeconds":5000}`, stderr: [] });
   });
@@ -490,7 +493,7 @@ describe('deployed --contains', () => {
   });
 
   test('git failing with "unknown revision" (exit 128) is contains null, exit 21, never false', async () => {
-    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...SHALLOW_NO, [ANCESTOR]: { status: 128 } });
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...READY, [ANCESTOR]: { status: 128 } });
     expect(await runCommand(['deployed', '--contains', FIX], r.deps)).toEqual({
       exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
       stderr: [`data-agent: git could not compare ${FIX} with ${SHA} (exit 128) — is the commit fetched?`],
@@ -541,6 +544,50 @@ describe('deployed --contains', () => {
     });
   });
 
+  // The merge commit is the one that is on origin/main after a rebase-merge: the branch head never is.
+  test('a commit that is not on origin/main is exit 21 naming the merge commit to pass; the service revision is not compared', async () => {
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...SHALLOW_NO, [ON_MAIN]: { status: 1 } });
+    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
+      outcome: {
+        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
+        stderr: [`data-agent: ${FIX} is not on origin/main — pass the merge commit of the fix (merge_commit_sha), not the branch head`],
+      },
+      git: ['git --no-replace-objects rev-parse --is-shallow-repository', `git --no-replace-objects ${ON_MAIN}`],
+    });
+  });
+
+  test('an unknown origin/main (git exit 128) is exit 21 telling to fetch it, never "not on main"', async () => {
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...SHALLOW_NO, [ON_MAIN]: { status: 128 } });
+    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
+      outcome: {
+        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
+        stderr: [`data-agent: git could not compare ${FIX} with origin/main (exit 128) — run git fetch origin main (and make sure the commit is fetched)`],
+      },
+      git: ['git --no-replace-objects rev-parse --is-shallow-repository', `git --no-replace-objects ${ON_MAIN}`],
+    });
+  });
+
+  test('a merge-base against origin/main that timed out is exit 21 saying it timed out', async () => {
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...SHALLOW_NO, [ON_MAIN]: { status: null, timedOut: true } });
+    expect(await runCommand(['deployed', '--contains', FIX], r.deps)).toEqual({
+      exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
+      stderr: ['data-agent: git timed out after 60 s — cannot compare commits'],
+    });
+  });
+
+  test('a commit that is on origin/main but not yet in the service is still exit 20: the main check does not hide "not deployed"', async () => {
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...READY, [ANCESTOR]: { status: 1 } });
+    expect(await runCommand(['deployed', '--contains', FIX], r.deps)).toEqual({
+      exitCode: 20, stdout: `{"revision":"${SHA}","contains":false,"settled":null,"uptimeSeconds":5000}`, stderr: [],
+    });
+  });
+
+  test('a shallow clone is answered before origin/main is asked', async () => {
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { 'rev-parse --is-shallow-repository': { status: 0, stdout: 'true\n' } });
+    await runCommand(['deployed', '--contains', FIX], r.deps);
+    expect(r.gitCalls).toEqual(['git --no-replace-objects rev-parse --is-shallow-repository']);
+  });
+
   test('a /healthz that cannot be read is a runtime failure: exit 1, nothing on stdout, git not asked', async () => {
     const r = rig(new Error('connect ECONNREFUSED'), {});
     expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
@@ -567,7 +614,7 @@ describe('deployed --contains', () => {
   });
 
   test('a merge-base that timed out is exit 21 saying it timed out, never "no"', async () => {
-    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...SHALLOW_NO, [ANCESTOR]: { status: null, timedOut: true } });
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...READY, [ANCESTOR]: { status: null, timedOut: true } });
     expect(await runCommand(['deployed', '--contains', FIX], r.deps)).toEqual({
       exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
       stderr: ['data-agent: git timed out after 60 s — cannot compare commits'],

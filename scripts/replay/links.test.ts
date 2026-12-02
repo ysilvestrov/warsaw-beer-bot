@@ -1,3 +1,4 @@
+import { afterEach, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +12,20 @@ import { gzipSync } from 'node:zlib';
 import { fetchSnapshot } from '../data-agent-client/cli';
 import { runCli, writeFileAtomic } from './cli';
 import type { CodeRevision } from './revision';
+
+// The matcher the replay calls, replaceable per test and restored after each: the test below needs the
+// same snapshot to get a different answer from the code under replay, which no real code change gives.
+const matcher = vi.hoisted(() => ({
+  real: null as unknown as (...args: unknown[]) => unknown,
+  impl: null as unknown as (...args: unknown[]) => unknown,
+}));
+vi.mock('../../src/domain/matcher', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/domain/matcher')>();
+  matcher.real = actual.matchPrepared as (...args: unknown[]) => unknown;
+  matcher.impl = matcher.real;
+  return { ...actual, matchPrepared: (...args: unknown[]) => matcher.impl(...args) };
+});
+afterEach(() => { matcher.impl = matcher.real; });
 
 const REVISION: CodeRevision = { commit: 'c0ffee0123456789abcdef0123456789abcdef01', dirty: false };
 const opts = { codeRevision: REVISION };
@@ -239,4 +254,29 @@ test('the client CLI\'s fileSha256, the replay\'s snapshotSha256 and the diff\'s
     replay: async () => before, writeAtomic: writeFileAtomic, readFile: readFileSync, issueReplay: null,
   });
   expect([report.fileSha256, before.snapshotSha256, JSON.parse(diff.stdout!).snapshotSha256]).toEqual([expected, expected, expected]);
+});
+
+// The replay's reason to exist: the same snapshot, a different answer from the matcher under replay,
+// and `replay:diff` names exactly that link.
+test('a matcher that answers differently for one link on the same snapshot shows exactly that link as changed', async () => {
+  const { snapshotPath, dir, ids } = await fixture();
+  const first = await replayLinks(snapshotPath, opts);
+  // Link 2 is the only tap of brewery "Pinta" named "Atak Chmielu" that is replayed: it answers the other Kingpin beer.
+  matcher.impl = (input, ...rest) => {
+    const { brewery, name } = input as { brewery: string; name: string };
+    return brewery === 'Pinta' && name === 'Atak Chmielu'
+      ? { id: ids.rocznikLight, confidence: 1 }
+      : matcher.real(input, ...rest);
+  };
+  const second = await replayLinks(snapshotPath, { codeRevision: { commit: 'dead0123456789abcdef0123456789abcdef0123', dirty: false } });
+  writeFileAtomic(join(dir, 'before.json'), formatLinksReplay(first));
+  writeFileAtomic(join(dir, 'after.json'), formatLinksReplay(second));
+  const diff = await runCli(['diff', '--before', join(dir, 'before.json'), '--after', join(dir, 'after.json')], {
+    replay: async () => first, writeAtomic: writeFileAtomic, readFile: readFileSync, issueReplay: null,
+  });
+  expect(diff).toEqual({
+    exitCode: 3,
+    stdout: `{"before":"c0ffee0","after":"dead012","dirty":false,"snapshotSha256":"${first.snapshotSha256}","compared":7,"changed":1,"onlyInBefore":0,"onlyInAfter":0}`,
+    stderr: [`changed 2: ${ids.atak} -> ${ids.rocznikLight}`],
+  });
 });
