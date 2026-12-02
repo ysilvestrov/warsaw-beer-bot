@@ -18,6 +18,7 @@ test('fills in the defaults', () => {
     ...base, DATA_AGENT_PORT: 3100, DATA_AGENT_STATE_DIR: '/var/lib/wbb-data-agent', LOG_LEVEL: 'info',
     DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500,
     DATA_AGENT_ADJUDICATE_RESERVE: 90, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: 8,
+    DATA_AGENT_SNAPSHOT_REUSE_SECONDS: 300,
   });
 });
 
@@ -85,6 +86,14 @@ test.each([['1', 1], ['50', 50]])('DATA_AGENT_ADJUDICATE_CALLS_PER_ROW=%s is acc
 
 test.each(['0', '51', '1.5'])('DATA_AGENT_ADJUDICATE_CALLS_PER_ROW=%s is refused', (value) => {
   failingPaths({ ...base, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: value }).toThrow(issueAt('DATA_AGENT_ADJUDICATE_CALLS_PER_ROW'));
+});
+
+test.each([['0', 0], ['3600', 3600]])('DATA_AGENT_SNAPSHOT_REUSE_SECONDS=%s is accepted', (value, parsed) => {
+  expect(loadDataAgentEnv({ ...base, DATA_AGENT_SNAPSHOT_REUSE_SECONDS: value }).DATA_AGENT_SNAPSHOT_REUSE_SECONDS).toBe(parsed);
+});
+
+test.each(['-1', '3601', '1.5', 'soon'])('DATA_AGENT_SNAPSHOT_REUSE_SECONDS=%s is refused', (value) => {
+  failingPaths({ ...base, DATA_AGENT_SNAPSHOT_REUSE_SECONDS: value }).toThrow(issueAt('DATA_AGENT_SNAPSHOT_REUSE_SECONDS'));
 });
 
 test('accepts the highest port number', () => {

@@ -1,14 +1,16 @@
 import { mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
-import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
+import { once } from 'node:events';
+import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pino from 'pino';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { createAlgoliaSearch } from '../sources/untappd/algolia';
-import { openDb } from '../storage/db';
+import { openDb, type DB } from '../storage/db';
 import { migrate } from '../storage/schema';
+import { openReadOnlyDb } from './db';
 import type { DataAgentEnv } from './env';
-import { startDataAgent, withTimeout, type SignalFetch } from './start';
+import { SHUTDOWN_GRACE_MS, startDataAgent, withTimeout, type SignalFetch } from './start';
 
 const log = pino({ level: 'silent' });
 
@@ -22,7 +24,8 @@ function env(overrides: Partial<DataAgentEnv> = {}): DataAgentEnv {
     DATA_AGENT_TOKEN: 'k'.repeat(32), DATA_AGENT_PORT: 0, DATA_AGENT_PUBLIC_URL: 'http://127.0.0.1:1',
     DATA_AGENT_STATE_DIR: join(dir, 'state'), DATABASE_PATH: dbPath, LOG_LEVEL: 'info',
     DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500,
-    DATA_AGENT_ADJUDICATE_RESERVE: 90, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: 8, ...overrides,
+    DATA_AGENT_ADJUDICATE_RESERVE: 90, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: 8,
+    DATA_AGENT_SNAPSHOT_REUSE_SECONDS: 300, ...overrides,
   };
 }
 
@@ -170,5 +173,72 @@ describe('the upstream fetch has a timeout', () => {
       { aborted: false, reason: undefined, dispatcher: undefined },
       { aborted: true, reason: 'TimeoutError', dispatcher: undefined },
     ]);
+  });
+});
+
+
+describe('shutdown is bounded', () => {
+  // The grace timer is the test's: `fire` runs what the service scheduled, `graces` records the
+  // delays asked for and `cancelled` counts the cancellations.
+  function timer() {
+    const scheduled: (() => void)[] = [];
+    const graces: number[] = [];
+    const state = { cancelled: 0 };
+    return {
+      graces, state,
+      schedule: (fn: () => void, ms: number) => { scheduled.push(fn); graces.push(ms); return () => { state.cancelled += 1; }; },
+      fire: () => scheduled.forEach((fn) => fn()),
+    };
+  }
+  const recordingOpen = () => {
+    const opened: DB[] = [];
+    return { opened, openDb: (path: string) => { const db = openReadOnlyDb(path); opened.push(db); return db; } };
+  };
+  // A request whose headers arrived and whose body never will: a connection that is in use.
+  async function stuckClient(agent: { server: { address(): unknown; once(event: 'request', fn: () => void): unknown } }) {
+    const port = (agent.server.address() as AddressInfo).port;
+    const arrived = new Promise<void>((resolve) => agent.server.once('request', () => resolve()));
+    const client = connect(port, '127.0.0.1');
+    client.on('error', () => undefined);
+    // Flowing, so that the server's FIN is read and the socket really closes.
+    client.resume();
+    client.write('POST /a2a/jsonrpc HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n');
+    await arrived;
+    return client;
+  }
+  const settled = (p: Promise<void>) => Promise.race([p.then(() => 'closed'), Promise.resolve('pending')]);
+
+  test('a connection that never finishes holds close() until the grace timer fires, then close() resolves', async () => {
+    const t = timer();
+    const db = recordingOpen();
+    const agent = await startDataAgent(env(), log, { schedule: t.schedule, openDb: db.openDb });
+    const client = await stuckClient(agent);
+    const gone = once(client, 'close');
+    const closing = agent.close();
+    const before = await settled(closing);
+    const openBefore = db.opened.map((d) => d.open);
+    t.fire();
+    await closing;
+    await gone;
+    expect({ before, openBefore, openAfter: db.opened.map((d) => d.open), graces: t.graces, cancelled: t.state.cancelled })
+      .toEqual({ before: 'pending', openBefore: [false, true], openAfter: [false, false], graces: [SHUTDOWN_GRACE_MS], cancelled: 1 });
+  });
+
+  test('with no open connection close() resolves without the timer firing, and the timer is cancelled', async () => {
+    const t = timer();
+    const db = recordingOpen();
+    const agent = await startDataAgent(env(), log, { schedule: t.schedule, openDb: db.openDb });
+    await agent.close();
+    expect({ openAfter: db.opened.map((d) => d.open), graces: t.graces, cancelled: t.state.cancelled })
+      .toEqual({ openAfter: [false, false], graces: [SHUTDOWN_GRACE_MS], cancelled: 1 });
+  });
+
+  test('a second close joins the shutdown under way and resolves with it', async () => {
+    const t = timer();
+    const agent = await startDataAgent(env(), log, { schedule: t.schedule });
+    const first = agent.close();
+    const second = agent.close();
+    await Promise.all([first, second]);
+    expect({ same: first === second, graces: t.graces }).toEqual({ same: true, graces: [SHUTDOWN_GRACE_MS] });
   });
 });

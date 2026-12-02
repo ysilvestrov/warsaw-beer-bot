@@ -440,13 +440,15 @@ test('the production service opens its own source connection per snapshot, so tw
     DATA_AGENT_TOKEN: TOKEN, DATA_AGENT_PORT: port, DATA_AGENT_PUBLIC_URL: base,
     DATA_AGENT_STATE_DIR: join(dir, 'state'), DATABASE_PATH: dbPath, LOG_LEVEL: 'info',
     DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500,
-    DATA_AGENT_ADJUDICATE_RESERVE: 90, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: 8,
+    DATA_AGENT_ADJUDICATE_RESERVE: 90, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: 8, DATA_AGENT_SNAPSHOT_REUSE_SECONDS: 300,
   }, pino({ level: 'silent' }));
   const first = await runSkill(base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
   const second = await runSkill(base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
   await agent.close();
-  expect([first, second].map((r) => ({ state: r.state, pubs: r.files[0]?.tables?.pubs })))
-    .toEqual([{ state: 'TASK_STATE_COMPLETED', pubs: 1 }, { state: 'TASK_STATE_COMPLETED', pubs: 1 }]);
+  // The second call falls inside the reuse window the env carries: same file, nothing rebuilt.
+  expect([first, second].map((r) => ({ state: r.state, pubs: r.files[0]?.tables?.pubs, reused: r.files[0]?.reused })))
+    .toEqual([{ state: 'TASK_STATE_COMPLETED', pubs: 1, reused: false }, { state: 'TASK_STATE_COMPLETED', pubs: 1, reused: true }]);
+  expect(second.files[0].url).toBe(first.files[0].url);
 });
 
 describe('one SDK client per DataAgentClient', () => {

@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -8,7 +8,8 @@ import { gunzipSync } from 'node:zlib';
 import { openDb, type DB } from '../../storage/db';
 import { migrate } from '../../storage/schema';
 import { openReadOnlyDb } from '../db';
-import { createSnapshotFile, retainSnapshots, snapshotFilePath, sweepSnapshotDir } from './snapshot-skill';
+import pino from 'pino';
+import { createSnapshotFile, retainSnapshots, snapshotFilePath, snapshotSkill, sweepSnapshotDir } from './snapshot-skill';
 
 // A file source the build opens through `openSource`, as in production; `writer` is the test's
 // own handle for seeding. `opened` lists every connection handed out, so a test can check each
@@ -42,10 +43,17 @@ test('the gzip unpacks into a database holding the copied rows', async () => {
     .toEqual([{ slug: 'p', name: 'Pub', city: 'warszawa' }]);
 });
 
-test('leaves only the gzip behind, not the uncompressed database', async () => {
+test('leaves only the gzip and its metadata behind, not the uncompressed database', async () => {
   const { openSource, stateDir } = setup();
   const file = await createSnapshotFile(openSource, stateDir);
-  expect(readdirSync(join(stateDir, 'snapshots'))).toEqual([`${file.id}.db.gz`]);
+  expect(readdirSync(join(stateDir, 'snapshots')).sort()).toEqual([`${file.id}.db.gz`, `${file.id}.json`]);
+});
+
+test('the metadata file holds the checksum, the size and the report of the build', async () => {
+  const { openSource, stateDir } = setup();
+  const file = await createSnapshotFile(openSource, stateDir);
+  const stored: unknown = JSON.parse(readFileSync(join(stateDir, 'snapshots', `${file.id}.json`), 'utf8'));
+  expect(stored).toEqual({ sha256: file.sha256, bytes: file.bytes, report: file.report });
 });
 
 // A clock an hour ahead: every file just written is past the download window, so only the count
@@ -94,7 +102,7 @@ test('retention counts only finished gzips, not another run\'s temporary file', 
   await createSnapshotFile(openSource, stateDir, 1, undefined, anHourLater);
   const newest = await createSnapshotFile(openSource, stateDir, 1, undefined, anHourLater);
   expect(readdirSync(join(stateDir, 'snapshots')).sort())
-    .toEqual([`${newest.id}.db.gz`, 'other.db.gz.tmp']);
+    .toEqual([`${newest.id}.db.gz`, `${newest.id}.json`, 'other.db.gz.tmp']);
 });
 
 test('reports the schema head and the row count of each copied table', async () => {
@@ -210,7 +218,7 @@ describe('retention keeps a file a slow client may still be downloading', () => 
     const { openSource, stateDir, dir } = aged(TWELVE.map(([name, age]): [string, number] => [name, age - 100_000]));
     const built = await createSnapshotFile(openSource, stateDir, 3, undefined, () => NOW);
     expect(readdirSync(dir).sort()).toEqual([
-      `${built.id}.db.gz`, 'a.db.gz', 'b.db.gz', 'c.db.gz', 'd.db.gz', 'e.db.gz', 'f.db.gz', 'g.db.gz', 'h.db.gz', 'i.db.gz',
+      `${built.id}.db.gz`, `${built.id}.json`, 'a.db.gz', 'b.db.gz', 'c.db.gz', 'd.db.gz', 'e.db.gz', 'f.db.gz', 'g.db.gz', 'h.db.gz', 'i.db.gz',
     ].sort());
   });
 
@@ -231,6 +239,16 @@ describe('sweepSnapshotDir', () => {
     const removed = sweepSnapshotDir(stateDir);
     expect({ removed: removed.sort(), left: readdirSync(dir) })
       .toEqual({ removed: ['a.db', 'b.db.tmp', 'b.db.tmp-journal', 'c.db.gz.tmp'], left: ['d.db.gz'] });
+  });
+
+  test('removes a metadata file whose gzip is gone and a metadata temp file, keeps a pair and a lone gzip', () => {
+    const { stateDir } = setup();
+    const dir = join(stateDir, 'snapshots');
+    mkdirSync(dir, { recursive: true });
+    for (const name of ['p.db.gz', 'p.json', 'q.db.gz', 'r.json', 's.json.tmp']) writeFileSync(join(dir, name), 'x');
+    const removed = sweepSnapshotDir(stateDir);
+    expect({ removed: removed.sort(), left: readdirSync(dir).sort() })
+      .toEqual({ removed: ['r.json', 's.json.tmp'], left: ['p.db.gz', 'p.json', 'q.db.gz'] });
   });
 
   test('a directory that does not exist yet has nothing to sweep', () => {
@@ -278,4 +296,158 @@ test.each(PLANTS)('the gunzipped snapshot holds no byte of a sentinel hidden in 
   plant(writer, sentinel);
   const file = await createSnapshotFile(openSource, stateDir);
   expect(gunzipSync(readFileSync(file.path)).includes(Buffer.from(sentinel))).toBe(false);
+});
+
+
+describe('retention removes the metadata with its gzip', () => {
+  const NOW = Date.parse('2026-12-01T12:00:00.000Z');
+  const HOUR = 60 * 60_000;
+
+  test('the files of the evicted gzip go, the pairs of the kept ones and a lone gzip stay', () => {
+    const { stateDir } = setup();
+    const dir = join(stateDir, 'snapshots');
+    mkdirSync(dir, { recursive: true });
+    const ages: [string, number][] = [
+      ['a.db.gz', 2], ['a.json', 2], ['b.db.gz', 3], ['b.json', 3], ['c.db.gz', 4], ['d.db.gz', 5], ['d.json', 5],
+    ];
+    for (const [name, hours] of ages) {
+      writeFileSync(join(dir, name), 'x');
+      const at = new Date(NOW - hours * HOUR);
+      utimesSync(join(dir, name), at, at);
+    }
+    expect({ removed: retainSnapshots(stateDir, NOW, 3), left: readdirSync(dir).sort() })
+      .toEqual({ removed: ['d.db.gz'], left: ['a.db.gz', 'a.json', 'b.db.gz', 'b.json', 'c.db.gz'] });
+  });
+});
+
+describe('the snapshot skill reuses a fresh snapshot', () => {
+  const MIN = 60_000;
+  const START = Date.parse('2026-12-01T12:00:00.000Z');
+  const ctx = { log: pino({ level: 'silent' }) };
+
+  // The clock is the test's; the file's mtime is set from it, as the real clock sets it in production.
+  function rig(reuseSeconds: number) {
+    const { openSource, opened, stateDir } = setup();
+    let clock = START;
+    const skill = snapshotSkill({
+      openSource, stateDir, publicUrl: 'http://agent', reuseSeconds, now: () => clock,
+    });
+    const answer = async () => {
+      const outcome = await skill.run({}, ctx);
+      if (outcome.kind !== 'completed') throw new Error('refused');
+      const [part] = outcome.parts;
+      return { url: part.content?.value, metadata: part.metadata };
+    };
+    const stamp = (name: string, at: number) => {
+      const date = new Date(at);
+      utimesSync(join(stateDir, 'snapshots', name), date, date);
+    };
+    return {
+      answer, opened, stateDir, stamp, openSource,
+      advance: (ms: number) => { clock += ms; },
+      gz: () => readdirSync(join(stateDir, 'snapshots')).filter((n) => n.endsWith('.db.gz')),
+    };
+  }
+
+  test('a second call within the window answers with the same file and builds nothing', async () => {
+    const r = rig(300);
+    const first = await r.answer();
+    r.stamp(r.gz()[0], START);
+    r.advance(4 * MIN);
+    const second = await r.answer();
+    expect({ opened: r.opened.length, url: second.url, files: r.gz().length })
+      .toEqual({ opened: 1, url: first.url, files: 1 });
+  });
+
+  test('the reused answer carries the metadata of the original and reused: true', async () => {
+    const r = rig(300);
+    const first = await r.answer();
+    r.stamp(r.gz()[0], START);
+    r.advance(MIN);
+    const second = await r.answer();
+    expect({ first: first.metadata?.reused, second: second.metadata, original: { ...first.metadata, reused: true } })
+      .toEqual({ first: false, second: { ...first.metadata, reused: true }, original: second.metadata });
+  });
+
+  test('a call after the window builds a new snapshot', async () => {
+    const r = rig(300);
+    const first = await r.answer();
+    r.stamp(r.gz()[0], START);
+    r.advance(6 * MIN);
+    const second = await r.answer();
+    expect({ opened: r.opened.length, same: second.url === first.url, reused: second.metadata?.reused })
+      .toEqual({ opened: 2, same: false, reused: false });
+  });
+
+  test('a file exactly as old as the window is not reused', async () => {
+    const r = rig(300);
+    await r.answer();
+    r.stamp(r.gz()[0], START);
+    r.advance(5 * MIN);
+    await r.answer();
+    expect(r.opened.length).toBe(2);
+  });
+
+  test('zero turns reuse off', async () => {
+    const r = rig(0);
+    await r.answer();
+    r.stamp(r.gz()[0], START);
+    await r.answer();
+    expect(r.opened.length).toBe(2);
+  });
+
+  test('a reused answer does not renew the file: reused at 4 minutes, built again at 6', async () => {
+    const r = rig(300);
+    await r.answer();
+    r.stamp(r.gz()[0], START);
+    r.advance(4 * MIN);
+    const atFour = await r.answer();
+    r.advance(2 * MIN);
+    const atSix = await r.answer();
+    expect({ reusedAtFour: atFour.metadata?.reused, reusedAtSix: atSix.metadata?.reused, opened: r.opened.length })
+      .toEqual({ reusedAtFour: true, reusedAtSix: false, opened: 2 });
+  });
+
+  test('a gzip without readable metadata is never reused', async () => {
+    const r = rig(300);
+    await r.answer();
+    const [name] = r.gz();
+    r.stamp(name, START);
+    unlinkSync(join(r.stateDir, 'snapshots', name.replace('.db.gz', '.json')));
+    r.advance(MIN);
+    const second = await r.answer();
+    expect({ opened: r.opened.length, reused: second.metadata?.reused }).toEqual({ opened: 2, reused: false });
+  });
+
+  test.each([
+    ['not JSON', 'nope'],
+    ['a wrong shape', JSON.stringify({ sha256: 'x', bytes: 'many' })],
+  ])('metadata that is %s is treated as absent', async (_label, text) => {
+    const r = rig(300);
+    await r.answer();
+    const [name] = r.gz();
+    r.stamp(name, START);
+    writeFileSync(join(r.stateDir, 'snapshots', name.replace('.db.gz', '.json')), text);
+    r.advance(MIN);
+    const second = await r.answer();
+    expect({ opened: r.opened.length, reused: second.metadata?.reused }).toEqual({ opened: 2, reused: false });
+  });
+
+  test('a file from the future is not reused', async () => {
+    const r = rig(300);
+    await r.answer();
+    r.stamp(r.gz()[0], START + 10 * MIN);
+    await r.answer();
+    expect(r.opened.length).toBe(2);
+  });
+
+  test('the newest of two fresh snapshots is the one reused', async () => {
+    const r = rig(300);
+    const older = await createSnapshotFile(r.openSource, r.stateDir);
+    const newer = await createSnapshotFile(r.openSource, r.stateDir);
+    r.stamp(`${older.id}.db.gz`, START - 3 * MIN);
+    r.stamp(`${newer.id}.db.gz`, START - MIN);
+    const answered = await r.answer();
+    expect({ opened: r.opened.length, url: answered.url }).toEqual({ opened: 2, url: `http://agent/files/snapshots/${newer.id}` });
+  });
 });

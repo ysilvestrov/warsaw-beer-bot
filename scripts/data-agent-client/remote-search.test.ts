@@ -47,6 +47,13 @@ test('a refusal becomes an error naming the reason', async () => {
   await expect(search.search('pinta')).rejects.toThrow(new Error('data-agent: search refused: budget_exhausted'));
 });
 
+test('an unknown refusal becomes an error naming it as unknown', async () => {
+  const { search } = recording({
+    state: 'TASK_STATE_REJECTED', message: 'refused: quota_exceeded', data: [], files: [], refusal: 'unknown',
+  });
+  await expect(search.search('pinta')).rejects.toThrow(new Error('data-agent: search refused: unknown'));
+});
+
 test('a refusal on hydrate becomes the same error', async () => {
   const { search } = recording({
     state: 'TASK_STATE_REJECTED', message: 'refused: circuit_open', data: [], files: [], refusal: 'circuit_open',

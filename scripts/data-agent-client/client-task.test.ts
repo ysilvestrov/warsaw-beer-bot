@@ -159,6 +159,24 @@ describe('summarizeTask', () => {
   });
 
   test.each([
+    ['a reason a newer server may use', 'refused: quota_exceeded'],
+    ['an empty reason', 'refused: '],
+    ['a known reason in another case', 'refused: BUSY'],
+  ])('a rejection with %s carries the unknown refusal', (_name, text) => {
+    expect(summarizeTask(task(TaskState.TASK_STATE_REJECTED, [], text))).toEqual({
+      state: 'TASK_STATE_REJECTED', message: text, refusal: 'unknown', data: [], files: [],
+    });
+  });
+
+  test.each([
+    ['a status text that only resembles a refusal', 'refused:busy'],
+    ['a status text with the prefix not at its start', 'task refused: busy'],
+  ])('a rejection with %s carries no refusal', (_name, text) => {
+    expect(summarizeTask(task(TaskState.TASK_STATE_REJECTED, [], text)))
+      .toEqual({ state: 'TASK_STATE_REJECTED', message: text, data: [], files: [] });
+  });
+
+  test.each([
     ['a rejected unknown skill', TaskState.TASK_STATE_REJECTED, 'unknown skill', 'TASK_STATE_REJECTED'],
     ['a refusal text on a completed task', TaskState.TASK_STATE_COMPLETED, 'refused: busy', 'TASK_STATE_COMPLETED'],
     ['a refusal text on a failed task', TaskState.TASK_STATE_FAILED, 'refused: busy', 'TASK_STATE_FAILED'],
@@ -207,6 +225,16 @@ describe('summarizeTask', () => {
     ['one bad count among good ones', { beers: 3, pubs: '1' }],
   ])('a table map that is %s is left out as a whole', (_label, tables) => {
     expect(fileOf({ schemaVersion: 51, tables }))
+      .toStrictEqual([{ url: URL_X, sha256: SHA, bytes: 12, schemaVersion: 51 }]);
+  });
+
+  test.each([[true], [false]])('carries reused: %s from the file metadata', (reused) => {
+    expect(fileOf({ schemaVersion: 51, reused }))
+      .toStrictEqual([{ url: URL_X, sha256: SHA, bytes: 12, schemaVersion: 51, reused }]);
+  });
+
+  test.each([['a string', 'yes'], ['a number', 1], ['null', null]])('a reused flag that is %s is left out', (_label, reused) => {
+    expect(fileOf({ schemaVersion: 51, reused }))
       .toStrictEqual([{ url: URL_X, sha256: SHA, bytes: 12, schemaVersion: 51 }]);
   });
 

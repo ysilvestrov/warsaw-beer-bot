@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { Role, TaskState, type SendMessageResult, type Task } from '@a2a-js/sdk';
 import { ClientFactory, JsonRpcTransportFactory, type Client } from '@a2a-js/sdk/client';
-import { parseRefusal, type RefusalReason } from '../../src/data-agent/skills/refusal';
+import { parseRefusal, REFUSAL_PREFIX, type RefusalReason } from '../../src/data-agent/skills/refusal';
+
+/** A refusal this client knows, or `unknown`: a newer server refused with a reason this build lacks. */
+export type ClientRefusal = RefusalReason | 'unknown';
 
 export interface SkillFile {
   url: string;
@@ -11,6 +14,8 @@ export interface SkillFile {
   schemaVersion?: number;
   /** Row count per table, when the metadata carries a valid map (table name -> integer >= 0). */
   tables?: Record<string, number>;
+  /** Whether the server answered with a snapshot it had already built, when it said so. */
+  reused?: boolean;
 }
 
 export interface SkillResult {
@@ -20,7 +25,7 @@ export interface SkillResult {
   data: unknown[];
   files: SkillFile[];
   /** Why the agent refused, when the task was rejected with a refusal text (not `unknown skill`). */
-  refusal?: RefusalReason;
+  refusal?: ClientRefusal;
 }
 
 const DEFAULT_POLL_MS = 3000;
@@ -80,6 +85,15 @@ function tableCounts(value: unknown): Record<string, number> | null {
   return valid ? Object.fromEntries(entries) as Record<string, number> : null;
 }
 
+// Rejected with a refusal-shaped text whose reason is not in this build's list: `unknown`, so a
+// newer server's new reason is a refusal to the caller, not a generic failure. `unknown skill`
+// has no prefix and stays without one.
+function refusalOf(text: string | undefined): ClientRefusal | null {
+  const known = parseRefusal(text);
+  if (known !== null) return known;
+  return text?.startsWith(REFUSAL_PREFIX) ? 'unknown' : null;
+}
+
 /** Reads a settled task into a SkillResult; a file part must carry a valid sha256 and size. */
 export function summarizeTask(task: Task): SkillResult {
   const result: SkillResult = {
@@ -87,7 +101,7 @@ export function summarizeTask(task: Task): SkillResult {
   };
   const text = task.status?.message?.parts.find((p) => p.content?.$case === 'text')?.content;
   if (text?.$case === 'text') result.message = text.value;
-  const refusal = task.status?.state === TaskState.TASK_STATE_REJECTED ? parseRefusal(result.message) : null;
+  const refusal = task.status?.state === TaskState.TASK_STATE_REJECTED ? refusalOf(result.message) : null;
   if (refusal !== null) result.refusal = refusal;
   for (const artifact of task.artifacts) {
     for (const part of artifact.parts) {
@@ -105,6 +119,8 @@ export function summarizeTask(task: Task): SkillResult {
         }
         const tables = tableCounts(part.metadata?.tables);
         if (tables !== null) file.tables = tables;
+        const reused: unknown = part.metadata?.reused;
+        if (typeof reused === 'boolean') file.reused = reused;
         result.files.push(file);
       }
     }

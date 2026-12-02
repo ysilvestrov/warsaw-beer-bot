@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic } from './cli';
-import type { RefusalReason } from '../../src/data-agent/skills/refusal';
-import type { SkillFile, SkillResult } from './client';
+import type { ClientRefusal, SkillFile, SkillResult } from './client';
 
 const USAGE = [
   'stdout is exactly one JSON line; use "npm run -s" so npm prints nothing of its own',
@@ -68,7 +67,7 @@ test.each([
 });
 
 test('the reasons map to their exit codes', () => {
-  expect(REFUSAL_EXIT_CODES).toEqual({ invalid_input: 10, busy: 11, circuit_open: 12, budget_exhausted: 13, canary_failed: 14 });
+  expect(REFUSAL_EXIT_CODES).toEqual({ invalid_input: 10, busy: 11, circuit_open: 12, budget_exhausted: 13, canary_failed: 14, unknown: 15 });
 });
 
 const plain = Buffer.from('not really sqlite, but bytes are bytes');
@@ -97,6 +96,12 @@ test('writes the unpacked snapshot to the requested path', async () => {
   const report = await fetchSnapshot(d.deps, '/tmp/s.db');
   expect({ report, written: d.written })
     .toEqual({ report: { bytes: plain.length, sha256, schemaVersion: 51 }, written: [{ path: '/tmp/s.db', data: plain }] });
+});
+
+test.each([[true], [false]])('the report carries reused: %s when the server sent it', async (reused) => {
+  const url = 'https://agent.example/files/snapshots/1';
+  const d = deps(done({ files: [{ url, sha256, bytes: packed.length, schemaVersion: 51, reused }] }));
+  expect(await fetchSnapshot(d.deps, '/tmp/s.db')).toEqual({ bytes: plain.length, sha256, schemaVersion: 51, reused });
 });
 
 test('refuses a download whose checksum differs, and writes nothing', async () => {
@@ -237,10 +242,18 @@ test('snapshot prints its report and writes the unpacked file', async () => {
 });
 
 // The rows come from the one pin of the table above, not a second copy of it.
-test.each(Object.entries(REFUSAL_EXIT_CODES) as [RefusalReason, number][])('a %s refusal prints it as JSON and exits %i', async (refusal, exitCode) => {
+test.each(Object.entries(REFUSAL_EXIT_CODES) as [ClientRefusal, number][])('a %s refusal prints it as JSON and exits %i', async (refusal, exitCode) => {
   const c = fakeClient({ state: 'TASK_STATE_REJECTED', message: `refused: ${refusal}`, data: [], files: [], refusal });
   const outcome = await runCommand(['closeout', '--issue', '7'], c.deps);
   expect(outcome).toEqual({ exitCode, stdout: JSON.stringify({ refused: refusal }), stderr: [] });
+});
+
+test('an unknown refusal of snapshot is exit 15 with the exact JSON and writes nothing', async () => {
+  const c = fakeClient({ state: 'TASK_STATE_REJECTED', message: 'refused: quota_exceeded', data: [], files: [], refusal: 'unknown' });
+  const outcome = await runCommand(['snapshot', '--out', '/tmp/s.db'], c.deps);
+  expect({ outcome, written: c.written }).toEqual({
+    outcome: { exitCode: 15, stdout: '{"refused":"unknown"}', stderr: [] }, written: [],
+  });
 });
 
 test('a busy refusal of snapshot is a refusal, not an error, and writes nothing', async () => {

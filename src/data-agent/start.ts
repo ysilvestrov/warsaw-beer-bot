@@ -3,7 +3,8 @@ import type pino from 'pino';
 import { fetch as undiciFetch } from 'undici';
 import type { FetchInitLike, FetchResponseLike } from '../sources/fetch-like';
 import { ALGOLIA_DEFAULTS, createAlgoliaSearch } from '../sources/untappd/algolia';
-import { openReadOnlyDb } from './db';
+import type { DB } from '../storage/db';
+import { openReadOnlyDb as openReadOnlyDbFile } from './db';
 import type { DataAgentEnv } from './env';
 import { createSearchBudget } from './search-budget';
 import { createDataAgentApp } from './server';
@@ -41,10 +42,36 @@ export interface DataAgentHandle {
   close: () => Promise<void>;
 }
 
+/**
+ * How long a shutdown waits for open connections to finish before it cuts them. The A2A server has
+ * streaming enabled, so one open event stream would otherwise keep `server.close()` waiting until
+ * systemd's kill.
+ */
+export const SHUTDOWN_GRACE_MS = 5000;
+
+/** Runs `fn` after `ms` and returns what cancels it. */
+export type Schedule = (fn: () => void, ms: number) => () => void;
+
+// unref'd as well as cleared: a pending grace timer must never be what keeps the process alive.
+const realSchedule: Schedule = (fn, ms) => {
+  const timer = setTimeout(fn, ms);
+  timer.unref();
+  return () => clearTimeout(timer);
+};
+
+/** Test seams only: production uses `openReadOnlyDb` and a real timer. */
+export interface StartSeams {
+  openDb?: (path: string) => DB;
+  schedule?: Schedule;
+  graceMs?: number;
+}
+
 // Resolves only once the socket is really listening and rejects on a listen error. Express 5's
 // `app.listen(cb)` hands a listen error to the same callback as success, which let the service
 // log "listening" over an EADDRINUSE and exit 0.
-export async function startDataAgent(env: DataAgentEnv, log: pino.Logger): Promise<DataAgentHandle> {
+export async function startDataAgent(env: DataAgentEnv, log: pino.Logger, seams: StartSeams = {}): Promise<DataAgentHandle> {
+  const openReadOnlyDb = seams.openDb ?? openReadOnlyDbFile;
+  const schedule = seams.schedule ?? realSchedule;
   // Fail at startup, not at the first skill, when the database is missing or unreadable. Each
   // snapshot build opens its own connection; the short reads share one handle (below).
   openReadOnlyDb(env.DATABASE_PATH).close();
@@ -81,7 +108,8 @@ export async function startDataAgent(env: DataAgentEnv, log: pino.Logger): Promi
   const gate = createUntappdGate({ upstream, db: readDb, budget, pauseMs: env.DATA_AGENT_SEARCH_PAUSE_MS });
   // The production skill list: the only place skills are added.
   const skills = [
-    snapshotSkill({ openSource, stateDir: env.DATA_AGENT_STATE_DIR, publicUrl: env.DATA_AGENT_PUBLIC_URL }),
+    snapshotSkill({ openSource, stateDir: env.DATA_AGENT_STATE_DIR, publicUrl: env.DATA_AGENT_PUBLIC_URL,
+      reuseSeconds: env.DATA_AGENT_SNAPSHOT_REUSE_SECONDS }),
     searchSkill({ gate }),
     adjudicateSkill({ db: readDb, gate, store, log, callsPerRow: env.DATA_AGENT_ADJUDICATE_CALLS_PER_ROW }),
     closeoutSkill({ db: readDb }),
@@ -101,13 +129,22 @@ export async function startDataAgent(env: DataAgentEnv, log: pino.Logger): Promi
     throw err;
   }
   log.info({ port: env.DATA_AGENT_PORT }, 'data-agent listening');
-  return {
-    server,
-    close: () => new Promise<void>((resolve, reject) => {
+  // One close for every caller: a second signal joins the shutdown already under way instead of
+  // calling `server.close()` on a server that is no longer running (which fails).
+  let closing: Promise<void> | undefined;
+  const close = () => {
+    closing ??= new Promise<void>((resolve, reject) => {
+      // `server.close` stops the listener and drops idle connections at once; a connection still
+      // mid-request (an event stream, a slow download) is cut once the grace period has passed.
+      // An in-flight snapshot build is not waited for: its raw files are swept at the next start.
+      const cancel = schedule(() => { server.closeAllConnections(); }, seams.graceMs ?? SHUTDOWN_GRACE_MS);
       server.close((err) => {
+        cancel();
         readDb.close();
         if (err) reject(err); else resolve();
       });
-    }),
+    });
+    return closing;
   };
+  return { server, close };
 }

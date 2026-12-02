@@ -22,6 +22,9 @@ const Schema = z.object({
   DATA_AGENT_ADJUDICATE_RESERVE: z.coerce.number().int().min(0).default(90),
   // What `adjudicate` budgets for one row up front (a row measured 2-8 gate calls).
   DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: z.coerce.number().int().min(1).max(50).default(8),
+  // A snapshot younger than this is handed out again instead of rebuilt (a build costs ~5 s and a
+  // read transaction on the live database); 0 turns reuse off.
+  DATA_AGENT_SNAPSHOT_REUSE_SECONDS: z.coerce.number().int().min(0).max(3600).default(300),
 }).superRefine((env, ctx) => {
   if (env.DATA_AGENT_ADJUDICATE_RESERVE >= env.DATA_AGENT_SEARCH_DAILY_LIMIT) {
     ctx.addIssue({

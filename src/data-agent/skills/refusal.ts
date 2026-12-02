@@ -3,7 +3,9 @@
 export const REFUSAL_REASONS = ['invalid_input', 'busy', 'circuit_open', 'budget_exhausted', 'canary_failed'] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 
-const PREFIX = 'refused: ';
+/** The start of every refusal text; a client that meets a reason it does not know still knows this. */
+export const REFUSAL_PREFIX = 'refused: ';
+const PREFIX = REFUSAL_PREFIX;
 
 export function refusalText(reason: RefusalReason): string {
   return `${PREFIX}${reason}`;

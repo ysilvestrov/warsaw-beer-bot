@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { createDataAgentClient, type DataAgentClient, type SkillResult } from './client';
-import type { RefusalReason } from '../../src/data-agent/skills/refusal';
+import { createDataAgentClient, type ClientRefusal, type DataAgentClient, type SkillResult } from './client';
 
 const USAGE = [
   'stdout is exactly one JSON line; use "npm run -s" so npm prints nothing of its own',
@@ -22,13 +21,17 @@ export type CliArgs =
   | { command: 'closeout'; issue: number }
   | { command: 'usage'; reason: string };
 
-/** The process exit code for each refusal reason; the closed list lives in the refusal module. */
-export const REFUSAL_EXIT_CODES: Record<RefusalReason, number> = {
+/**
+ * The process exit code for each refusal reason; the closed list lives in the refusal module.
+ * `unknown` is a reason a newer server sent that this client does not know.
+ */
+export const REFUSAL_EXIT_CODES: Record<ClientRefusal, number> = {
   invalid_input: 10,
   busy: 11,
   circuit_open: 12,
   budget_exhausted: 13,
   canary_failed: 14,
+  unknown: 15,
 };
 
 const MAX_BIDS = 50;
@@ -161,7 +164,7 @@ export interface SnapshotDeps {
 
 export async function fetchSnapshot(
   deps: SnapshotDeps, out: string,
-): Promise<{ bytes: number; sha256: string; schemaVersion: number }> {
+): Promise<{ bytes: number; sha256: string; schemaVersion: number; reused?: boolean }> {
   const result = await deps.runSkill({ skill: 'snapshot' });
   if (result.state !== 'TASK_STATE_COMPLETED') {
     throw new Error(`data-agent: snapshot task ended as ${result.state}`);
@@ -182,7 +185,8 @@ export async function fetchSnapshot(
     throw new Error('data-agent: snapshot is not a valid gzip', { cause: err });
   }
   deps.writeAtomic(out, plain);
-  return { bytes: plain.length, sha256: file.sha256, schemaVersion };
+  // `reused` only informs the caller that no new build ran; nothing here depends on it.
+  return { bytes: plain.length, sha256: file.sha256, schemaVersion, ...(file.reused === undefined ? {} : { reused: file.reused }) };
 }
 
 export interface CommandDeps {
