@@ -134,11 +134,20 @@ src/
 │       ├── filters.ts  lang.ts  refresh.ts  extension.ts
 │
 ├── api/                    # вбудований read-only HTTP API (Hono)
-├── data-agent/             # ОКРЕМИЙ процес: A2A-сервіс лише на читання (зліпок за allowlist); не запускається, поки немає юніта
 │   ├── index.ts            # createApiApp (cors/health/auth/onError) + createApiServer
 │   ├── types.ts            # ApiDeps, ApiEnv (Hono Variables)
 │   ├── middleware/auth.ts  # Bearer → sha256 → api_tokens → c.set('telegramId')
 │   └── routes/match.ts     # POST /match (скоуп по власнику токена)
+│
+├── data-agent/             # ОКРЕМИЙ процес і юніт wbb-data-agent: A2A-сервіс лише на читання, без LLM (розділ «Data-agent»)
+│   ├── index.ts  start.ts  # вхід (dist/data-agent/index.js); збирає єдиний список skills, завершення з grace 5 с
+│   ├── env.ts              # власна вузька схема оточення (не loadEnv бота)
+│   ├── server.ts  auth.ts  # A2A (JSON-RPC + HTTP+JSON), Bearer за сталий час, файли зліпків
+│   ├── skills/             # snapshot, search, adjudicate, closeout; закритий список причин відмови
+│   ├── untappd-gate.ts     # єдиний вихід до пошуку Untappd: запобіжники, черга, пауза
+│   ├── search-budget.ts    # денний бюджет gate-викликів за класами з резервом adjudicate
+│   ├── snapshot*.ts        # зліпок конструктивно з allowlist таблиць і колонок
+│   └── verdict-store.ts  task-store.ts  # файли вердиктів (0600, 7 днів); обмежене сховище задач
 │
 ├── jobs/                   # фонові джоби (node-cron + startup)
 │   ├── progress.ts         # спільний ProgressFn (throttled editMessageText)
@@ -2756,25 +2765,44 @@ submit сторінки до backend або паузу між сторінкам
 `reviewed_at` до `NULL` **лише коли `candidates_count` перетинає межу `0 ↔ >0`** — тоді рядок
 знову з'являється в тріажі; інакше класифікація зберігається (§3.13).
 
-### Data-agent — окремий процес (A2A, лише читання; у репо, ще не розгорнутий)
+### Data-agent — окремий процес (A2A, лише читання; юніт ставить людина)
 
-Дизайн: `docs/superpowers/specs/2026-12/2026-12-01-autonomous-triage-fixer-design.md`. Точка входу —
-`src/data-agent/index.ts` (`dist/data-agent/index.js`); це **не** частина процесу бота й не
-стартує з ним. Юніта systemd ще немає (стадія 1б), тож у проді сервіс не працює.
+Дизайн: `docs/superpowers/specs/2026-12/2026-12-01-autonomous-triage-fixer-design.md`. Процедури
+(розгортання, конфігурація, контракт CLI з таблицею рішень, доказ реплею, застосування вердиктів,
+експлуатація, обмеження): **`docs/data-agent.md`**. Тут — інваріанти.
 
 - **Призначення.** Вузький детермінований сервіс біля БД, без LLM, для агента, що чинить
-  `orphan-triage` issue ззовні прод-ноди. Виконує лише іменовані операції (skills); довільного SQL
-  і виконання коду викликача немає.
+  `orphan-triage` issue ззовні прод-ноди. Виконує лише іменовані операції (skills) `snapshot`,
+  `search`, `adjudicate`, `closeout`; список складається лише в `src/data-agent/start.ts`. Довільного
+  SQL і виконання коду викликача немає.
+- **Процес і юніт.** Точка входу `src/data-agent/index.ts` (`dist/data-agent/index.js`), **не**
+  частина процесу бота. Юніт `deploy/wbb-data-agent.service`: користувач ОС `wbb-data-agent`,
+  `ProtectSystem=strict`, `ReadOnlyPaths=/var/lib/warsaw-beer-bot`, `StateDirectory=wbb-data-agent`
+  (0700), `Restart=on-failure` з межею 5 стартів за 300 с, `ConditionPathExists` на точку входу (після
+  відкату коду за коміт, що її приніс, старт пропускається, а не циклиться). Між юнітами бота й
+  data-agent немає `Requires=`/`PartOf=`/`BindsTo=`. **Рівно один екземпляр** на теку стану: на
+  цьому стоїть правильність бюджету. Юніт, `sudoers` і env-файл ставить людина
+  (`deploy/install-data-agent.sh`, кроки — `docs/data-agent.md` §2; PR, що їх міняє, —
+  `[deploy:hold]`). `deploy.sh` після рестарту бота перезапускає встановлений юніт через
+  `sudo -n`; збій — попередження, код виходу деплою не змінюється.
 - **БД.** Відкривається тільки через `openReadOnlyDb` (`readonly: true`); сервіс у `bot.db` не пише.
-- **Оточення.** Власна вузька схема (`src/data-agent/env.ts`): `DATA_AGENT_TOKEN` (≥ 32 символи),
-  `DATA_AGENT_PORT` (типово 3100), `DATA_AGENT_PUBLIC_URL`, `DATA_AGENT_STATE_DIR` (типово
-  `/var/lib/wbb-data-agent`), `DATABASE_PATH`, `LOG_LEVEL`. `loadEnv` бота не викликається:
-  Telegram-токена й ключів бота в цього процесу немає.
+  Пише лише в теку стану: денний бюджет, файли вердиктів (0600, 7 днів), зліпки (не більше 10).
+- **Оточення.** Власна вузька схема (`src/data-agent/env.ts`, 15 ключів, таблиця з типовими
+  значеннями й межами — `docs/data-agent.md` §3) у файлі `/etc/wbb-data-agent/data-agent.env`
+  (власник `wbb-data-agent`, 600; не в `/etc/warsaw-beer-bot/`). `loadEnv` бота не викликається:
+  Telegram-токена й ключів бота в цього процесу немає. `DATA_AGENT_PUBLIC_URL` — та сама адреса, яку
+  клієнти беруть за `DATA_AGENT_URL`. `DATA_AGENT_ADJUDICATE_RESERVE` мусить бути менше за
+  `DATA_AGENT_SEARCH_DAILY_LIMIT`, інакше сервіс не стартує.
 - **Транспорт.** A2A v1.0 (`@a2a-js/sdk`, Express), биндинги JSON-RPC (`/a2a/jsonrpc`) і HTTP+JSON
   (`/a2a/rest`); слухає `127.0.0.1`. Без токена відповідають лише `/healthz` і
   `/.well-known/agent-card.json`; будь-який інший шлях і метод без чинного
   `Authorization: Bearer <DATA_AGENT_TOKEN>` — `401 {"error":"unauthorized"}`. Порівняння токена — за
-  сталий час. Помилки віддаються фіксованим JSON без стека й шляхів.
+  сталий час. Помилки віддаються фіксованим JSON без стека й шляхів. Задачі живуть у пам'яті
+  (завершена — 15 хв, не більше 500); після рестарту задача невідома, перезапуску немає.
+- **Тексти статусів** задач — лише фіксовані: `started`, `done`, `unknown skill`,
+  `skill failed: <id>`, `refused: <причина>` із закритого списку `invalid_input`, `busy`,
+  `circuit_open`, `budget_exhausted`, `canary_failed`; тексту запиту й повідомлень винятків у
+  відповіді немає.
 - **Skill `snapshot`.** Будує SQLite-зліпок **конструктивно з allowlist** таблиць і колонок
   (`src/data-agent/snapshot-allowlist.ts`): `beers`, `beer_aliases`, `enrich_failures`, `match_links`,
   `taps`, `tap_snapshots`, `pubs`, `legacy_orphan_dispositions`, `schema_version`. Колонка джерела,
@@ -2783,16 +2811,47 @@ submit сторінки до backend або паузу між сторінкам
   замість непорожнього значення: `beers.untappd_id_source` → завжди `NULL`;
   `legacy_orphan_dispositions.operator`/`reopening_operator` → `'redacted'`. Зліпок несе лише таблиці
   й індекси (без тригерів) і не призначений для `migrate()`. Результат — gzip у
-  `<DATA_AGENT_STATE_DIR>/snapshots/<uuid>.db.gz` (зберігаються три найновіші), який віддає
-  `GET /files/snapshots/<uuid>`; артефакт задачі несе URL, `sha256`, розмір, версію схеми й кількість
-  рядків по таблицях.
-- **Тексти статусів** задач — лише фіксовані: `started`, `done`, `unknown skill`,
-  `skill failed: <id>`; тексту запиту й повідомлень винятків у відповіді немає.
-- **Клієнт** (`scripts/data-agent-client/`, `npm run data-agent -- snapshot --out <файл>`): шле токен
-  лише на origin з `DATA_AGENT_URL` (адреса з картки агента чи з артефакта на іншому origin —
-  відмова до запиту), редиректів не слідує ні в запитах із токеном, ні під час пошуку картки агента (картка йде без токена), кожен запит обмежений дедлайном задачі (15 хв), результат після дедлайну — відмова, перевіряє `sha256`
-  **до** запису й пише файл атомарно. У хмарному середовищі справжній токен підставляє проксі, тож
-  без `DATA_AGENT_TOKEN` клієнт шле заглушку.
+  `<DATA_AGENT_STATE_DIR>/snapshots/<uuid>.db.gz`, який віддає `GET /files/snapshots/<uuid>`;
+  артефакт несе URL, `sha256`, розмір, версію схеми, кількість рядків по таблицях, `builtAt` (коли
+  прочитано дані) і `reused`. Найновіший зліпок, молодший за `DATA_AGENT_SNAPSHOT_REUSE_SECONDS`,
+  віддається повторно замість нової побудови; примусово свіжого немає.
+- **Untappd gate і бюджет.** Єдиний вихід сервісу до пошуку Untappd — `untappd-gate.ts`: одна
+  послідовна черга; перед кожним gate-викликом — спільний запобіжник бота (лише читання, не пише в
+  нього), власний запобіжник (3 провали поспіль → 15 хв), наявність слоту, пауза, ще раз спільний
+  запобіжник, списання слоту у файл **до** запиту. Одиниця бюджету — gate-виклик за добу UTC (до
+  двох HTTP-запитів: напряму, на 401/403 — через проксі; кожен з дедлайном 15 с). Стеля одна, класи
+  два: `search` не бере останніх `DATA_AGENT_ADJUDICATE_RESERVE` слотів, `adjudicate` може взяти всю
+  добу. Лічильник переживає рестарт; пошкоджений або майбутній файл — бюджет вичерпано до кінця доби.
+- **Skill `search`.** `op: search` (запит 1…200 символів) або `op: hydrate` (1…50 різних bid), клас
+  `search`; відповідь несе `budgetRemaining`. Відсутній bid і bid із `null` у `hydrate` розрізняються
+  (#616).
+- **Skill `adjudicate`.** `probeIssueRows` **задеплоєним** кодом з канаркою з обох боків, клас
+  `adjudicate`; вхід `issue`, `limit` ≤ 200, курсор `afterBeerId`. Розмірює себе наперед за
+  залишком класу (`DATA_AGENT_ADJUDICATE_CALLS_PER_ROW` на рядок плюс дві канарки) і перед кожним
+  рядком; останній слот лишається закривній канарці. Рядок, під час якого gate відмовив, не
+  зберігається, і курсор стоїть перед ним — тож вичерпаний бюджет чи розімкнений запобіжник ніколи не
+  дають `unrescued` і не дають «готово» для непробуваного рядка. Порожня сторінка нічого не коштує.
+  Файл вердиктів лишається на сервері (`<тека стану>/verdicts/<verdictId>.json`, 0600); викликач
+  отримує `verdictId`, підсумок, `rowsRemaining` і `nextAfterBeerId` (`null` лише коли рядків не
+  лишилося). До стадії 3 вердикти застосовує людина наявним `npm run adjudicate -- --apply`
+  (вікно свіжості 4 год), скопіювавши файл (`docs/data-agent.md` §7).
+- **Skill `closeout`.** Звіт `inspectOrphanIssue` без змін; лише читає, GitHub не викликає.
+- **Журнал.** На кожен виклик зареєстрованого skill-а — один рядок `data-agent: skill call`
+  (`skill`, `outcome`, `reason`, `ms`) без вмісту запиту.
+- **Клієнт** (`scripts/data-agent-client/`): `npm run -s data-agent -- snapshot|search|hydrate|
+  adjudicate|closeout`; stdout — рівно один рядок JSON; коди виходу 0, 1 (збій), 2 (виклик),
+  10–14 (відмова за причиною), 15 (невідома клієнтові причина). Шле токен лише на origin з
+  `DATA_AGENT_URL` (адреса з картки агента чи з артефакта на іншому origin — відмова до запиту),
+  редиректів не слідує, опитує задачу до дедлайну (15 хв), перевіряє `sha256` зліпка **до** запису й
+  пише файл атомарно. У хмарному середовищі справжній токен підставляє проксі, тож без
+  `DATA_AGENT_TOKEN` клієнт шле заглушку.
+- **Реплей** (`scripts/replay/`, біжить на боці клієнта кодом свого дерева, зліпок лише читає):
+  `replay:links` / `replay:diff` — відповідь матчера каталогу `origin/main` проти гілки на одному
+  зліпку; `replay:issue` / `replay:issue-diff` — проба рядків issue кодом дерева на робочій копії
+  зліпка (маркери `unrescued` цього issue знято, пошук через skill `search`, розмір — за
+  `budgetRemaining`). Кожен файл несе `codeRevision` (коміт і `dirty`); два файли одного чистого
+  коміту не порівнюються. Кожне число має поруч знаменник і лічильники непробуваного. Що кожен
+  результат доводить і чого ні — формулювання в `docs/data-agent.md` §6.
 
 ### Фонові джоби (node-cron, у процесі)
 | Джоба | Розклад | Призначення |
@@ -4168,20 +4227,7 @@ test-БД, §3.2 «no `await` ⇒ no race», §3.3 визначення «extern
   `isNonAlcoholicSoftDrinkFamily`), `bebida fermentada` вимагає `kvas` (і не зачіпає
   комбучу/кефір), медовуха й радлер вважаються eligible-напоями, а некласифіковані
   картки без пивної ідентичності на змішаних сторінках тихо пропускаються,
-  домен `extramagazin.es`),
-  `bubblesbeers` (Bubbles Beers WooCommerce SSR — `li.product`, назва з
-  `data-success_message` або видимого `.woocommerce-loop-product__title`
-  (для товарів не в наявності чи змінних товарів без кнопки швидкого додавання),
-  трикомпонентний поділ `Brewery – Name – Style` із канонізацією броварень (collabs split по `x`),
-  префіксний пошук відомих броварень для односегментних назв із обов'язковою межею слова,
-  очищення кінцевого об'єму (`33cl`, `44cl` тощо) як із назви, так і зі стилю;
-  навігаційні категорії магазину (`Maltosas`, `Colaboraciones`, `Novedades`) не
-  підміняють пивний стиль; SLUG_OVERRIDES для специфічних колаборацій і релізів;
-  не-пиво визначається за класами WooCommerce (`product_tag-soda`, `product_cat-packs`
-  тощо), не-пивним брендом на початку назви (`Caja Sorpresa`, `Pack`, `Luno Soda`,
-  `Bubbles Beer Club`), а `isNonBeerPage(url)` фільтрує не-пивні сторінки
-  (`/catas-de-cerveza`, `/blog-de-cerveza`, `/carrito`, `/finalizar-compra`,
-  `/mi-cuenta*`), домен `bubblesbeers.com`).
+  домен `extramagazin.es`).
   `registry.pickAdapter(url)`.
   Опційний `reRenderContainerSelector` —
   **звуження скоупу re-parse**, НЕ вмикач re-render (див. нижче). Як додати

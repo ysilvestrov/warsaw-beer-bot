@@ -888,6 +888,24 @@ Re-run the installer after any merge that changes `scripts/ops/host_patch_collec
 
 Re-run step 2 after any merge that changes `deploy/install-host-patching.sh`.
 
+## Data-agent (`wbb-data-agent`)
+
+The triage fixer's read-only data service: a separate process under its own user
+(`wbb-data-agent`), unit `deploy/wbb-data-agent.service`, env file
+`/etc/wbb-data-agent/data-agent.env` (not under `/etc/warsaw-beer-bot/`). Installed once by a
+human with `sudo bash deploy/install-data-agent.sh`, checked with `bash scripts/data-agent-smoke.sh`.
+`deploy.sh` restarts it after the bot when it is installed; a failed restart is a warning and never
+changes the deploy's exit code. Never run a second instance on `/var/lib/wbb-data-agent`.
+
+```bash
+systemctl status wbb-data-agent        # no sudo
+journalctl -u wbb-data-agent -f        # one line per skill call
+sudo systemctl restart wbb-data-agent  # NOPASSWD via /etc/sudoers.d/wbb-data-agent
+```
+
+First deployment (the `[deploy:hold]` steps), configuration, budget, the caller contract and how to
+apply a verdict file by hand: `docs/data-agent.md`.
+
 ## Backup: Litestream → Cloudflare R2
 
 Streams SQLite WAL changes from `/var/lib/warsaw-beer-bot/bot.db` to an R2
