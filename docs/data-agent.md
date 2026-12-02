@@ -62,7 +62,7 @@ Cloudflare на окремому хостнеймі.
 | 2 | З операторського чекауту на тому самому коміті: `sudo bash deploy/install-data-agent.sh`. Перший запуск створює системного користувача `wbb-data-agent` (без дому, `nologin`) і теку `/etc/wbb-data-agent` (root, 0755), потім зупиняється з кодом 1, бо env-файлу ще немає, і друкує, як його створити | `id wbb-data-agent`; `stat -c '%U %a' /etc/wbb-data-agent` → `root 755` |
 | 3 | Створити `/etc/wbb-data-agent/data-agent.env` зі зразка `deploy/data-agent.env.example` (власник `wbb-data-agent`, режим 600) — **саме тут**, не в `/etc/warsaw-beer-bot/`, де `deploy.sh` на кожному деплої переписує власника на користувача бота:<br>`sudo install -m 600 -o wbb-data-agent -g wbb-data-agent deploy/data-agent.env.example /etc/wbb-data-agent/data-agent.env`<br>`sudoedit /etc/wbb-data-agent/data-agent.env` — **обов'язково заповнити** `DATA_AGENT_TOKEN` (`openssl rand -hex 32`) і `DATA_AGENT_PUBLIC_URL` (https, без `/` у кінці): у зразку вони порожні, і без них скрипт встановлення відмовляє (називає ключ, не значення); також три ключі пошуку, скопійовані з `/etc/warsaw-beer-bot/.env` | `stat -c '%U %a' /etc/wbb-data-agent/data-agent.env` → `wbb-data-agent 600` |
 | 4 | Ще раз `sudo bash deploy/install-data-agent.sh`: перевіряє обидва ключі, ставить `/etc/sudoers.d/wbb-data-agent` (через `visudo -cf`, до юніта), юніт, `daemon-reload`, `enable --now` і одразу дивиться `systemctl is-active` (не `active` — рядок `FAIL` з підказкою `systemctl status wbb-data-agent` і код 1). Потім перевірити правило sudoers: `sudo -k; sudo -n -l /usr/bin/systemctl restart wbb-data-agent` | останній рядок перед «next steps» — `systemd: wbb-data-agent is active`; команда `sudo -n -l` друкує шлях команди без запиту пароля |
-| 5 | Дашборд Cloudflare → наявний тунель → Public Hostname: хост із `DATA_AGENT_PUBLIC_URL` → сервіс `http://127.0.0.1:<DATA_AGENT_PORT>` (типово 3100). Перевірити, що жодна політика Cloudflare Access на всю зону не покриває цей хостнейм | `curl -s <DATA_AGENT_PUBLIC_URL>/healthz` → `{"ok":true}` (а не сторінка входу Access) |
+| 5 | Дашборд Cloudflare → наявний тунель → Public Hostname: хост із `DATA_AGENT_PUBLIC_URL` → сервіс `http://127.0.0.1:<DATA_AGENT_PORT>` (типово 3100). Перевірити, що жодна політика Cloudflare Access на всю зону не покриває цей хостнейм | `curl -s <DATA_AGENT_PUBLIC_URL>/healthz` → `{"ok":true,"revision":…}` (а не сторінка входу Access); `revision` — sha коміту, з якого `deploy.sh` зібрав `dist/`, або `null` (§8) |
 | 6 | Як оператор, з чекауту: `bash scripts/data-agent-smoke.sh` — звичайний запуск **нічого не витрачає**. Потім один раз `bash scripts/data-agent-smoke.sh --with-search` (витрачає один слот `search`). За бажанням `--issue <n>` (`closeout` і порожня сторінка `adjudicate`, нічого не витрачають) і `--with-hydrate` разом із `--with-search` (ще один слот); `--adjudicate` — лише свідомо: витрачає бюджет і лишає файл вердиктів, який треба застосувати або викинути (§7) | останній рядок `all checks passed`, код 0 |
 | 7 | У хмарному середовищі `wbb-agent` додати network secret (Bearer = `DATA_AGENT_TOKEN`) рівно на хост із `DATA_AGENT_PUBLIC_URL` | з хмарної сесії `DATA_AGENT_URL=<DATA_AGENT_PUBLIC_URL> npm run -s data-agent -- closeout --issue <n>` — код 0 і один рядок JSON |
 | 8 | Наступний звичайний деплой | у виводі `deploy.sh` немає рядка `WARNING:` про `wbb-data-agent` |
@@ -81,7 +81,8 @@ wbb-data-agent` і умова `ConditionPathExists`); рівно один про
 `hydrate` знайденого bid; з `--issue` — `closeout` і порожня сторінка `adjudicate`, яка не змінює файл
 бюджету. Тимчасові файли лишаються в теці, яку він називає наприкінці; він нічого не видаляє, не
 запускає й не зупиняє юнітів і не друкує токен.
-Якщо `sudo -n -u wbb-data-agent true` просить пароль, а stdin не термінал, скрипт друкує в stderr один
+Якщо користувача `wbb-data-agent` немає, скрипт друкує в stderr `cannot run: user wbb-data-agent does not
+exist — run deploy/install-data-agent.sh first` і виходить з кодом 2. Якщо `sudo -n -u wbb-data-agent true` просить пароль, а stdin не термінал, скрипт друкує в stderr один
 рядок `cannot run: … run it in a terminal` і виходить з кодом 2 без жодного `FAIL`. Якщо в чекауті немає
 `node_modules/@a2a-js/sdk`, перевірка `snapshot` звітує `FAIL snapshot: the checkout has no dependencies
 installed — run npm ci`, а не «службу не видно».
@@ -98,7 +99,7 @@ not checked here (it would need the bot stopped): the data-agent starting while 
   systemctl is-active wbb-data-agent; curl -s http://127.0.0.1:<DATA_AGENT_PORT>/healthz; sudo systemctl start warsaw-beer-bot
 ```
 
-Очікувано: `active` і `{"ok":true}` при зупиненому боті; потім бот запускається знову.
+Очікувано: `active` і `{"ok":true,"revision":…}` при зупиненому боті; потім бот запускається знову.
 
 Токен ніде, крім env-файлу й network secret, не живе: не комітити, не вставляти в чат чи issue.
 
@@ -216,7 +217,8 @@ npm run -s data-agent -- <команда> …
 | `npm run -s data-agent -- search --query <text>` | `{"results":[…],"budgetRemaining":{"search":…,"adjudicate":…}}` |
 | `npm run -s data-agent -- hydrate --bids <n,n,...>` | `{"beers":[[bid, beer \| null], …],"budgetRemaining":{…}}` |
 | `npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]` | відповідь `adjudicate` (нижче) |
-| `npm run -s data-agent -- closeout --issue <n>` | `{"issueNumber":…,"rows":[{"beerId":…,"state":"rescued"\|"inactive"\|"blocked","reason":"…"}],"repairs":[{"orphanBeerId":…,"targetBid":…}],"ready":…}` |
+| `npm run -s data-agent -- closeout --issue <n>` | `{"issueNumber":…,"rows":[{"beerId":…,"state":"rescued"\|"inactive"\|"blocked","reason":"…"}],"repairs":[{"orphanBeerId":…,"targetBid":…}],"ready":…,"codeRevision":…}` |
+| `npm run -s data-agent -- deployed --contains <commit>` | `{"revision":"<sha>"\|null,"contains":true\|false\|null}` — код виходу несе відповідь (§5.3) |
 
 Подробиці:
 
@@ -231,8 +233,17 @@ npm run -s data-agent -- <команда> …
   відсутність пива (§5.4).
 - **`hydrate`.** 1…50 різних додатних bid. Пари, а не об'єкт: bid **відсутній** у `beers` —
   надійного запису немає; bid із `null` — такого bid немає.
-- **`closeout`.** Звіт `inspectOrphanIssue` без змін: стан кожного рядка й `ready`. Лише читає,
-  GitHub не викликає.
+- **`closeout`.** Звіт `inspectOrphanIssue` без змін: стан кожного рядка й `ready`, плюс `codeRevision`
+  (як в `adjudicate`). Лише читає, GitHub не викликає.
+- **`deployed --contains <commit>`.** Чи містить код, що зараз працює на сервері, коміт `<commit>`
+  (7–40 hex-цифр; ім'я гілки чи опція під `git` не потрапляють). Читає публічний `/healthz` (токен не
+  потрібен і не надсилається) і питає локальний `git merge-base --is-ancestor <commit> <revision>`.
+  Відповідь у stdout — один рядок `{"revision":…,"contains":…}`, а код виходу різнить три випадки (§5.3).
+  «Не доведено» (21) — це будь-яка нездатність знати: сервіс не назвав ревізії, клон неглибокий,
+  `git` не може порівняти (коміту чи ревізії немає локально, `git` не встановлено). Збій `git` ніколи не
+  читається як «ні». Для неглибокого клона stderr каже `data-agent: shallow clone — run git fetch
+  --unshallow`, для невдалого порівняння — `data-agent: git could not compare <commit> with <revision>
+  (exit <n>) — is the commit fetched?`. Недоступний `/healthz` — звичайний код 1.
 - **`adjudicate`.** Жива проба рядків issue **задеплоєним** кодом з канаркою з обох боків; файл
   вердиктів лишається на сервері, викликач отримує лише id і підсумок:
 
@@ -240,8 +251,11 @@ npm run -s data-agent -- <команда> …
   {"verdictId":"<uuid>|null","issue":0,"probedAt":"<ISO>|null",
    "tally":{"rescued":0,"unrescued":0,"inconclusive":0,"already_marked":0},
    "summary":"…","rowsTotal":0,"probed":0,"rowsRemaining":0,"nextAfterBeerId":null,
-   "budgetRemaining":{"search":0,"adjudicate":0}}
+   "budgetRemaining":{"search":0,"adjudicate":0},"codeRevision":"<sha>|null"}
   ```
+
+  `codeRevision` — sha коміту, з якого `deploy.sh` зібрав `dist/` сервісу, що виконав цей виклик, або
+  `null`, якщо сервіс його не знає (§8). Його ж несе відповідь `closeout`.
 
   `rowsTotal` — рядків після курсора на початку; `probed` — рядків у збереженому файлі
   (`already_marked` включно: рядок з маркером `unrescued` не пробується, лише записується);
@@ -263,6 +277,8 @@ npm run -s data-agent -- <команда> …
 | 13 | `{"refused":"budget_exhausted"}` | у класу немає слотів (для `adjudicate` — не вистачає на один рядок і дві канарки) |
 | 14 | `{"refused":"canary_failed"}` | канарка `adjudicate` не пройшла: пошук Untappd схоже зламаний; вердиктів немає |
 | 15 | `{"refused":"unknown"}` | сервер відмовив з причиною, якої цей клієнт не знає (сервер новіший) |
+| 20 | `{"revision":"<sha>","contains":false}` | лише `deployed`: працюючий код **не містить** коміт — фікс ще не задеплоєно |
+| 21 | `{"revision":…,"contains":null}` | лише `deployed`: **не доведено** ні так, ні ні (див. вище) |
 
 ### 5.4 Таблиця рішень
 
@@ -279,6 +295,7 @@ npm run -s data-agent -- <команда> …
 | `tally.already_marked` > 0 | ці рядки мають маркер `unrescued` і не пробувались; новий вердикт по них вимагає явного ре-арму |
 | у відповіді бракує поля, яке тут названо | розбіжність версій: не вважати виконаним; зупинитися й повідомити |
 | `search` 0, порожній `results` | не висновок про відсутність; для `hydrate`: відсутній bid — немає надійного запису, `null` — такого bid немає |
+| закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 21 → не закривати, залишити коментар (причину друкує stderr) |
 | `closeout` 0 | закривати issue лише при `ready: true`; після закриття — `closeout` ще раз і опублікувати результат |
 | `closeout` 0, `rows: []` і `ready: true` | не закривати: `inspectOrphanIssue` каже «готово» і для порожнього набору рядків. Перевірити номер issue й мітку `orphan-triage`; коментар і `agent:needs-human` |
 | `adjudicate` 0, `verdictId` не null (стадії 1–2) | одразу передати людині `verdictId` і `probedAt`: вікно застосування — 4 години від `probedAt` (§7). Що застосовано, видно в `closeout`: рядок стає `rescued` або `blocked` з причиною `unrescued replay is not a closeout disposition` |
@@ -301,12 +318,14 @@ npm run -s data-agent -- <команда> …
 | `replay:issue-diff` 0 | цитувати `paired` поруч із `newlyRescued`; `nothing was paired` у stderr — доказу немає. Непорожній `rescueMoved` — `main` і гілка знайшли для рядка **різне** пиво: пояснити в PR. Попередження про 6 годин — повторити обидва прогони ближче в часі або назвати розрив у PR |
 | `replay:issue-diff` 1 | доказу немає (різні зліпки, різні issue, один коміт, не той файл) |
 
-### 5.5 Чого PR 1б ще не дає
+### 5.5 Чого сервіс ще не дає
 
-Дві діри, які має закрити стадія 2. **Сервіс не каже, яку ревізію коду він виконує**: `adjudicate`
-пробує задеплоєним кодом, але чи задеплоєно вже фікс, із відповіді не видно. Тому нічого не може
-запускати `adjudicate` для фіксу, доки людина не підтвердила деплой; показати ревізію (у `/healthz` і
-у відповіді `adjudicate`) — перша задача наступного PR. **Щоденний звіт юніта не бачить**: падіння
+**Ревізія — те, що сервіс сам назвав, а не те, що довели.** `/healthz`, `adjudicate` і `closeout`
+називають `revision`/`codeRevision`: sha, який `deploy.sh` записав у `dist/REVISION` після збірки
+(§8). Що байти `dist/` справді відповідають цьому sha, не доведено; `dirty` у файлі, відсутній або
+зіпсований файл дають `null`. Тому `deployed --contains` — умова закриття, а не доказ коду: на `null`
+він відповідає 21. Поки цю зміну не задеплоєно, працюючий сервіс ревізії не має (`/healthz` без поля
+`revision`), і `deployed --contains` відповідає 21. **Щоденний звіт юніта не бачить**: падіння
 data-agent видно лише в попередженні деплою й у журналі.
 
 ## 6. Доказ реплею
@@ -513,6 +532,15 @@ wbb-data-agent` після усунення причини. На SIGTERM сер�
 лишаються витраченими. Задачі після рестарту невідомі: клієнт виходить з кодом 1 і сам не
 перезапускає.
 
+**Ревізія.** Після збірки (`npm run build`), до рестарту бота `deploy/deploy.sh` пише в
+`/opt/warsaw-beer-bot/dist/REVISION` sha коміту, з якого зібрано `dist/` (тимчасовий файл і `mv`,
+від імені користувача бота). Брудне дерево (або `git status` зі збоєм) записує слово `dirty`.
+Сервіс читає файл один раз при старті й показує в `/healthz` (`revision`) та в `codeRevision`
+відповідей `adjudicate` і `closeout`; відсутній, порожній, `dirty` чи не 40-hex файл — `null`. Невдалий
+запис — `WARNING: could not write …/dist/REVISION` у stderr, деплой не падає. Кожен деплой стирає
+`dist/` разом зі старим `REVISION` (`--delete-excluded`), тож відкат за цей крок лишає «невідомо», а
+не застарілий sha.
+
 **Деплой.** `deploy/deploy.sh` після рестарту бота робить `sudo -n systemctl restart
 wbb-data-agent`, лише якщо юніт встановлено (`systemctl cat`). Невдача — `WARNING:` у stderr з
 порадою `journalctl -u wbb-data-agent -n 50`; код виходу деплою не змінюється. Автодеплой викликає
@@ -526,6 +554,14 @@ wbb-data-agent`, лише якщо юніт встановлено (`systemctl c
 юніта пропускається через `ConditionPathExists=/opt/warsaw-beer-bot/dist/data-agent/index.js` — без
 помилки й без циклу рестартів, а `systemctl restart` такого юніта — успішна порожня дія. Власного
 стану в БД сервіс на стадіях 1–2 не має.
+
+**Хмарний гейт** (`scripts/cloud-agent/`; на хості бота не запускається: `setup.sh` відмовляє, якщо є
+`/etc/wbb-data-agent` чи `/opt/warsaw-beer-bot`). `bash scripts/cloud-agent/gate.sh [--only
+test|typecheck|build]`; останній рядок stdout — `GATE: PASS` або `GATE: FAIL <ci|test|typecheck|build|preflight>`.
+Прогін триває 5–8 хвилин — запускати у фоні. Від root обгортка копіює все дерево разом із `.git` у
+теку під домом користувача `wbbagent` (нічого не видаляє): кожен такий прогін лишає копію з
+`node_modules` (~250 МБ), яку прибирає людина. Клон у хмарі неглибокий: `git fetch --unshallow`
+потрібен і для `deployed --contains`, і для `detent cross-review`.
 
 **Щоденний звіт** юніт поки не бачить: збій видно лише в попередженні деплою й у журналі.
 
