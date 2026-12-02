@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -146,6 +146,25 @@ test('refuses a body that matches its checksum but is not gzip, and writes nothi
   expect(d.written).toEqual([]);
 });
 
+test('refuses a download whose length differs from the declared bytes, and writes nothing', async () => {
+  const d = deps(done({ files: [{ url: 'https://agent.example/files/snapshots/1', sha256, bytes: packed.length + 1, schemaVersion: 51 }] }));
+  await expect(fetchSnapshot(d.deps, '/tmp/s.db')).rejects.toThrow(`data-agent: snapshot is ${packed.length} bytes, the task declared ${packed.length + 1}`);
+  expect(d.written).toEqual([]);
+});
+
+test('a gzip that unpacks to more than the limit is refused, and nothing is written', async () => {
+  const d = deps(done());
+  await expect(fetchSnapshot({ ...d.deps, maxUnpackedBytes: plain.length - 1 }, '/tmp/s.db'))
+    .rejects.toThrow(`data-agent: snapshot unpacks to more than ${plain.length - 1} bytes`);
+  expect(d.written).toEqual([]);
+});
+
+test('a gzip that unpacks to exactly the limit is written', async () => {
+  const d = deps(done());
+  await fetchSnapshot({ ...d.deps, maxUnpackedBytes: plain.length }, '/tmp/s.db');
+  expect(d.written).toEqual([{ path: '/tmp/s.db', data: plain }]);
+});
+
 test('refuses a snapshot without a schema version, downloads nothing and writes nothing', async () => {
   const downloaded: string[] = [];
   const d = deps(done({ files: [{ url: 'https://agent.example/files/snapshots/1', sha256, bytes: packed.length }] }));
@@ -171,14 +190,29 @@ test('the atomic writer replaces an existing file with the new bytes', () => {
   expect(readFileSync(out)).toEqual(plain);
 });
 
-test('a failed atomic write keeps the previous file untouched and removes the temporary one', () => {
+test('a symlink planted at the old fixed staging name is neither followed nor removed', () => {
   const dir = tempDir();
   const out = join(dir, 's.db');
-  writeFileSync(out, 'previous');
-  // A directory squatting on the temporary name makes the write itself fail.
-  mkdirSync(`${out}.tmp`);
-  expect(() => writeFileAtomic(out, plain)).toThrow(expect.objectContaining({ code: 'EISDIR' }));
-  expect(readFileSync(out, 'utf8')).toBe('previous');
+  const victim = join(dir, 'victim');
+  writeFileSync(victim, 'untouched');
+  symlinkSync(victim, `${out}.tmp`);
+  writeFileAtomic(out, plain);
+  expect({ out: readFileSync(out), victim: readFileSync(victim, 'utf8'), link: lstatSync(`${out}.tmp`).isSymbolicLink() })
+    .toEqual({ out: plain, victim: 'untouched', link: true });
+});
+
+test('the written file is owner-only, also when it replaces a file', () => {
+  const dir = tempDir();
+  const out = join(dir, 's.db');
+  writeFileSync(out, 'old', { mode: 0o644 });
+  writeFileAtomic(out, plain);
+  expect(statSync(out).mode & 0o777).toBe(0o600);
+});
+
+test('a write into a missing directory fails and creates nothing', () => {
+  const dir = tempDir();
+  expect(() => writeFileAtomic(join(dir, 'missing', 's.db'), plain)).toThrow(expect.objectContaining({ code: 'ENOENT' }));
+  expect(readdirSync(dir)).toEqual([]);
 });
 
 test('a failed rename keeps the previous file and removes the temporary file', () => {
@@ -188,8 +222,8 @@ test('a failed rename keeps the previous file and removes the temporary file', (
   writeFileSync(join(out, 'inside'), 'x');
   // Renaming a file over a non-empty directory fails after the temporary file was written.
   expect(() => writeFileAtomic(out, plain)).toThrow();
-  expect({ tmp: existsSync(`${out}.tmp`), inside: readFileSync(join(out, 'inside'), 'utf8') })
-    .toEqual({ tmp: false, inside: 'x' });
+  expect({ left: readdirSync(dir), inside: readFileSync(join(out, 'inside'), 'utf8') })
+    .toEqual({ left: ['target'], inside: 'x' });
 });
 
 test.each([

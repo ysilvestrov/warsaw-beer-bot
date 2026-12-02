@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -80,6 +80,55 @@ test('resolves no path for an id that is not a UUID', () => {
 test('resolves no path for a UUID that was never issued', () => {
   const { stateDir } = setup();
   expect(snapshotFilePath(stateDir, '00000000-0000-4000-8000-000000000000')).toBe(null);
+});
+
+test('resolves no path for a UUID-named symlink, even to a readable file', () => {
+  const { stateDir } = setup();
+  const dir = join(stateDir, 'snapshots');
+  mkdirSync(dir, { recursive: true });
+  const outside = join(stateDir, 'outside.txt');
+  writeFileSync(outside, 'not a snapshot');
+  const id = '00000000-0000-4000-8000-000000000001';
+  symlinkSync(outside, join(dir, `${id}.db.gz`));
+  expect(snapshotFilePath(stateDir, id)).toBe(null);
+});
+
+test('the snapshot directory is owner-only, and so are the gzip and its metadata', async () => {
+  const { openSource, stateDir } = setup();
+  const file = await createSnapshotFile(openSource, stateDir);
+  const mode = (path: string) => statSync(path).mode & 0o777;
+  expect({
+    dir: mode(join(stateDir, 'snapshots')), gz: mode(file.path), json: mode(join(stateDir, 'snapshots', `${file.id}.json`)),
+  }).toEqual({ dir: 0o700, gz: 0o600, json: 0o600 });
+});
+
+test('the raw database is created owner-only while it exists', async () => {
+  const { openSource, stateDir } = setup();
+  const modes: number[] = [];
+  // The gzip's writer runs while the raw database is still on disk: record its mode from there.
+  const spyingWrite = (path: string) => {
+    modes.push(statSync(path.replace(/\.gz\.tmp$/, '')).mode & 0o777);
+    return createWriteStream(path, { mode: 0o600 });
+  };
+  await createSnapshotFile(openSource, stateDir, 3, spyingWrite);
+  expect(modes).toEqual([0o600]);
+});
+
+// A pruning step that fails must not turn a published artifact into a failed task.
+test('an old entry that cannot be removed is reported, the rest of retention goes on and the build stands', async () => {
+  const { openSource, stateDir } = setup();
+  const dir = join(stateDir, 'snapshots');
+  mkdirSync(join(dir, 'stuck.db.gz'), { recursive: true });
+  writeFileSync(join(dir, 'old.db.gz'), 'x');
+  const longAgo = new Date(Date.parse('2026-01-01T00:00:00.000Z'));
+  utimesSync(join(dir, 'stuck.db.gz'), longAgo, longAgo);
+  utimesSync(join(dir, 'old.db.gz'), longAgo, longAgo);
+  const errors: unknown[] = [];
+  const built = await createSnapshotFile(openSource, stateDir, 1, undefined, anHourLater, (err) => { errors.push(err); });
+  expect({ errors, left: readdirSync(dir).sort() }).toEqual({
+    errors: [expect.objectContaining({ code: 'EISDIR' })],
+    left: [`${built.id}.db.gz`, `${built.id}.json`, 'stuck.db.gz'].sort(),
+  });
 });
 
 test('a gzip write that fails part-way leaves nothing behind', async () => {
@@ -210,6 +259,15 @@ describe('retention keeps a file a slow client may still be downloading', () => 
     const { stateDir, dir } = aged([['a.db.gz', 1], ['b.db.gz', 2], ['c.db.gz', 3], ['d.db.gz', 16], ['e.db.gz', 17]]);
     expect({ removed: retainSnapshots(stateDir, NOW).sort(), left: readdirSync(dir).sort() })
       .toEqual({ removed: ['d.db.gz', 'e.db.gz'], left: ['a.db.gz', 'b.db.gz', 'c.db.gz'] });
+  });
+
+  // Equal mtimes: the name decides, never the order the directory lists them in.
+  test('among files of equal mtime the names sorting first stay', () => {
+    const names = ['h', 'c', 'f', 'a', 'g', 'd', 'b', 'e'].map((n): [string, number] => [`${n}.db.gz`, 20]);
+    const { stateDir, dir } = aged(names);
+    expect({ removed: retainSnapshots(stateDir, NOW, 2).sort(), left: readdirSync(dir).sort() }).toEqual({
+      removed: ['c.db.gz', 'd.db.gz', 'e.db.gz', 'f.db.gz', 'g.db.gz', 'h.db.gz'], left: ['a.db.gz', 'b.db.gz'],
+    });
   });
 
   test('the file a build just wrote stays even when twelve others carry newer mtimes', async () => {

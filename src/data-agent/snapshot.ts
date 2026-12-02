@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { existsSync, renameSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, openSync, renameSync, unlinkSync } from 'node:fs';
 import type { DB } from '../storage/db';
 import { SNAPSHOT_ALLOWLIST, type SnapshotAllowlist } from './snapshot-allowlist';
 
@@ -53,7 +53,12 @@ export async function buildSnapshot(
         `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`,
       ).get(table) as { sql: string } | undefined;
       if (!meta) throw new Error(`snapshot: table ${table} is missing in the source`);
-      const actual = (src.pragma(`table_info(${quote(table)})`) as { name: string }[]).map((c) => c.name);
+      // table_xinfo, not table_info: table_info leaves out generated columns, which the copied DDL
+      // would still recreate. `hidden` is 2 or 3 for a generated column; 1 (a virtual table's
+      // hidden column) never occurs on an ordinary table and is treated as an ordinary column.
+      const columns = src.pragma(`table_xinfo(${quote(table)})`) as { name: string; hidden: number }[];
+      const actual = columns.map((c) => c.name);
+      const generated = columns.filter((c) => c.hidden === 2 || c.hidden === 3).map((c) => c.name);
       const lacking = Object.keys(policy).filter((name) => !actual.includes(name));
       if (lacking.length > 0) {
         throw new Error(`snapshot: ${table} lacks allowlisted columns: ${lacking.join(', ')}`);
@@ -62,8 +67,17 @@ export async function buildSnapshot(
       if (outside.length > 0) {
         throw new Error(`snapshot: ${table} has columns outside the allowlist: ${outside.join(', ')}`);
       }
-      return { table, policy, meta, actual };
+      // A generated column is recomputed from the copied DDL, never inserted, so a replacement
+      // could never be honoured.
+      const unreplaceable = generated.filter((name) => policy[name] !== 'copy');
+      if (unreplaceable.length > 0) {
+        throw new Error(`snapshot: ${table} has generated columns that can only be copied: ${unreplaceable.join(', ')}`);
+      }
+      return { table, policy, meta, stored: actual.filter((name) => !generated.includes(name)) };
     });
+    // Created empty and owner-only before SQLite opens it: SQLite keeps an existing file's mode
+    // (and gives its journal the same), so the copy is never readable by another account.
+    closeSync(openSync(tmpPath, 'wx', 0o600));
     out = new Database(tmpPath);
     out.pragma('journal_mode = DELETE');
     // A throwaway temp file: no fsync needed, a crash mid-build is cleaned up by the startup sweep.
@@ -76,7 +90,7 @@ export async function buildSnapshot(
     dst.exec('BEGIN');
     const tables: Record<string, number> = {};
     let sinceYield = 0;
-    for (const { table, policy, meta, actual } of plans) {
+    for (const { table, policy, meta, stored } of plans) {
       dst.exec(meta.sql);
       // Indexes go in before the rows, so their upkeep is spread across the row slices; building
       // one afterwards sorts the whole table in a single synchronous call (~40-65 ms for beers).
@@ -84,8 +98,8 @@ export async function buildSnapshot(
         `SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
       ).all(table) as { sql: string }[];
       for (const index of indexes) dst.exec(index.sql);
-      const copied = actual.filter((name) => policy[name] === 'copy');
-      const replaced = actual.filter((name) => policy[name] !== 'copy');
+      const copied = stored.filter((name) => policy[name] === 'copy');
+      const replaced = stored.filter((name) => policy[name] !== 'copy');
       // A replaced column keeps NULL where the source is NULL, so row-level CHECKs copied with the DDL hold.
       const projection = [
         ...copied.map(quote),

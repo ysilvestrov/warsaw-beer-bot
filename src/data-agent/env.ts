@@ -1,11 +1,24 @@
 import { z } from 'zod';
 
+// `?` and `#` are checked on the text: an empty query or fragment parses to '' but still swallows a
+// path appended after it. A pathname of '/' is what both `https://h` and `https://h/` parse to.
+function isBareOrigin(text: string): boolean {
+  if (!URL.canParse(text)) return false;
+  const u = new URL(text);
+  return (u.protocol === 'https:' || u.protocol === 'http:') && u.username === '' && u.password === ''
+    && u.pathname === '/' && !text.includes('?') && !text.includes('#');
+}
+
 // The data-agent's own, narrow environment. It deliberately does not reuse the bot's loadEnv:
 // that one requires the Telegram token and the bot's other keys, none of which belong here.
 const Schema = z.object({
   DATA_AGENT_TOKEN: z.string().min(32),
   DATA_AGENT_PORT: z.coerce.number().int().positive().max(65535).default(3100),
-  DATA_AGENT_PUBLIC_URL: z.string().url().refine((u) => !u.endsWith('/'), 'no trailing slash'),
+  // Published by the unauthenticated card, with the endpoint paths appended: a credential would leak
+  // and a query or fragment would swallow the appended path. The message never repeats the value.
+  DATA_AGENT_PUBLIC_URL: z.string().url()
+    .refine(isBareOrigin, 'must be an http or https origin: no username or password, path, query or fragment')
+    .refine((u) => !u.endsWith('/'), 'no trailing slash'),
   DATA_AGENT_STATE_DIR: z.string().min(1).default('/var/lib/wbb-data-agent'),
   DATABASE_PATH: z.string().min(1),
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error']).default('info'),

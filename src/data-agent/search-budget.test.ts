@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSearchBudget } from './search-budget';
@@ -14,6 +14,13 @@ test('the first call writes the day and one used slot of its class', () => {
   const consumed = createSearchBudget(dir, plain(5)).tryConsume('search', at('2026-12-02T10:00:00Z'));
   expect({ consumed, file: JSON.parse(fileOf(dir)) })
     .toEqual({ consumed: true, file: { day: '2026-12-02', used: { search: 1, adjudicate: 0 } } });
+});
+
+test('the state directory it creates and the budget file are owner-only', () => {
+  const dir = join(freshDir(), 'state');
+  createSearchBudget(dir, plain(5)).tryConsume('search', at('2026-12-02T10:00:00Z'));
+  expect({ dir: statSync(dir).mode & 0o777, file: statSync(join(dir, 'search-budget.json')).mode & 0o777 })
+    .toEqual({ dir: 0o700, file: 0o600 });
 });
 
 test('one search and one adjudicate leave exactly both counts in the file', () => {

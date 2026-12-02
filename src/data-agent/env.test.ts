@@ -132,3 +132,29 @@ test('refuses a public URL with a trailing slash', () => {
   failingPaths({ ...base, DATA_AGENT_PUBLIC_URL: 'https://data-agent.example.org/' })
     .toThrow(issueAt('DATA_AGENT_PUBLIC_URL'));
 });
+
+const URL_RULE = 'must be an http or https origin: no username or password, path, query or fragment';
+
+// The card publishes this value unauthenticated and the endpoints are appended to it: a credential
+// would leak, and a query or fragment would swallow the appended path. The refusal names the rule,
+// never the value.
+test.each([
+  ['a username and password', 'https://admin:hunter2-secret@data-agent.example.org'],
+  ['a username alone', 'https://hunter2-secret@data-agent.example.org'],
+  ['a query', 'https://data-agent.example.org?hunter2-secret=eu'],
+  ['an empty query', 'https://data-agent.example.org?'],
+  ['a fragment', 'https://data-agent.example.org#hunter2-secret'],
+  ['a path', 'https://data-agent.example.org/hunter2-secret'],
+  ['another scheme', 'ftp://data-agent.example.org'],
+])('refuses a public URL with %s, naming the rule and not the value', (_what, url) => {
+  const load = () => loadDataAgentEnv({ ...base, DATA_AGENT_PUBLIC_URL: url });
+  expect(load).toThrow(URL_RULE);
+  expect(load).not.toThrow('hunter2-secret');
+});
+
+test.each(['https://data-agent.example.org', 'http://127.0.0.1:3100', 'https://data-agent.example.org:8443'])(
+  'accepts the origin %s',
+  (url) => {
+    expect(loadDataAgentEnv({ ...base, DATA_AGENT_PUBLIC_URL: url }).DATA_AGENT_PUBLIC_URL).toBe(url);
+  },
+);

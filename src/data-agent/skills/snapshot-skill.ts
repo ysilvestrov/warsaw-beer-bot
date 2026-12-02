@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Transform, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -63,21 +63,32 @@ export const SNAPSHOT_YOUNG_EXTRA = 7;
  * Retention of finished gzips: the newest `keep` by mtime, plus at most SNAPSHOT_YOUNG_EXTRA more
  * among those younger than the download window (the newest of them), so never more than
  * `keep + 7` files. `justWritten` counts as the newest whatever its mtime: the file a build has
- * just answered with is never the one that goes. Returns the names removed.
+ * just answered with is never the one that goes. Equal mtimes are ordered by name, so the order is
+ * total. An entry that cannot be removed is handed to `onError` and skipped; the rest still go.
+ * Returns the names removed.
  */
-export function retainSnapshots(stateDir: string, now: number, keep = 3, justWritten?: string): string[] {
+export function retainSnapshots(
+  stateDir: string, now: number, keep = 3, justWritten?: string, onError: (err: unknown) => void = () => {},
+): string[] {
   const dir = dirOf(stateDir);
   const all = readdirSync(dir).filter((name) => name.endsWith(GZ_SUFFIX))
     .map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs }))
-    .sort((a, b) => (a.name === justWritten ? -1 : b.name === justWritten ? 1 : b.mtime - a.mtime));
+    .sort((a, b) => (a.name === justWritten ? -1 : b.name === justWritten ? 1
+      : b.mtime - a.mtime || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)));
   const older = all.slice(keep);
   const young = older.filter((f) => now - f.mtime < SNAPSHOT_DOWNLOAD_WINDOW_MS).slice(0, SNAPSHOT_YOUNG_EXTRA);
-  const removed = older.filter((f) => !young.includes(f));
-  for (const old of removed) {
-    unlinkSync(join(dir, old.name));
+  const removed: string[] = [];
+  for (const old of older.filter((f) => !young.includes(f))) {
+    try {
+      unlinkSync(join(dir, old.name));
+    } catch (err) {
+      onError(err);
+      continue;
+    }
+    removed.push(old.name);
     bestEffort(() => unlinkSync(join(dir, metaName(old.name))));
   }
-  return removed.map((old) => old.name);
+  return removed;
 }
 
 const Metadata = z.object({
@@ -96,7 +107,7 @@ const meta = (dir: string, id: string) => join(dir, `${id}.json`);
 
 function writeMetadata(dir: string, id: string, data: SnapshotMetadata): void {
   const tmp = `${meta(dir, id)}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data));
+  writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
   renameSync(tmp, meta(dir, id));
 }
 
@@ -154,11 +165,14 @@ export async function createSnapshotFile(
   openSource: () => DB,
   stateDir: string,
   keep = 3,
-  openWrite: OpenWrite = (path) => createWriteStream(path),
+  openWrite: OpenWrite = (path) => createWriteStream(path, { mode: 0o600 }),
   now: () => number = Date.now,
+  /** Told when retention fails after the gzip is published: the build itself stands. */
+  onRetentionError: (err: unknown) => void = () => {},
 ): Promise<SnapshotFile> {
   const dir = dirOf(stateDir);
-  mkdirSync(dir, { recursive: true });
+  // Owner-only: the files hold rows of the bot's database and are served only behind the token.
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const id = randomUUID();
   const raw = join(dir, `${id}.db`);
   const path = join(dir, `${id}.db.gz`);
@@ -191,14 +205,20 @@ export async function createSnapshotFile(
   }
   // Success: the gzip is in place, only the raw database is left to remove.
   unlinkSync(raw);
-  retainSnapshots(stateDir, now(), keep, `${id}.db.gz`);
+  // The gzip is published: a pruning failure is reported, never turned into a failed task.
+  try {
+    retainSnapshots(stateDir, now(), keep, `${id}.db.gz`, onRetentionError);
+  } catch (err) {
+    onRetentionError(err);
+  }
   return { id, path, ...digest, builtAt, report };
 }
 
 export function snapshotFilePath(stateDir: string, id: string): string | null {
   if (!UUID.test(id)) return null;
   const path = join(dirOf(stateDir), `${id}.db.gz`);
-  return existsSync(path) ? path : null;
+  // lstat, not exists: only a regular file is served, never a symlink to somewhere else.
+  return lstatSync(path, { throwIfNoEntry: false })?.isFile() === true ? path : null;
 }
 
 /**
@@ -220,13 +240,18 @@ export function snapshotSkill(deps: {
     id: 'snapshot',
     input: z.strictObject({}),
     maxConcurrent: 1,
-    run: async () => {
+    run: async (_input, ctx) => {
       const clock = deps.now ?? Date.now;
       // Inside `run`, so `maxConcurrent: 1` covers the reuse decision as well as the build.
       const reusable = findReusableSnapshot(deps.stateDir, clock(), (deps.reuseSeconds ?? 0) * 1000);
       const file = reusable !== null
         ? { ...reusable, reused: true }
-        : { ...(await createSnapshotFile(deps.openSource, deps.stateDir, 3, deps.openWrite, deps.now)), reused: false };
+        : {
+          ...(await createSnapshotFile(deps.openSource, deps.stateDir, 3, deps.openWrite, deps.now, (err) => {
+            ctx.log.warn({ err }, 'data-agent: snapshot retention failed');
+          })),
+          reused: false,
+        };
       return {
         kind: 'completed',
         parts: [{

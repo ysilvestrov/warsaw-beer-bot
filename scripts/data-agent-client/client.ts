@@ -34,9 +34,18 @@ const DEFAULT_POLL_MS = 3000;
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 const SHA256 = /^[0-9a-f]{64}$/;
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
+
+/** The bearer travels only over TLS, or over plain HTTP to this machine's own loopback. */
+export function mayCarryToken(origin: string): boolean {
+  const { protocol, hostname } = new URL(origin);
+  return protocol === 'https:' || (protocol === 'http:' && LOOPBACK_HOSTS.has(hostname));
+}
+
 // Every request this client makes goes through a fetch that never follows a redirect, stays on the
 // agent's own origin and is bounded by `timeoutMs` (the signal also covers reading the body).
-// The bearer goes only to the agent's own origin; the card is public and carries no credentials.
+// The bearer goes only to the agent's own origin, and only over TLS or loopback HTTP; the card is
+// public and carries no credentials.
 // The transport URL comes from the agent card and file URLs from the task, so either could name
 // another host; the check runs before the request.
 const guardedFetch = (baseUrl: string, timeoutMs: number, token?: string): typeof fetch => {
@@ -47,6 +56,9 @@ const guardedFetch = (baseUrl: string, timeoutMs: number, token?: string): typeo
       throw new Error(token === undefined
         ? `data-agent: refusing to fetch the agent card from ${target}`
         : `data-agent: refusing to send the token to ${target}`);
+    }
+    if (token !== undefined && !mayCarryToken(target)) {
+      throw new Error(`data-agent: refusing to send the token over plain HTTP to ${target}`);
     }
     const headers = new Headers(init.headers);
     if (token !== undefined) headers.set('authorization', `Bearer ${token}`);

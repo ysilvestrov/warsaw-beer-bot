@@ -75,7 +75,7 @@ export function createVerdictStore(stateDir: string, opts: {
   const dir = verdictDir(stateDir);
   const now = opts.now ?? (() => new Date());
   // Created at once, so an unwritable state directory fails at startup, not after a long probe.
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
 
   return {
     save(file) {

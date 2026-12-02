@@ -107,13 +107,13 @@ export function createSearchBudget(
       const used = spent(today);
       if (used === null || left(used)[cls] <= 0) return false;
       // Write first, answer after: a slot is spent before the upstream call it pays for.
-      mkdirSync(stateDir, { recursive: true });
+      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
       const tmp = `${path}.tmp`;
       const next: Used = {
         search: used.search + (cls === 'search' ? 1 : 0),
         adjudicate: used.adjudicate + (cls === 'adjudicate' ? 1 : 0),
       };
-      writeFileSync(tmp, JSON.stringify({ day: today, used: next }));
+      writeFileSync(tmp, JSON.stringify({ day: today, used: next }), { mode: 0o600 });
       renameSync(tmp, path);
       return true;
     },

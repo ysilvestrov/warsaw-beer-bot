@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -25,7 +25,7 @@ import { openDb } from '../../src/storage/db';
 import { recordEnrichFailure, setEnrichFailureReview } from '../../src/storage/enrich_failures';
 import { seedBeer } from '../../src/storage/seed-beer.testing';
 import { migrate } from '../../src/storage/schema';
-import { createDataAgentClient, downloadFile, runSkill } from './client';
+import { createDataAgentClient, downloadFile, mayCarryToken, runSkill } from './client';
 import { remoteSearchFor } from './remote-search';
 
 const TOKEN = 'k'.repeat(32);
@@ -295,6 +295,26 @@ test('a file on another origin is not downloaded with the token', async () => {
   expect(other.seen).toEqual([]);
 });
 
+// No server listens on agent.example: the refusal comes before any connection is attempted.
+test('the token is not sent over plain HTTP to a host that is not loopback', async () => {
+  const outcome = downloadFile('http://agent.example', 'http://agent.example/files/snapshots/x', TOKEN);
+  await expect(outcome).rejects.toThrow('data-agent: refusing to send the token over plain HTTP to http://agent.example');
+  await expect(downloadFile('http://agent.example', 'http://agent.example/files/snapshots/x', TOKEN)).rejects.not.toThrow(TOKEN);
+});
+
+test.each([
+  ['https://agent.example', true],
+  ['https://agent.example:8443', true],
+  ['http://127.0.0.1:3100', true],
+  ['http://[::1]:3100', true],
+  ['http://localhost:3100', true],
+  ['http://agent.example', false],
+  ['http://10.0.0.5:3100', false],
+  ['http://localhost.agent.example', false],
+])('the origin %s may carry the token: %s', (origin, allowed) => {
+  expect(mayCarryToken(origin)).toBe(allowed);
+});
+
 test('a redirect from the agent to another origin is refused and never followed', async () => {
   const other = await foreignOrigin();
   const redirecting = createHttpServer((_req, res) => { res.writeHead(302, { location: `${other.base}/stolen` }).end(); });
@@ -376,12 +396,21 @@ test('a snapshot that cannot be read answers 500 with a fixed JSON body', async 
   const result = await runSkill(running.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
   const id = result.files[0].url.split('/').at(-1);
   const onDisk = join(running.stateDir, 'snapshots', `${id}.db.gz`);
-  // A directory under the same name still resolves and opens, but reading it fails (EISDIR).
-  unlinkSync(onDisk);
-  mkdirSync(onDisk);
+  // A regular file still resolves, but opening it fails (EACCES).
+  chmodSync(onDisk, 0o000);
   const res = await fetch(result.files[0].url, { headers: { authorization: `Bearer ${TOKEN}` } });
   expect({ status: res.status, type: res.headers.get('content-type'), body: await res.json() })
     .toEqual({ status: 500, type: 'application/json; charset=utf-8', body: { error: 'read failed' } });
+});
+
+test('a directory under a snapshot name is not served: 404', async () => {
+  const result = await runSkill(running.base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  const id = result.files[0].url.split('/').at(-1);
+  const onDisk = join(running.stateDir, 'snapshots', `${id}.db.gz`);
+  unlinkSync(onDisk);
+  mkdirSync(onDisk);
+  const res = await fetch(result.files[0].url, { headers: { authorization: `Bearer ${TOKEN}` } });
+  expect({ status: res.status, body: await res.json() }).toEqual({ status: 404, body: { error: 'not found' } });
 });
 
 // A gzip destination that holds the first chunk until the test releases it, so a build stays in

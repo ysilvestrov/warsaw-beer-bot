@@ -73,6 +73,31 @@ test('refuses a source column that the allowlist does not name', async () => {
     .rejects.toThrow('snapshot: beers has columns outside the allowlist: secret_note');
 });
 
+// table_info leaves generated columns out; the copied DDL would still recreate them.
+test('refuses a generated column that the allowlist does not name', async () => {
+  const { db } = source();
+  db.exec(`ALTER TABLE beers ADD COLUMN secret_echo TEXT GENERATED ALWAYS AS (name || '!') VIRTUAL`);
+  await expect(buildSnapshot(db, outFile()))
+    .rejects.toThrow('snapshot: beers has columns outside the allowlist: secret_echo');
+});
+
+test('an allowlisted generated column is recomputed by the copied DDL, not inserted', async () => {
+  const { db } = source();
+  db.exec('CREATE TABLE adhoc (id INTEGER, doubled INTEGER GENERATED ALWAYS AS (id * 2) STORED)');
+  db.exec('INSERT INTO adhoc (id) VALUES (21)');
+  const out = outFile();
+  await buildSnapshot(db, out, { adhoc: { id: 'copy', doubled: 'copy' } });
+  expect(new Database(out, { readonly: true }).prepare('SELECT id, doubled FROM adhoc').all()).toEqual([{ id: 21, doubled: 42 }]);
+});
+
+// Its value is recomputed from the DDL, so a replacement could never be honoured.
+test('refuses a replace policy on a generated column', async () => {
+  const { db } = source();
+  db.exec('CREATE TABLE adhoc (id INTEGER, doubled INTEGER GENERATED ALWAYS AS (id * 2) VIRTUAL)');
+  await expect(buildSnapshot(db, outFile(), { adhoc: { id: 'copy', doubled: { replace: 0 } } }))
+    .rejects.toThrow('snapshot: adhoc has generated columns that can only be copied: doubled');
+});
+
 test('refuses an allowlisted column that the source does not have', async () => {
   const { db } = source();
   await expect(buildSnapshot(db, outFile(), { pubs: { slug: 'copy', owner_phone: 'copy' } }))

@@ -36,6 +36,12 @@ test('save writes <stateDir>/verdicts/<id>.json and leaves no temp file behind',
   expect(readdirSync(join(dir, 'verdicts'))).toEqual([`${id}.json`]);
 });
 
+test('the verdicts directory it creates is owner-only (mode 0700)', () => {
+  const dir = stateDir();
+  createVerdictStore(dir);
+  expect(statSync(join(dir, 'verdicts')).mode & 0o777).toBe(0o700);
+});
+
 test('a verdict file is readable by its owner only (mode 0600)', () => {
   const dir = stateDir();
   const id = createVerdictStore(dir).save(FILE);

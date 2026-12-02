@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { createDataAgentClient, type ClientRefusal, type DataAgentClient, type SkillResult } from './client';
 
@@ -129,13 +129,23 @@ export function parseCliArgs(argv: string[]): CliArgs {
   }
 }
 
+/**
+ * Stages into a sibling of its own (random suffix, created exclusively, owner-only), then renames it
+ * over `path`. A file or link already at any other name is never opened; on failure only the file
+ * this call created is removed.
+ */
 export function writeFileAtomic(path: string, data: Buffer): void {
-  const tmp = `${path}.tmp`;
+  const tmp = `${path}.${randomBytes(8).toString('hex')}.tmp`;
+  const fd = openSync(tmp, 'wx', 0o600);
   try {
-    writeFileSync(tmp, data);
+    try {
+      writeSync(fd, data);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmp, path);
   } catch (err) {
-    try { unlinkSync(tmp); } catch { /* the temporary file was never created */ }
+    try { unlinkSync(tmp); } catch { /* already renamed or removed */ }
     throw err;
   }
 }
@@ -155,8 +165,13 @@ export function formatError(err: unknown): string {
   return lines.join('\n');
 }
 
+/** The largest unpacked snapshot the CLI holds in memory; a bigger one is refused, not written. */
+export const MAX_UNPACKED_SNAPSHOT_BYTES = 1024 * 1024 * 1024;
+
 export interface SnapshotDeps {
   runSkill: (payload: Record<string, unknown>) => Promise<SkillResult>;
+  /** Test seam only: defaults to MAX_UNPACKED_SNAPSHOT_BYTES. */
+  maxUnpackedBytes?: number;
   downloadFile: (url: string) => Promise<Buffer>;
   /** Must be atomic: a failure leaves any file already at `path` as it was. */
   writeAtomic: (path: string, data: Buffer) => void;
@@ -180,8 +195,16 @@ export async function fetchSnapshot(
   if (createHash('sha256').update(packed).digest('hex') !== file.sha256) {
     throw new Error('data-agent: snapshot checksum mismatch');
   }
+  // A body can match its checksum and still disagree with the size the task declared.
+  if (packed.length !== file.bytes) {
+    throw new Error(`data-agent: snapshot is ${packed.length} bytes, the task declared ${file.bytes}`);
+  }
   let plain: Buffer;
-  try { plain = gunzipSync(packed); } catch (err) {
+  const limit = deps.maxUnpackedBytes ?? MAX_UNPACKED_SNAPSHOT_BYTES;
+  try { plain = gunzipSync(packed, { maxOutputLength: limit }); } catch (err) {
+    if ((err as { code?: unknown }).code === 'ERR_BUFFER_TOO_LARGE') {
+      throw new Error(`data-agent: snapshot unpacks to more than ${limit} bytes`, { cause: err });
+    }
     throw new Error('data-agent: snapshot is not a valid gzip', { cause: err });
   }
   deps.writeAtomic(out, plain);
