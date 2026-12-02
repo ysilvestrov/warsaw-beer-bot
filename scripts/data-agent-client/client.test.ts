@@ -25,7 +25,7 @@ import { openDb } from '../../src/storage/db';
 import { recordEnrichFailure, setEnrichFailureReview } from '../../src/storage/enrich_failures';
 import { seedBeer } from '../../src/storage/seed-beer.testing';
 import { migrate } from '../../src/storage/schema';
-import { createDataAgentClient, downloadFile, mayCarryToken, runSkill } from './client';
+import { createDataAgentClient, downloadFile, mayCarryToken, readServiceRevision, runSkill } from './client';
 import { remoteSearchFor } from './remote-search';
 
 const TOKEN = 'k'.repeat(32);
@@ -60,7 +60,7 @@ async function start(opts: {
   const base = `http://127.0.0.1:${port}`;
   const publicUrl = opts.publicUrl ?? base;
   const app = createDataAgentApp({
-    token: TOKEN, publicUrl, stateDir, log: pino({ level: 'silent' }),
+    token: TOKEN, publicUrl, stateDir, log: pino({ level: 'silent' }), revision: null,
     skills: [
       snapshotSkill({ openSource: () => openReadOnlyDb(dbPath), stateDir, publicUrl, openWrite: opts.openWrite }),
       ...(opts.extraSkills ?? []),
@@ -88,7 +88,73 @@ async function foreignOrigin() {
 
 test('health answers without a token', async () => {
   const res = await fetch(`${running.base}/healthz`);
-  expect({ status: res.status, body: await res.json() }).toEqual({ status: 200, body: { ok: true } });
+  expect({ status: res.status, body: await res.json() }).toEqual({ status: 200, body: { ok: true, revision: null } });
+});
+
+describe('readServiceRevision', () => {
+  const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+  /** A service whose /healthz answers `status` and `body`, recording every request's authorization header. */
+  async function healthz(status: number, body: string) {
+    const seen: { path?: string; authorization?: string }[] = [];
+    const server = createHttpServer((req, res) => {
+      seen.push({ path: req.url, authorization: req.headers.authorization });
+      res.statusCode = status;
+      res.end(body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return { seen, server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  }
+
+  test('reads the revision from the real service, with no authorization header and no token needed', async () => {
+    const agent = await healthz(200, JSON.stringify({ ok: true, revision: SHA }));
+    const revision = await readServiceRevision(agent.base);
+    await closeServer(agent.server);
+    expect({ revision, seen: agent.seen }).toEqual({ revision: { revision: SHA }, seen: [{ path: '/healthz', authorization: undefined }] });
+  });
+
+  test('the real service with no revision read at start answers revision null', async () => {
+    expect(await readServiceRevision(running.base)).toEqual({ revision: null });
+  });
+
+  test.each([
+    ['an explicit null', '{"ok":true,"revision":null}'],
+    ['a service older than this field', '{"ok":true}'],
+    ['a 39-character string', JSON.stringify({ ok: true, revision: SHA.slice(0, 39) })],
+    ['an upper-case sha', JSON.stringify({ ok: true, revision: SHA.toUpperCase() })],
+    ['a number', '{"ok":true,"revision":12}'],
+    ['a body that is not an object', '"abc"'],
+    ['a null body', 'null'],
+  ])('%s is revision null, never a guess', async (_label, body) => {
+    const agent = await healthz(200, body);
+    const revision = await readServiceRevision(agent.base);
+    await closeServer(agent.server);
+    expect(revision).toEqual({ revision: null });
+  });
+
+  test('an HTTP error status rejects', async () => {
+    const agent = await healthz(502, '{}');
+    const outcome = readServiceRevision(agent.base);
+    await expect(outcome).rejects.toThrow('data-agent: /healthz answered HTTP 502');
+    await closeServer(agent.server);
+  });
+
+  test('a body that is not JSON rejects', async () => {
+    const agent = await healthz(200, '<html>');
+    const outcome = readServiceRevision(agent.base);
+    await expect(outcome).rejects.toThrow(SyntaxError);
+    await closeServer(agent.server);
+  });
+
+  test('a redirect is not followed', async () => {
+    const target = await healthz(200, JSON.stringify({ ok: true, revision: SHA }));
+    const redirecting = createHttpServer((_req, res) => { res.statusCode = 302; res.setHeader('location', `${target.base}/healthz`); res.end(); });
+    await new Promise<void>((resolve) => redirecting.listen(0, '127.0.0.1', resolve));
+    const outcome = readServiceRevision(`http://127.0.0.1:${(redirecting.address() as AddressInfo).port}`);
+    await expect(outcome).rejects.toThrow();
+    await closeServer(redirecting);
+    await closeServer(target.server);
+    expect(target.seen).toEqual([]);
+  });
 });
 
 test('the agent card is public and lists exactly the snapshot skill', async () => {
@@ -260,7 +326,7 @@ test('adjudicate through the real server returns a UUID verdict id whose file is
     budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-agent-budget-')), { daily: 100, adjudicateReserve: 0 }),
   });
   const skill = adjudicateSkill({
-    db, gate, store: createVerdictStore(stateDir), log: pino({ level: 'silent' }), sleep: async () => {}, callsPerRow: 8,
+    db, gate, store: createVerdictStore(stateDir), log: pino({ level: 'silent' }), sleep: async () => {}, callsPerRow: 8, codeRevision: null,
   });
   const agent = await start({ stateDir, extraSkills: [skill] });
   const result = await runSkill(agent.base, TOKEN, { skill: 'adjudicate', issue: 697 }, { pollMs: 20 });
@@ -447,7 +513,7 @@ test('a second snapshot during a build is refused as busy, health answers meanwh
     second, health: { status: health.status, body: await health.json() }, first: done.state, files: done.files.length,
   }).toEqual({
     second: { state: 'TASK_STATE_REJECTED', message: 'refused: busy', refusal: 'busy', data: [], files: [] },
-    health: { status: 200, body: { ok: true } },
+    health: { status: 200, body: { ok: true, revision: null } },
     first: 'TASK_STATE_COMPLETED',
     files: 1,
   });
@@ -481,7 +547,7 @@ test('the production service opens its own source connection per snapshot, so tw
     DATA_AGENT_STATE_DIR: join(dir, 'state'), DATABASE_PATH: dbPath, LOG_LEVEL: 'info',
     DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500,
     DATA_AGENT_ADJUDICATE_RESERVE: 90, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: 8, DATA_AGENT_SNAPSHOT_REUSE_SECONDS: 300,
-  }, pino({ level: 'silent' }));
+  }, pino({ level: 'silent' }), null);
   const first = await runSkill(base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
   const second = await runSkill(base, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
   await agent.close();
@@ -489,6 +555,36 @@ test('the production service opens its own source connection per snapshot, so tw
   expect([first, second].map((r) => ({ state: r.state, pubs: r.files[0]?.tables?.pubs, reused: r.files[0]?.reused })))
     .toEqual([{ state: 'TASK_STATE_COMPLETED', pubs: 1, reused: false }, { state: 'TASK_STATE_COMPLETED', pubs: 1, reused: true }]);
   expect(second.files[0].url).toBe(first.files[0].url);
+});
+
+test('the production service names the revision it was started with in /healthz and in closeout and adjudicate answers', async () => {
+  const REV = 'abcdef0123456789abcdef0123456789abcdef01';
+  const dir = mkdtempSync(join(tmpdir(), 'wbb-agent-prod-'));
+  const dbPath = join(dir, 'bot.db');
+  const writer = openDb(dbPath);
+  migrate(writer);
+  writer.close();
+  const probe = (await import('node:net')).createServer();
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const port = (probe.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  const base = `http://127.0.0.1:${port}`;
+  const agent = await startDataAgent({
+    DATA_AGENT_TOKEN: TOKEN, DATA_AGENT_PORT: port, DATA_AGENT_PUBLIC_URL: base,
+    DATA_AGENT_STATE_DIR: join(dir, 'state'), DATABASE_PATH: dbPath, LOG_LEVEL: 'info',
+    DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500,
+    DATA_AGENT_ADJUDICATE_RESERVE: 90, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: 8, DATA_AGENT_SNAPSHOT_REUSE_SECONDS: 300,
+  }, pino({ level: 'silent' }), REV);
+  const health = await (await fetch(`${base}/healthz`)).json();
+  const closeout = await runSkill(base, TOKEN, { skill: 'closeout', issue: 5 }, { pollMs: 20 });
+  // An issue with no rows is answered before any gate call, so no network is touched.
+  const adjudicate = await runSkill(base, TOKEN, { skill: 'adjudicate', issue: 5 }, { pollMs: 20 });
+  await agent.close();
+  expect({
+    health,
+    closeout: (closeout.data[0] as { codeRevision: unknown }).codeRevision,
+    adjudicate: (adjudicate.data[0] as { codeRevision: unknown }).codeRevision,
+  }).toEqual({ health: { ok: true, revision: REV }, closeout: REV, adjudicate: REV });
 });
 
 describe('one SDK client per DataAgentClient', () => {
@@ -501,7 +597,7 @@ describe('one SDK client per DataAgentClient', () => {
     await new Promise<void>((resolve) => probe.close(() => resolve()));
     const base = `http://127.0.0.1:${port}`;
     const app = createDataAgentApp({
-      token: TOKEN, publicUrl: base, stateDir: mkdtempSync(join(tmpdir(), 'wbb-agent-')), log: pino({ level: 'silent' }),
+      token: TOKEN, publicUrl: base, stateDir: mkdtempSync(join(tmpdir(), 'wbb-agent-')), log: pino({ level: 'silent' }), revision: null,
       skills: [refuser, ...(opts.extraSkills ?? [])],
     });
     const seen = { cards: 0 };

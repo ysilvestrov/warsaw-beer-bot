@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic } from './cli';
+import { DEPLOYED_EXIT_CODES, fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic, type DeployedDeps } from './cli';
 import type { ClientRefusal, SkillFile, SkillResult } from './client';
 
 const USAGE = [
@@ -14,6 +14,7 @@ const USAGE = [
   '  npm run -s data-agent -- hydrate --bids <n,n,...>',
   '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
   '  npm run -s data-agent -- closeout --issue <n>',
+  '  npm run -s data-agent -- deployed --contains <commit>',
 ].join('\n');
 
 test.each([
@@ -23,6 +24,8 @@ test.each([
   [['adjudicate', '--issue', '42'], { command: 'adjudicate', issue: 42 }],
   [['adjudicate', '--after-beer-id', '0', '--limit', '200', '--issue', '42'], { command: 'adjudicate', issue: 42, limit: 200, afterBeerId: 0 }],
   [['closeout', '--issue', '7'], { command: 'closeout', issue: 7 }],
+  [['deployed', '--contains', 'abcdef0'], { command: 'deployed', contains: 'abcdef0' }],
+  [['deployed', '--contains', 'ABCDEF0123456789abcdef0123456789abcdef01'], { command: 'deployed', contains: 'ABCDEF0123456789abcdef0123456789abcdef01' }],
   [['search', '--query', '-- Experimental IPA'], { command: 'search', query: '-- Experimental IPA' }],
   [['search', '--query', '--5 IPA'], { command: 'search', query: '--5 IPA' }],
   [['hydrate', '--bids', Array.from({ length: 50 }, (_, i) => i + 1).join(',')], { command: 'hydrate', bids: Array.from({ length: 50 }, (_, i) => i + 1) }],
@@ -45,6 +48,14 @@ test.each([
   [['snapshot'], 'missing required flag: --out'],
   [['adjudicate', '--limit', '5'], 'missing required flag: --issue'],
   [['closeout', '7'], 'unexpected argument: "7"'],
+  [['deployed'], 'missing required flag: --contains'],
+  [['deployed', '--contains', 'abcdef'], '--contains must be a commit sha of 7 to 40 hex digits: "abcdef"'],
+  [['deployed', '--contains', `${'a'.repeat(41)}`], `--contains must be a commit sha of 7 to 40 hex digits: "${'a'.repeat(40)}..."`],
+  [['deployed', '--contains', 'main'], '--contains must be a commit sha of 7 to 40 hex digits: "main"'],
+  [['deployed', '--contains', 'abcdefg'], '--contains must be a commit sha of 7 to 40 hex digits: "abcdefg"'],
+  [['deployed', '--contains', 'HEAD~1'], '--contains must be a commit sha of 7 to 40 hex digits: "HEAD~1"'],
+  [['deployed', '--contains', ''], '--contains must be a commit sha of 7 to 40 hex digits: ""'],
+  [['deployed', '--contains', 'abcdef0', '--issue', '1'], 'unknown flag for deployed: "--issue"'],
   [['closeout', '--issue', '0'], '--issue must be a positive integer: "0"'],
   [['closeout', '--issue', '-3'], '--issue must be a positive integer: "-3"'],
   [['closeout', '--issue', 'abc'], '--issue must be a positive integer: "abc"'],
@@ -71,6 +82,12 @@ test.each([
 
 test('the reasons map to their exit codes', () => {
   expect(REFUSAL_EXIT_CODES).toEqual({ invalid_input: 10, busy: 11, circuit_open: 12, budget_exhausted: 13, canary_failed: 14, unknown: 15 });
+});
+
+test('deployed has its own exit codes, apart from the refusal table', () => {
+  expect({ ...DEPLOYED_EXIT_CODES, refusalCodes: Object.values(REFUSAL_EXIT_CODES) }).toEqual({
+    NOT_DEPLOYED: 20, NOT_PROVEN: 21, refusalCodes: [10, 11, 12, 13, 14, 15],
+  });
 });
 
 const plain = Buffer.from('not really sqlite, but bytes are bytes');
@@ -363,5 +380,96 @@ test('a data part that does not serialise is exit 1, not a printed undefined', a
   const outcome = await runCommand(['closeout', '--issue', '7'], c.deps);
   expect(outcome).toEqual({
     exitCode: 1, stdout: null, stderr: ['Error: data-agent: closeout returned a data part that is not JSON'],
+  });
+});
+
+describe('deployed --contains', () => {
+  const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+  const FIX = '1234567abcdef';
+  type Run = DeployedDeps['run'];
+
+  /** A recorded `git`: each call is answered from `answers` by its command line. */
+  function rig(health: { revision: string | null } | Error, answers: Record<string, { status: number | null; stdout?: string }>) {
+    const gitCalls: string[] = [];
+    const run: Run = (command, args) => {
+      gitCalls.push(`${command} ${args.join(' ')}`);
+      const a = answers[args.join(' ')];
+      return { status: a.status, stdout: a.stdout ?? '' };
+    };
+    const healthCalls = { n: 0 };
+    const deployed: DeployedDeps = {
+      health: async () => { healthCalls.n += 1; if (health instanceof Error) throw health; return health; },
+      run,
+    };
+    // No skill is ever run: `deployed` reads /healthz, not a task.
+    const client = { runSkill: async () => { throw new Error('runSkill must not be called'); }, downloadFile: async () => Buffer.alloc(0) };
+    return { gitCalls, healthCalls, deps: { client, writeAtomic: () => {}, deployed } };
+  }
+  const SHALLOW_NO = { 'rev-parse --is-shallow-repository': { status: 0, stdout: 'false\n' } };
+  const ANCESTOR = `merge-base --is-ancestor ${FIX} ${SHA}`;
+
+  test('a fix that is an ancestor of the running revision: contains true, exit 0', async () => {
+    const r = rig({ revision: SHA }, { ...SHALLOW_NO, [ANCESTOR]: { status: 0 } });
+    const outcome = await runCommand(['deployed', '--contains', FIX], r.deps);
+    expect({ outcome, git: r.gitCalls }).toEqual({
+      outcome: { exitCode: 0, stdout: `{"revision":"${SHA}","contains":true}`, stderr: [] },
+      git: ['git rev-parse --is-shallow-repository', `git ${ANCESTOR}`],
+    });
+  });
+
+  test('a fix that is not an ancestor: contains false, exit 20', async () => {
+    const r = rig({ revision: SHA }, { ...SHALLOW_NO, [ANCESTOR]: { status: 1 } });
+    expect(await runCommand(['deployed', '--contains', FIX], r.deps))
+      .toEqual({ exitCode: 20, stdout: `{"revision":"${SHA}","contains":false}`, stderr: [] });
+  });
+
+  test('an unknown revision is contains null, exit 21, and git is never asked', async () => {
+    const r = rig({ revision: null }, {});
+    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
+      outcome: { exitCode: 21, stdout: '{"revision":null,"contains":null}', stderr: [] },
+      git: [],
+    });
+  });
+
+  test('git failing with "unknown revision" (exit 128) is contains null, exit 21, never false', async () => {
+    const r = rig({ revision: SHA }, { ...SHALLOW_NO, [ANCESTOR]: { status: 128 } });
+    expect(await runCommand(['deployed', '--contains', FIX], r.deps))
+      .toEqual({ exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`, stderr: [] });
+  });
+
+  test('git that could not be started (no status) is contains null, exit 21', async () => {
+    const r = rig({ revision: SHA }, { ...SHALLOW_NO, [ANCESTOR]: { status: null } });
+    expect((await runCommand(['deployed', '--contains', FIX], r.deps)).exitCode).toBe(21);
+  });
+
+  test('a shallow clone is exit 21 with the fix-it hint, and merge-base is not tried', async () => {
+    const r = rig({ revision: SHA }, { 'rev-parse --is-shallow-repository': { status: 0, stdout: 'true\n' } });
+    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
+      outcome: {
+        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`,
+        stderr: ['data-agent: shallow clone — run git fetch --unshallow'],
+      },
+      git: ['git rev-parse --is-shallow-repository'],
+    });
+  });
+
+  test('a failing shallow check is not taken for "not shallow": exit 21, merge-base is not tried', async () => {
+    const r = rig({ revision: SHA }, { 'rev-parse --is-shallow-repository': { status: 128 } });
+    expect({ code: (await runCommand(['deployed', '--contains', FIX], r.deps)).exitCode, git: r.gitCalls })
+      .toEqual({ code: 21, git: ['git rev-parse --is-shallow-repository'] });
+  });
+
+  test('a /healthz that cannot be read is a runtime failure: exit 1, nothing on stdout, git not asked', async () => {
+    const r = rig(new Error('connect ECONNREFUSED'), {});
+    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
+      outcome: { exitCode: 1, stdout: null, stderr: ['Error: connect ECONNREFUSED'] },
+      git: [],
+    });
+  });
+
+  test('a usage error never reads /healthz', async () => {
+    const r = rig({ revision: SHA }, {});
+    const outcome = await runCommand(['deployed', '--contains', 'main'], r.deps);
+    expect({ code: outcome.exitCode, health: r.healthCalls.n }).toEqual({ code: 2, health: 0 });
   });
 });

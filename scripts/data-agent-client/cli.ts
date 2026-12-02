@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { createDataAgentClient, type ClientRefusal, type DataAgentClient, type SkillResult } from './client';
+import { spawnSync } from 'node:child_process';
+import { createDataAgentClient, readServiceRevision, type ClientRefusal, type DataAgentClient, type SkillResult } from './client';
 
 const USAGE = [
   'stdout is exactly one JSON line; use "npm run -s" so npm prints nothing of its own',
@@ -11,6 +12,7 @@ const USAGE = [
   '  npm run -s data-agent -- hydrate --bids <n,n,...>',
   '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
   '  npm run -s data-agent -- closeout --issue <n>',
+  '  npm run -s data-agent -- deployed --contains <commit>',
 ].join('\n');
 
 export type CliArgs =
@@ -19,6 +21,7 @@ export type CliArgs =
   | { command: 'hydrate'; bids: number[] }
   | { command: 'adjudicate'; issue: number; limit?: number; afterBeerId?: number }
   | { command: 'closeout'; issue: number }
+  | { command: 'deployed'; contains: string }
   | { command: 'usage'; reason: string };
 
 /**
@@ -34,6 +37,17 @@ export const REFUSAL_EXIT_CODES: Record<ClientRefusal, number> = {
   unknown: 15,
 };
 
+/**
+ * Exit codes of `deployed`, outside the refusal table's 10-15: the answer is about the fix, not a
+ * refusal by the service. 0 is `contains: true`.
+ */
+export const DEPLOYED_EXIT_CODES = {
+  /** The running revision does not contain the commit: the fix is not deployed yet. */
+  NOT_DEPLOYED: 20,
+  /** Not proven either way: unknown revision, shallow clone, or a commit this clone does not have. */
+  NOT_PROVEN: 21,
+} as const;
+
 const MAX_BIDS = 50;
 const DIGITS = /^[0-9]+$/;
 
@@ -42,6 +56,8 @@ class UsageError extends Error {}
 
 const MAX_SHOWN = 40;
 const shown = (text: string): string => JSON.stringify(text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text);
+const COMMIT_RULE = '--contains must be a commit sha of 7 to 40 hex digits';
+const COMMIT = /^[0-9a-fA-F]{7,40}$/;
 const BIDS_RULE = '--bids must be 1 to 50 comma-separated positive integers without repeats';
 
 /** A plain decimal integer of at least `min`, or null. */
@@ -67,6 +83,7 @@ const COMMANDS: Record<string, Record<string, FlagSpec>> = {
   hydrate: { '--bids': { required: true } },
   adjudicate: { '--issue': { required: true }, '--limit': { required: false }, '--after-beer-id': { required: false } },
   closeout: { '--issue': { required: true } },
+  deployed: { '--contains': { required: true } },
 };
 
 /** A bare option token, as opposed to a value that merely begins with dashes. */
@@ -110,6 +127,11 @@ function parseArgs(argv: string[]): Exclude<CliArgs, { command: 'usage' }> {
     case 'search': return { command, query: nonEmpty('--query') };
     case 'hydrate': return { command, bids: bidList(text('--bids')) };
     case 'closeout': return { command, issue: number('--issue', 1)! };
+    case 'deployed': {
+      // A sha only: a ref name or an option-looking value never reaches git's command line.
+      if (!COMMIT.test(text('--contains'))) throw new UsageError(`${COMMIT_RULE}: ${shown(text('--contains'))}`);
+      return { command, contains: text('--contains') };
+    }
     default: {
       const issue = number('--issue', 1)!;
       const limit = number('--limit', 1);
@@ -225,8 +247,18 @@ export async function fetchSnapshot(
     ...(file.builtAt === undefined ? {} : { builtAt: file.builtAt }) };
 }
 
+/** What `deployed` needs beyond a skill call: the public /healthz and a local `git`. */
+export interface DeployedDeps {
+  /** The service's /healthz, read without a token. `revision` is null when the service names none. */
+  health: () => Promise<{ revision: string | null }>;
+  /** Runs `command` with `args` synchronously; `status` is null when it could not be started. */
+  run: (command: string, args: string[]) => { status: number | null; stdout: string };
+}
+
 export interface CommandDeps {
   client: Pick<DataAgentClient, 'runSkill' | 'downloadFile'>;
+  /** Only the `deployed` command uses it; main always supplies it. */
+  deployed?: DeployedDeps;
   /** Must be atomic: a failure leaves any file already at `path` as it was. */
   writeAtomic: (path: string, data: Buffer) => void;
 }
@@ -238,7 +270,7 @@ export interface CommandOutcome {
   stderr: string[];
 }
 
-const payloadFor = (args: Exclude<CliArgs, { command: 'usage' }>): Record<string, unknown> => {
+const payloadFor = (args: Exclude<CliArgs, { command: 'usage' | 'deployed' }>): Record<string, unknown> => {
   switch (args.command) {
     case 'snapshot': return { skill: 'snapshot' };
     case 'search': return { skill: 'search', op: 'search', query: args.query };
@@ -251,6 +283,31 @@ const payloadFor = (args: Exclude<CliArgs, { command: 'usage' }>): Record<string
   }
 };
 
+const SHALLOW_HINT = 'data-agent: shallow clone — run git fetch --unshallow';
+
+/**
+ * Whether the running revision contains `commit`: 0 yes, 20 no, 21 not proven. "Not proven" is
+ * every way of not knowing — the service names no revision, the clone is shallow (or cannot say),
+ * git cannot compare (commit missing locally, ambiguous, git absent). Only git's own exit status 1
+ * from `merge-base --is-ancestor` means "not an ancestor"; a failure is never read as "no".
+ */
+async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandOutcome> {
+  const { revision } = await deps.health();
+  const line = (contains: boolean | null) => JSON.stringify({ revision, contains });
+  const notProven = (stderr: string[] = []): CommandOutcome =>
+    ({ exitCode: DEPLOYED_EXIT_CODES.NOT_PROVEN, stdout: line(null), stderr });
+  if (revision === null) return notProven();
+  const shallow = deps.run('git', ['rev-parse', '--is-shallow-repository']);
+  if (shallow.status !== 0) return notProven();
+  if (shallow.stdout.trim() !== 'false') {
+    return notProven(shallow.stdout.trim() === 'true' ? [SHALLOW_HINT] : []);
+  }
+  const { status } = deps.run('git', ['merge-base', '--is-ancestor', commit, revision]);
+  if (status === 0) return { exitCode: 0, stdout: line(true), stderr: [] };
+  if (status === 1) return { exitCode: DEPLOYED_EXIT_CODES.NOT_DEPLOYED, stdout: line(false), stderr: [] };
+  return notProven();
+}
+
 const failure = (err: unknown): CommandOutcome => ({ exitCode: 1, stdout: null, stderr: [formatError(err)] });
 
 /** Runs one parsed command or usage failure. Never throws: a runtime failure is exit 1 with nothing on stdout. */
@@ -258,6 +315,10 @@ export async function runCommand(argv: string[], deps: CommandDeps): Promise<Com
   const args = parseCliArgs(argv);
   if (args.command === 'usage') return { exitCode: 2, stdout: null, stderr: [args.reason, USAGE] };
   try {
+    if (args.command === 'deployed') {
+      if (deps.deployed === undefined) throw new Error('data-agent: the deployed command needs its health and git dependencies');
+      return await runDeployed(args.contains, deps.deployed);
+    }
     const result = await deps.client.runSkill(payloadFor(args));
     if (result.refusal !== undefined) {
       return { exitCode: REFUSAL_EXIT_CODES[result.refusal], stdout: JSON.stringify({ refused: result.refusal }), stderr: [] };
@@ -294,7 +355,17 @@ async function main(argv: string[]): Promise<number> {
   // In the cloud the proxy attaches the real bearer and overrides this header (spec probe П5),
   // so the placeholder is enough there; on the owner's host the real token comes from the env.
   const token = pickToken(process.env.DATA_AGENT_TOKEN);
-  const outcome = await runCommand(argv, { client: createDataAgentClient(baseUrl, token), writeAtomic: writeFileAtomic });
+  const outcome = await runCommand(argv, {
+    client: createDataAgentClient(baseUrl, token), writeAtomic: writeFileAtomic,
+    // /healthz is public: `deployed` works with no DATA_AGENT_TOKEN, and never sends one.
+    deployed: {
+      health: () => readServiceRevision(baseUrl),
+      run: (command, commandArgs) => {
+        const res = spawnSync(command, commandArgs, { encoding: 'utf8' });
+        return { status: res.status, stdout: res.stdout ?? '' };
+      },
+    },
+  });
   if (outcome.stdout !== null) console.log(outcome.stdout);
   for (const line of outcome.stderr) console.error(line);
   return outcome.exitCode;

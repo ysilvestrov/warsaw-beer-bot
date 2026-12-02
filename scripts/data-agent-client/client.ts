@@ -241,6 +241,22 @@ export function createDataAgentClient(baseUrl: string, token: string): DataAgent
   };
 }
 
+const REVISION_SHA = /^[0-9a-f]{40}$/;
+
+/**
+ * The commit the service says it runs, from its public /healthz: the same guarded fetch as every
+ * other request (no redirects, same origin, bounded) and no token, so it works with none set.
+ * Anything but a 40-hex string — a null, a missing field from an older service, junk — is `null`:
+ * a revision the service did not name is never guessed. An HTTP error or a non-JSON body throws.
+ */
+export async function readServiceRevision(baseUrl: string, timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<{ revision: string | null }> {
+  const res = await guardedFetch(baseUrl, timeoutMs)(new URL('/healthz', baseUrl).href);
+  if (!res.ok) throw new Error(`data-agent: /healthz answered HTTP ${res.status}`);
+  const body: unknown = await res.json();
+  const revision = typeof body === 'object' && body !== null ? (body as { revision?: unknown }).revision : undefined;
+  return { revision: typeof revision === 'string' && REVISION_SHA.test(revision) ? revision : null };
+}
+
 /** One call on a client of its own; for one-shot callers. */
 export function runSkill(baseUrl: string, token: string, payload: Record<string, unknown>, opts: RunOpts = {}): Promise<SkillResult> {
   return createDataAgentClient(baseUrl, token).runSkill(payload, opts);
