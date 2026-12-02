@@ -26,18 +26,31 @@ const message: Message = {
 };
 
 // A fake clock: each sleep advances time by exactly the requested interval; nothing really waits.
-function fakes(answers: Task[]) {
+// The deadline timer is injected too: by default it never fires; `fire` makes it expire at once.
+function fakes(answers: Task[], opts: { fire?: boolean; lateBy?: number } = {}) {
   let now = 0;
   const asked: string[] = [];
+  const timers: number[] = [];
+  const signals: AbortSignal[] = [];
   return {
-    asked,
+    asked, timers, signals,
     deps: {
       now: () => now,
       sleep: async (ms: number) => { now += ms; },
-      getTask: async (id: string) => { asked.push(id); return answers[Math.min(asked.length - 1, answers.length - 1)]; },
+      getTask: async (id: string, signal: AbortSignal) => {
+        asked.push(id);
+        signals.push(signal);
+        now += opts.lateBy ?? 0;
+        return answers[Math.min(asked.length - 1, answers.length - 1)];
+      },
+      timer: (ms: number) => {
+        timers.push(ms);
+        return { expired: opts.fire ? Promise.resolve() : new Promise<void>(() => undefined), signal: new AbortController().signal, cancel: () => undefined };
+      },
     },
   };
 }
+const never = <T>() => new Promise<T>(() => undefined);
 
 describe('awaitTask', () => {
   test('a bare message instead of a task is refused', async () => {
@@ -79,6 +92,45 @@ describe('awaitTask', () => {
     await expect(awaitTask(working, deps, { pollMs: 30, timeoutMs: 100 }))
       .rejects.toThrow('data-agent: task t1 did not finish within 100 ms');
     expect(asked.length).toBe(4);
+  });
+
+  test('a result that arrives after the deadline is rejected, not returned', async () => {
+    const working = task(TaskState.TASK_STATE_WORKING);
+    const { deps } = fakes([task(TaskState.TASK_STATE_COMPLETED)], { lateBy: 500 });
+    await expect(awaitTask(working, deps, { pollMs: 30, timeoutMs: 100 }))
+      .rejects.toThrow('data-agent: task t1 did not finish within 100 ms');
+  });
+
+  test('a poll that never answers fails with the deadline message once the timer fires', async () => {
+    const working = task(TaskState.TASK_STATE_WORKING);
+    const { deps } = fakes([], { fire: true });
+    deps.getTask = () => never<Task>();
+    await expect(awaitTask(working, deps, { pollMs: 30, timeoutMs: 100 }))
+      .rejects.toThrow('data-agent: task t1 did not finish within 100 ms');
+  });
+
+  test('a send that never answers fails with the deadline message once the timer fires', async () => {
+    const { deps } = fakes([], { fire: true });
+    await expect(awaitTask(() => never<Task>(), deps, { pollMs: 30, timeoutMs: 100 }))
+      .rejects.toThrow('data-agent: task unknown did not finish within 100 ms');
+  });
+
+  test('every request is bounded by the time left, send included', async () => {
+    const working = task(TaskState.TASK_STATE_WORKING);
+    const done = task(TaskState.TASK_STATE_COMPLETED);
+    const { deps, timers, signals } = fakes([working, done]);
+    const result = await awaitTask(async () => working, deps, { pollMs: 30, timeoutMs: 100 });
+    expect({ result, timers, signalsGiven: signals.length }).toEqual({ result: done, timers: [100, 70, 40], signalsGiven: 2 });
+  });
+
+  test('the sleep never runs past the deadline', async () => {
+    const working = task(TaskState.TASK_STATE_WORKING);
+    const slept: number[] = [];
+    const { deps } = fakes([working]);
+    const sleep = deps.sleep;
+    deps.sleep = async (ms) => { slept.push(ms); await sleep(ms); };
+    await expect(awaitTask(working, deps, { pollMs: 30, timeoutMs: 100 })).rejects.toThrow('did not finish within 100 ms');
+    expect(slept).toEqual([30, 30, 30, 10]);
   });
 });
 

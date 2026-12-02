@@ -40,9 +40,10 @@ const closeServer = (server: Server) => new Promise<void>((resolve) => server.cl
 // A stand-in for some other origin: it records the authorization header of every request it gets.
 async function foreignOrigin() {
   const seen: (string | undefined)[] = [];
-  const server = createHttpServer((req, res) => { seen.push(req.headers.authorization); res.end('{}'); });
+  const stats = { requests: 0 };
+  const server = createHttpServer((req, res) => { stats.requests += 1; seen.push(req.headers.authorization); res.end('{}'); });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { seen, server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  return { seen, server, get requests() { return stats.requests; }, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
 test('health answers without a token', async () => {
@@ -144,6 +145,53 @@ test('a redirect from the agent to another origin is refused and never followed'
   await closeServer(redirecting);
   await closeServer(other.server);
   expect(other.seen).toEqual([]);
+});
+
+test('a card endpoint that redirects is refused and the redirect destination is never requested', async () => {
+  const other = await foreignOrigin();
+  const redirecting = createHttpServer((_req, res) => { res.writeHead(302, { location: `${other.base}/.well-known/agent-card.json` }).end(); });
+  await new Promise<void>((resolve) => redirecting.listen(0, '127.0.0.1', resolve));
+  const agentBase = `http://127.0.0.1:${(redirecting.address() as AddressInfo).port}`;
+  const outcome = runSkill(agentBase, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  await expect(outcome).rejects.toThrow('fetch failed');
+  await closeServer(redirecting);
+  await closeServer(other.server);
+  expect(other.requests).toBe(0);
+});
+
+test('the card request carries no authorization header while the RPC requests do', async () => {
+  const seen: { path: string | undefined; authorization: string | undefined }[] = [];
+  let target = '';
+  const proxy = createHttpServer((req, res) => {
+    seen.push({ path: req.url, authorization: req.headers.authorization });
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      void fetch(`${target}${req.url}`, {
+        method: req.method, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined,
+        headers: Object.fromEntries(Object.entries(req.headers).filter(([k, v]) => typeof v === 'string' && !['host', 'connection', 'content-length'].includes(k))) as Record<string, string>,
+      }).then(async (up) => { res.writeHead(up.status, { 'content-type': 'application/json' }).end(Buffer.from(await up.arrayBuffer())); });
+    });
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  const proxyBase = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  const agent = await start({ publicUrl: proxyBase });
+  target = agent.base;
+  const result = await runSkill(proxyBase, TOKEN, { skill: 'snapshot' }, { pollMs: 20 });
+  await closeServer(proxy);
+  await closeServer(agent.server);
+  expect({ state: result.state, card: seen.filter((r) => r.path === '/.well-known/agent-card.json'), rpcAuthorized: seen.filter((r) => r.path !== '/.well-known/agent-card.json').every((r) => r.authorization === `Bearer ${TOKEN}`) })
+    .toEqual({ state: 'TASK_STATE_COMPLETED', card: [{ path: '/.well-known/agent-card.json', authorization: undefined }], rpcAuthorized: true });
+});
+
+test('a card endpoint that never answers fails at the deadline instead of hanging', async () => {
+  const silent = createHttpServer(() => undefined);
+  await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+  const agentBase = `http://127.0.0.1:${(silent.address() as AddressInfo).port}`;
+  const outcome = runSkill(agentBase, TOKEN, { skill: 'snapshot' }, { pollMs: 20, timeoutMs: 200 });
+  await expect(outcome).rejects.toThrow('The operation was aborted due to timeout');
+  silent.closeAllConnections();
+  await closeServer(silent);
 });
 
 test('a snapshot is served when the state directory sits under a dot-directory', async () => {

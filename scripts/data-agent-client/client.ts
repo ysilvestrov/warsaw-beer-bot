@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Role, TaskState, type SendMessageResult, type Task } from '@a2a-js/sdk';
-import { ClientFactory, JsonRpcTransportFactory } from '@a2a-js/sdk/client';
+import { ClientFactory, DefaultAgentCardResolver, JsonRpcTransportFactory } from '@a2a-js/sdk/client';
 
 export interface SkillResult {
   state: string;
@@ -14,17 +14,25 @@ const DEFAULT_POLL_MS = 3000;
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 const SHA256 = /^[0-9a-f]{64}$/;
 
-// The bearer goes only to the agent's own origin. The transport URL comes from the agent card
-// and file URLs from the task, so either could name another host; the check runs before the
-// request, inside the fetch the SDK's transport uses too.
-const withToken = (baseUrl: string, token: string): typeof fetch => {
+// Every request this client makes goes through a fetch that never follows a redirect, stays on the
+// agent's own origin and is bounded by `timeoutMs` (the signal also covers reading the body).
+// The bearer goes only to the agent's own origin; the card is public and carries no credentials.
+// The transport URL comes from the agent card and file URLs from the task, so either could name
+// another host; the check runs before the request.
+const guardedFetch = (baseUrl: string, timeoutMs: number, token?: string): typeof fetch => {
   const origin = new URL(baseUrl).origin;
   return async (url, init = {}) => {
     const target = new URL(url instanceof Request ? url.url : url).origin;
-    if (target !== origin) throw new Error(`data-agent: refusing to send the token to ${target}`);
+    if (target !== origin) {
+      throw new Error(token === undefined
+        ? `data-agent: refusing to fetch the agent card from ${target}`
+        : `data-agent: refusing to send the token to ${target}`);
+    }
     const headers = new Headers(init.headers);
-    headers.set('authorization', `Bearer ${token}`);
-    return fetch(url, { ...init, headers, redirect: 'error' });
+    if (token !== undefined) headers.set('authorization', `Bearer ${token}`);
+    const bound = AbortSignal.timeout(timeoutMs);
+    const signal = init.signal ? AbortSignal.any([init.signal, bound]) : bound;
+    return fetch(url, { ...init, headers, redirect: 'error', signal });
   };
 };
 
@@ -33,28 +41,57 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const isPending = (task: Task) =>
   task.status?.state === TaskState.TASK_STATE_SUBMITTED || task.status?.state === TaskState.TASK_STATE_WORKING;
 
+/** A one-shot deadline: `expired` settles and `signal` aborts after the delay, unless cancelled. */
+export interface Deadline { expired: Promise<void>; signal: AbortSignal; cancel: () => void }
+
+export const realTimer = (ms: number): Deadline => {
+  const controller = new AbortController();
+  const expired = new Promise<void>((resolve) => controller.signal.addEventListener('abort', () => resolve()));
+  const handle = setTimeout(() => controller.abort(), ms);
+  return { expired, signal: controller.signal, cancel: () => clearTimeout(handle) };
+};
+
 export interface PollDeps {
-  getTask: (id: string) => Promise<Task>;
+  getTask: (id: string, signal: AbortSignal) => Promise<Task>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  timer: (ms: number) => Deadline;
 }
 
-/** Polls a submitted or working task until it settles, failing once `timeoutMs` has passed. */
+/**
+ * Polls a submitted or working task until it settles, failing once `timeoutMs` has passed.
+ * `first` is the send result, or the send itself so that it is bounded by the same deadline.
+ * Every request is bounded by the time left, and a result that lands after the deadline fails.
+ */
 export async function awaitTask(
-  first: SendMessageResult,
+  first: SendMessageResult | ((signal: AbortSignal) => Promise<SendMessageResult>),
   deps: PollDeps,
   opts: { pollMs: number; timeoutMs: number },
 ): Promise<Task> {
-  // The data-agent always answers with a task; a bare message means a different agent.
-  if (!('status' in first)) throw new Error('data-agent: expected a task, got a message');
   const started = deps.now();
-  let task: Task = first;
+  const left = () => opts.timeoutMs - (deps.now() - started);
+  const bounded = async <T>(id: string, call: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const late = () => new Error(`data-agent: task ${id} did not finish within ${opts.timeoutMs} ms`);
+    const deadline = deps.timer(Math.max(left(), 0));
+    try {
+      const result = await Promise.race([call(deadline.signal), deadline.expired.then((): never => { throw late(); })]);
+      if (left() < 0) throw late();
+      return result;
+    } finally {
+      deadline.cancel();
+    }
+  };
+  const sent = typeof first === 'function' ? await bounded('unknown', first) : first;
+  // The data-agent always answers with a task; a bare message means a different agent.
+  if (!('status' in sent)) throw new Error('data-agent: expected a task, got a message');
+  let task: Task = sent;
   while (isPending(task)) {
-    if (deps.now() - started >= opts.timeoutMs) {
+    if (left() <= 0) {
       throw new Error(`data-agent: task ${task.id} did not finish within ${opts.timeoutMs} ms`);
     }
-    await deps.sleep(opts.pollMs);
-    task = await deps.getTask(task.id);
+    await deps.sleep(Math.min(opts.pollMs, left()));
+    const id = task.id;
+    task = await bounded(id, (signal) => deps.getTask(id, signal));
   }
   return task;
 }
@@ -88,30 +125,34 @@ export async function runSkill(
   payload: Record<string, unknown>,
   opts: { pollMs?: number; timeoutMs?: number } = {},
 ): Promise<SkillResult> {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const factory = new ClientFactory({
-    transports: [new JsonRpcTransportFactory({ fetchImpl: withToken(baseUrl, token) })],
+    transports: [new JsonRpcTransportFactory({ fetchImpl: guardedFetch(baseUrl, timeoutMs, token) })],
     preferredTransports: ['JSONRPC'],
     clientConfig: { polling: true },
+    // Card discovery gets its own guarded fetch: no redirects, no token, same origin, bounded.
+    cardResolver: new DefaultAgentCardResolver({ fetchImpl: guardedFetch(baseUrl, timeoutMs) }),
   });
   const client = await factory.createFromUrl(baseUrl);
-  const sent = await client.sendMessage({
+  const message = {
     tenant: '', metadata: undefined, configuration: undefined,
     message: {
       messageId: randomUUID(), contextId: '', taskId: '', role: Role.ROLE_USER,
       metadata: undefined, extensions: [], referenceTaskIds: [],
-      parts: [{ content: { $case: 'data', value: payload }, metadata: undefined, filename: '', mediaType: 'application/json' }],
+      parts: [{ content: { $case: 'data' as const, value: payload }, metadata: undefined, filename: '', mediaType: 'application/json' }],
     },
-  });
-  const task = await awaitTask(sent, {
-    getTask: (id) => client.getTask({ tenant: '', id }),
+  };
+  const task = await awaitTask((signal) => client.sendMessage(message, { signal }), {
+    getTask: (id, signal) => client.getTask({ tenant: '', id }, { signal }),
     sleep,
     now: Date.now,
-  }, { pollMs: opts.pollMs ?? DEFAULT_POLL_MS, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS });
+    timer: realTimer,
+  }, { pollMs: opts.pollMs ?? DEFAULT_POLL_MS, timeoutMs });
   return summarizeTask(task);
 }
 
 export async function downloadFile(baseUrl: string, url: string, token: string): Promise<Buffer> {
-  const res = await withToken(baseUrl, token)(url);
+  const res = await guardedFetch(baseUrl, DEFAULT_TIMEOUT_MS, token)(url);
   if (!res.ok) throw new Error(`data-agent: download failed with HTTP ${res.status}`);
   return Buffer.from(await res.arrayBuffer());
 }
