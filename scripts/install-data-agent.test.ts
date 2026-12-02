@@ -247,13 +247,27 @@ describe('deploy/install-data-agent.sh', () => {
     expect(readdirSync(join(r.root, rel))).toEqual([]);
   });
 
-  test('an export assignment in the env file fails naming the key, never the value', () => {
+  test('an export assignment in the env file fails naming the line number, showing nothing of the line', () => {
     const secret = 's'.repeat(40);
-    const res = install(rig({ envText: `export DATA_AGENT_TOKEN=${secret}\nDATA_AGENT_PUBLIC_URL=https://a.example\n` }));
+    const res = install(rig({ envText: `DATA_AGENT_PUBLIC_URL=https://a.example\n  export private material=${secret}\n` }));
     expect(res.code).toBe(1);
-    expect(res.stderr).toBe('ERROR: /etc/wbb-data-agent/data-agent.env has an \'export DATA_AGENT_TOKEN=...\' line; '
-      + 'systemd\'s EnvironmentFile does not accept \'export\' — write DATA_AGENT_TOKEN=... instead (the value is not shown)\n');
-    expect({ calls: res.calls, leaked: res.stdout.includes(secret) || res.stderr.includes(secret) }).toEqual({ calls: ['id -u wbb-data-agent'], leaked: false });
+    expect(res.stderr).toBe('ERROR: /etc/wbb-data-agent/data-agent.env line 2 starts with \'export \'; '
+      + 'systemd\'s EnvironmentFile does not accept \'export\' — write KEY=... without it (nothing of the line is shown)\n');
+    expect({ calls: res.calls, leaked: res.stdout.includes(secret) || res.stderr.includes(secret) || res.stderr.includes('private') }).toEqual({ calls: ['id -u wbb-data-agent'], leaked: false });
+  });
+
+  test.each([
+    ['sudoers', 'etc/sudoers.d/wbb-data-agent', '/etc/sudoers.d/wbb-data-agent', 'Nothing was installed.'],
+    ['unit', 'etc/systemd/system/wbb-data-agent.service', '/etc/systemd/system/wbb-data-agent.service', 'The unit was not installed.'],
+  ])('refuses when the %s destination is a symlink to a directory', (_name, rel, shown, tail) => {
+    const r = rig();
+    mkdirSync(join(r.root, 'elsewhere'));
+    mkdirSync(join(r.root, rel, '..'), { recursive: true });
+    symlinkSync(join(r.root, 'elsewhere'), join(r.root, rel));
+    const res = install(r);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe(`ERROR: ${shown} is a directory — remove it, then re-run. ${tail}\n`);
+    expect(readdirSync(join(r.root, 'elsewhere'))).toEqual([]);
   });
 
   test('a unit that is not active right after start fails the install with the status hint', () => {

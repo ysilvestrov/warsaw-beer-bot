@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { buildSnapshot } from '../../src/data-agent/snapshot';
@@ -89,6 +89,8 @@ test.each([
   [['issue', '--snapshot', 's.db', '--issue', '697', '--out', 'o.json'], { command: 'issue', snapshot: 's.db', issue: 697, out: 'o.json', callsPerRow: 8 }],
   [['issue', '--calls-per-row', '3', '--out', 'o.json', '--issue', '697', '--snapshot', 's.db'], { command: 'issue', snapshot: 's.db', issue: 697, out: 'o.json', callsPerRow: 3 }],
   [['issue-diff', '--before', 'a.json', '--after', 'b.json'], { command: 'issue-diff', before: 'a.json', after: 'b.json' }],
+  [['links', '--snapshot', 's.db', '--out', '-- Experimental IPA.json'], { command: 'links', snapshot: 's.db', out: '-- Experimental IPA.json' }],
+  [['links', '--snapshot', 's.db', '--out', '--5 IPA.json'], { command: 'links', snapshot: 's.db', out: '--5 IPA.json' }],
 ])('parses %j', (argv, expected) => {
   expect(parseReplayArgs(argv)).toEqual(expected);
 });
@@ -244,6 +246,28 @@ test('links refuses --out naming the snapshot through a symlinked directory: exi
     outcome: { exitCode: 2, stdout: null, stderr: [`--out must not be the snapshot file\n${USAGE}`] },
     bytes: 'snapshot bytes',
   });
+});
+
+test('links refuses --out spelled alias/../snap.db, which the OS resolves through the symlink', async () => {
+  // Not `join`: it would collapse the `..` lexically, which is exactly what the OS does not do.
+  const dir = scratch();
+  mkdirSync(join(dir, 'data/sub'), { recursive: true });
+  mkdirSync(join(dir, 'work'));
+  symlinkSync(join(dir, 'data/sub'), join(dir, 'work/alias'));
+  writeFileSync(join(dir, 'data/snap.db'), 'snapshot bytes');
+  const outcome = await runCli(['links', '--snapshot', join(dir, 'data/snap.db'), '--out', `${dir}/work/alias/../snap.db`], deps());
+  expect({ outcome, bytes: readFileSync(join(dir, 'data/snap.db'), 'utf8') }).toEqual({
+    outcome: { exitCode: 2, stdout: null, stderr: [`--out must not be the snapshot file\n${USAGE}`] },
+    bytes: 'snapshot bytes',
+  });
+});
+
+test('links refuses --out that is a hard link to the snapshot file', async () => {
+  const dir = scratch();
+  writeFileSync(join(dir, 'snap.db'), 'snapshot bytes');
+  linkSync(join(dir, 'snap.db'), join(dir, 'out.json'));
+  const outcome = await runCli(['links', '--snapshot', join(dir, 'snap.db'), '--out', join(dir, 'out.json')], deps());
+  expect(outcome.exitCode).toBe(2);
 });
 
 test('links refuses --out that is a symlink to the snapshot file', async () => {

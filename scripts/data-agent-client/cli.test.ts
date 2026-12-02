@@ -23,6 +23,8 @@ test.each([
   [['adjudicate', '--issue', '42'], { command: 'adjudicate', issue: 42 }],
   [['adjudicate', '--after-beer-id', '0', '--limit', '200', '--issue', '42'], { command: 'adjudicate', issue: 42, limit: 200, afterBeerId: 0 }],
   [['closeout', '--issue', '7'], { command: 'closeout', issue: 7 }],
+  [['search', '--query', '-- Experimental IPA'], { command: 'search', query: '-- Experimental IPA' }],
+  [['search', '--query', '--5 IPA'], { command: 'search', query: '--5 IPA' }],
   [['hydrate', '--bids', Array.from({ length: 50 }, (_, i) => i + 1).join(',')], { command: 'hydrate', bids: Array.from({ length: 50 }, (_, i) => i + 1) }],
 ])('parses %j', (argv, expected) => {
   expect(parseCliArgs(argv)).toEqual(expected);

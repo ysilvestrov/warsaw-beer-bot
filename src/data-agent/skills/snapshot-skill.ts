@@ -59,13 +59,18 @@ export const SNAPSHOT_DOWNLOAD_WINDOW_MS = 15 * 60 * 1000;
 /** How many young files may be kept beyond the count; a caller building in a loop meets this bound. */
 export const SNAPSHOT_YOUNG_EXTRA = 7;
 
-/** Finished-gzip candidates: only regular files (lstat); a dangling link, a directory or a vanished entry is skipped. */
+/** Finished-gzip candidates: only regular files (lstat); a link or directory is skipped, and so is an entry that vanished between readdir and lstat (ENOENT). Any other lstat error propagates. */
 function gzipEntries(dir: string): { name: string; mtimeMs: number; size: number }[] {
   const out: { name: string; mtimeMs: number; size: number }[] = [];
   for (const name of readdirSync(dir)) {
     if (!name.endsWith(GZ_SUFFIX)) continue;
     let st;
-    try { st = lstatSync(join(dir, name)); } catch { continue; }
+    try {
+      st = lstatSync(join(dir, name));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw err;
+    }
     if (st.isFile()) out.push({ name, mtimeMs: st.mtimeMs, size: st.size });
   }
   return out;

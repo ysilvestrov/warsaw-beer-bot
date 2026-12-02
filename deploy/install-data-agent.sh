@@ -146,16 +146,15 @@ fi
 # The two keys the example ships empty. Read as root; only key names are ever printed.
 ENV_TEXT=$(cat "$R$ENV_FILE")
 # systemd's EnvironmentFile does not accept `export KEY=...`: such a line would pass a shell-style
-# check and still leave the service without KEY. Only the key name is printed.
+# check and still leave the service without KEY. Only the line NUMBER is printed: the line may be
+# inside a multiline quoted value, so none of its text is ever shown.
+lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
+  lineno=$((lineno + 1))
   line=${line#"${line%%[![:space:]]*}"}
   case "$line" in
     'export '*=*)
-      line=${line#export }
-      line=${line#"${line%%[![:space:]]*}"}
-      name=${line%%=*}
-      name=${name%"${name##*[![:space:]]}"}
-      echo "ERROR: $ENV_FILE has an 'export $name=...' line; systemd's EnvironmentFile does not accept 'export' — write $name=... instead (the value is not shown)" >&2
+      echo "ERROR: $ENV_FILE line $lineno starts with 'export '; systemd's EnvironmentFile does not accept 'export' — write KEY=... without it (nothing of the line is shown)" >&2
       exit 1
       ;;
   esac
@@ -190,7 +189,7 @@ echo "env file: $ENV_FILE is owned by $SVC_USER, mode 600; DATA_AGENT_TOKEN and 
 
 # 4. The sudoers rule deploy.sh's restart needs.
 if [ -n "$R" ]; then mkdir -p "$R/etc/sudoers.d" "$R/etc/systemd/system"; fi
-if [ -d "$R$SUDOERS" ] && [ ! -L "$R$SUDOERS" ]; then
+if [ -d "$R$SUDOERS" ]; then
   echo "ERROR: $SUDOERS is a directory — remove it, then re-run. Nothing was installed." >&2
   exit 1
 fi
@@ -208,7 +207,7 @@ else
 fi
 
 # 5. The unit.
-if [ -d "$R$UNIT_FILE" ] && [ ! -L "$R$UNIT_FILE" ]; then
+if [ -d "$R$UNIT_FILE" ]; then
   echo "ERROR: $UNIT_FILE is a directory — remove it, then re-run. The unit was not installed." >&2
   exit 1
 fi

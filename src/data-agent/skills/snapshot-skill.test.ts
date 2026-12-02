@@ -115,7 +115,8 @@ test('the raw database is created owner-only while it exists', async () => {
 });
 
 // A pruning step that fails must not turn a published artifact into a failed task.
-test('old entries that cannot be removed are each reported, and the build stands', async () => {
+// Root ignores permission bits, so the read-only directory would not refuse the unlinks.
+test.skipIf(process.getuid?.() === 0)('old entries that cannot be removed are each reported, and the build stands', async () => {
   const { openSource, stateDir } = setup();
   const dir = join(stateDir, 'snapshots');
   mkdirSync(dir, { recursive: true });

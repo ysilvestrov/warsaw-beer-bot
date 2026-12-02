@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { pickToken, REFUSAL_EXIT_CODES, writeFileAtomic as writeBytesAtomic } from '../data-agent-client/cli';
 import { remoteSearchFor, type RemoteSearchOptions } from '../data-agent-client/remote-search';
 import type { BeerSearch } from '../../src/sources/untappd/search';
@@ -43,6 +43,9 @@ class UsageError extends Error {}
 const MAX_SHOWN = 40;
 const shown = (text: string): string => JSON.stringify(text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text);
 
+/** A bare option token, as opposed to a value that merely begins with dashes. */
+const FLAG_LIKE = /^--[A-Za-z][A-Za-z0-9-]*$/;
+
 /** Strict, order-independent flags with non-empty values; every violation names what was wrong. */
 function readFlags(command: string, spec: FlagSpec, rest: string[]): Map<string, string> {
   const flags = new Map<string, string>();
@@ -51,7 +54,7 @@ function readFlags(command: string, spec: FlagSpec, rest: string[]): Map<string,
     if (!name.startsWith('--')) throw new UsageError(`unexpected argument: ${shown(name)}`);
     if (!Object.hasOwn(spec, name)) throw new UsageError(`unknown flag for ${command}: ${shown(name)}`);
     if (flags.has(name)) throw new UsageError(`${name} given more than once`);
-    if (i + 1 >= rest.length || rest[i + 1].startsWith('--')) throw new UsageError(`${name} needs a value`);
+    if (i + 1 >= rest.length || FLAG_LIKE.test(rest[i + 1])) throw new UsageError(`${name} needs a value`);
     if (rest[i + 1].length === 0) throw new UsageError(`${name} must not be empty`);
     flags.set(name, rest[i + 1]);
   }
@@ -61,11 +64,15 @@ function readFlags(command: string, spec: FlagSpec, rest: string[]): Map<string,
   return flags;
 }
 
-/** Where a path really lands: symlinks in the file or in its directory resolved; a path that does not exist keeps its lexical form. */
-function realPathOf(path: string): string {
-  const abs = resolve(path);
-  if (existsSync(abs)) return realpathSync(abs);
-  try { return join(realpathSync(dirname(abs)), basename(abs)); } catch { return abs; }
+/** True when both names reach one file: the OS resolves symlinks and `..` itself. A stat error (absent, vanished) is "not the same". */
+function sameFile(a: string, b: string): boolean {
+  if (resolve(a) === resolve(b)) return true;
+  try {
+    const [x, y] = [statSync(a), statSync(b)];
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
 }
 
 function positive(flag: string, text: string): number {
@@ -85,7 +92,7 @@ function parseArgs(argv: string[]): Exclude<ReplayArgs, { command: 'usage' }> {
   if (command === 'diff' || command === 'issue-diff') return { command, before: flag('--before'), after: flag('--after') };
   const [snapshot, out] = [flag('--snapshot'), flag('--out')];
   // The atomic write would replace the evidence itself with its own answer.
-  if (realPathOf(snapshot) === realPathOf(out)) throw new UsageError('--out must not be the snapshot file');
+  if (sameFile(snapshot, out)) throw new UsageError('--out must not be the snapshot file');
   if (command === 'links') return { command, snapshot, out };
   const callsPerRow = flags.has('--calls-per-row') ? positive('--calls-per-row', flag('--calls-per-row')) : DEFAULT_CALLS_PER_ROW;
   return { command: 'issue', snapshot, issue: positive('--issue', flag('--issue')), out, callsPerRow };
