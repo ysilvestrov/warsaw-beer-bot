@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, type DB } from '../../src/storage/db';
@@ -7,6 +7,8 @@ import { migrate } from '../../src/storage/schema';
 import { buildSnapshot } from '../../src/data-agent/snapshot';
 import { listBeerCatalog } from '../../src/jobs/refresh-ontap';
 import { formatLinksReplay, replayLinks } from './links';
+import { gzipSync } from 'node:zlib';
+import { fetchSnapshot } from '../data-agent-client/cli';
 import { runCli, writeFileAtomic } from './cli';
 import type { CodeRevision } from './revision';
 
@@ -211,4 +213,30 @@ test('a missing snapshot file fails instead of being created', async () => {
 test('listBeerCatalog still lists every beer except the ones with an active disposition', async () => {
   const { db, ids } = await fixture();
   expect(listBeerCatalog(db).map((b) => b.id)).toEqual([ids.atak, ids.rocznikLight, ids.rocznikStrong, ids.canonical]);
+});
+
+// The chain the evidence rests on: the snapshot the client CLI writes (its `fileSha256`), the replay
+// files built on that file (`snapshotSha256`) and the comparison of two of them all name ONE hash.
+test('the client CLI\'s fileSha256, the replay\'s snapshotSha256 and the diff\'s snapshotSha256 are one value', async () => {
+  const { snapshotPath, dir } = await fixture();
+  const bytes = readFileSync(snapshotPath);
+  const expected = createHash('sha256').update(bytes).digest('hex');
+  const packed = gzipSync(bytes);
+  const fetched = join(dir, 'fetched.db');
+  const report = await fetchSnapshot({
+    runSkill: async () => ({
+      state: 'TASK_STATE_COMPLETED', data: [],
+      files: [{ url: 'https://agent.example/files/snapshots/1', sha256: createHash('sha256').update(packed).digest('hex'), bytes: packed.length, schemaVersion: 51 }],
+    }),
+    downloadFile: async () => packed,
+    writeAtomic: (path: string, data: Buffer) => writeFileSync(path, data),
+  }, fetched);
+  const before = await replayLinks(fetched, { codeRevision: REVISION });
+  const after = await replayLinks(fetched, { codeRevision: { commit: 'dead0123456789abcdef0123456789abcdef0123', dirty: false } });
+  writeFileAtomic(join(dir, 'before.json'), formatLinksReplay(before));
+  writeFileAtomic(join(dir, 'after.json'), formatLinksReplay(after));
+  const diff = await runCli(['diff', '--before', join(dir, 'before.json'), '--after', join(dir, 'after.json')], {
+    replay: async () => before, writeAtomic: writeFileAtomic, readFile: readFileSync, issueReplay: null,
+  });
+  expect([report.fileSha256, before.snapshotSha256, JSON.parse(diff.stdout!).snapshotSha256]).toEqual([expected, expected, expected]);
 });

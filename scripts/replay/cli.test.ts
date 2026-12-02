@@ -7,6 +7,8 @@ import { openDb } from '../../src/storage/db';
 import { recordEnrichFailure, setEnrichFailureReview } from '../../src/storage/enrich_failures';
 import { migrate } from '../../src/storage/schema';
 import { seedBeer } from '../../src/storage/seed-beer.testing';
+import { REFUSAL_EXIT_CODES } from '../data-agent-client/cli';
+import type { ClientRefusal } from '../data-agent-client/client';
 import { issueReplayFromEnv, main, parseReplayArgs, runCli, writeFileAtomic, type CliDeps } from './cli';
 import { formatIssueReplay, type IssueReplay } from './issue';
 import type { LinksReplay } from './links';
@@ -166,7 +168,7 @@ test('diff that compared nothing says so on stderr and still exits 0', async () 
   const paths = twoFiles(sample({ results: {} }), sample({ results: {}, ...onC2 }));
   expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 0,
-    stdout: '{"before":"1111111","after":"2222222","dirty":false,"compared":0,"changed":0,"onlyInBefore":0,"onlyInAfter":0}',
+    stdout: `{"before":"1111111","after":"2222222","dirty":false,"snapshotSha256":"${SHA}","compared":0,"changed":0,"onlyInBefore":0,"onlyInAfter":0}`,
     stderr: ['replay: nothing was compared — 0 replayable links; this result proves nothing'],
   });
 });
@@ -178,7 +180,7 @@ test('usage exits 2 with nothing on stdout', async () => {
 test('diff of two equal files exits 0', async () => {
   const paths = twoFiles(sample(), sample({ codeSchemaHead: 41, ...onC2 }));
   expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
-    exitCode: 0, stdout: '{"before":"1111111","after":"2222222","dirty":false,"compared":3,"changed":0,"onlyInBefore":0,"onlyInAfter":0}', stderr: [],
+    exitCode: 0, stdout: `{"before":"1111111","after":"2222222","dirty":false,"snapshotSha256":"${SHA}","compared":3,"changed":0,"onlyInBefore":0,"onlyInAfter":0}`, stderr: [],
   });
 });
 
@@ -189,7 +191,7 @@ test('diff with changes exits 3 and lists each change on stderr in id order', as
   );
   expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 3,
-    stdout: '{"before":"1111111","after":"2222222","dirty":false,"compared":3,"changed":2,"onlyInBefore":1,"onlyInAfter":1}',
+    stdout: `{"before":"1111111","after":"2222222","dirty":false,"snapshotSha256":"${SHA}","compared":3,"changed":2,"onlyInBefore":1,"onlyInAfter":1}`,
     stderr: ['changed 2: 17 -> null', 'changed 10: null -> 4', 'only in before 12: 5', 'only in after 13: 6'],
   });
 });
@@ -226,7 +228,7 @@ test('main prints exactly one stdout line and returns the exit code', async () =
   });
   expect({ code, out, err }).toEqual({
     code: 3,
-    out: ['{"before":"1111111","after":"2222222","dirty":false,"compared":3,"changed":1,"onlyInBefore":0,"onlyInAfter":0}'],
+    out: [`{"before":"1111111","after":"2222222","dirty":false,"snapshotSha256":"${SHA}","compared":3,"changed":1,"onlyInBefore":0,"onlyInAfter":0}`],
     err: ['changed 10: null -> 9'],
   });
 });
@@ -257,7 +259,7 @@ test('diff of one commit with a dirty file compares, reports dirty and warns', a
   const paths = twoFiles(sample(), sample({ codeRevision: { commit: C1, dirty: true }, results: { 2: 99, 10: null, 11: 'drop' } }));
   expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 3,
-    stdout: '{"before":"1111111","after":"1111111","dirty":true,"compared":3,"changed":1,"onlyInBefore":0,"onlyInAfter":0}',
+    stdout: `{"before":"1111111","after":"1111111","dirty":true,"snapshotSha256":"${SHA}","compared":3,"changed":1,"onlyInBefore":0,"onlyInAfter":0}`,
     stderr: [DIFF_DIRTY_WARNING, 'changed 2: 17 -> 99'],
   });
 });
@@ -267,7 +269,7 @@ test('diff against a file without a revision says unknown and warns', async () =
   const paths = twoFiles(old, sample());
   expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 0,
-    stdout: '{"before":"unknown","after":"1111111","dirty":false,"compared":3,"changed":0,"onlyInBefore":0,"onlyInAfter":0}',
+    stdout: `{"before":"unknown","after":"1111111","dirty":false,"snapshotSha256":"${SHA}","compared":3,"changed":0,"onlyInBefore":0,"onlyInAfter":0}`,
     stderr: [NO_REVISION_WARNING],
   });
 });
@@ -294,9 +296,9 @@ const issueSample = (over: Partial<IssueReplay> = {}): IssueReplay => ({
   issue: 697,
   probedAt: '2026-12-02T10:00:00.000Z',
   rows: [
-    { beerId: 1, verdict: 'unrescued', wasMarked: false },
-    { beerId: 2, verdict: 'rescued', wasMarked: true },
-    { beerId: 3, verdict: 'inconclusive', wasMarked: false },
+    { beerId: 1, verdict: 'unrescued', bid: null, wasMarked: false },
+    { beerId: 2, verdict: 'rescued', bid: 202, wasMarked: true },
+    { beerId: 3, verdict: 'inconclusive', bid: null, wasMarked: false },
   ],
   counts: { rowsTotal: 4, probed: 3, rescued: 1, unrescued: 1, inconclusive: 1, unreached: 1, marked: 1 },
   stoppedBy: 'budget',
@@ -337,22 +339,17 @@ test('issue on a dirty tree still writes the file and warns on stderr', async ()
   expect([outcome.exitCode, outcome.stderr, existsSync(out)]).toEqual([0, [DIRTY_WARNING], true]);
 });
 
-test.each([
-  ['invalid_input', 10],
-  ['busy', 11],
-  ['circuit_open', 12],
-  ['budget_exhausted', 13],
-  ['canary_failed', 14],
-] as const)('issue refused as %s exits %i, prints the refusal and writes no file', async (reason, code) => {
+// The rows come from the one pin of the table (scripts/data-agent-client/cli.test.ts), not a copy of it.
+test.each(Object.entries(REFUSAL_EXIT_CODES) as [ClientRefusal, number][])('issue refused as %s exits %i, prints the refusal and writes no file', async (reason, code) => {
   const out = join(scratch(), 'issue.json');
   const outcome = await runCli(issueArgv('s.db', out), deps({ issueReplay: async () => ({ refused: reason }) }));
   expect([outcome, existsSync(out)]).toEqual([{ exitCode: code, stdout: `{"refused":"${reason}"}`, stderr: [] }, false]);
 });
 
-test('issue with a failed canary exits 14, says so and writes no file', async () => {
+test('issue with a failed canary exits with canary_failed\'s code, says so and writes no file', async () => {
   const out = join(scratch(), 'issue.json');
   const outcome = await runCli(issueArgv('s.db', out), deps({ issueReplay: async () => ({ canaryFailed: true }) }));
-  expect([outcome, existsSync(out)]).toEqual([{ exitCode: 14, stdout: '{"canaryFailed":true}', stderr: [] }, false]);
+  expect([outcome, existsSync(out)]).toEqual([{ exitCode: REFUSAL_EXIT_CODES.canary_failed, stdout: '{"canaryFailed":true}', stderr: [] }, false]);
 });
 
 test('issue whose replay throws exits 1 with nothing on stdout and no file', async () => {
@@ -429,17 +426,29 @@ async function issueSnapshot(): Promise<{ snapshotPath: string; dir: string }> {
 test('issue-diff prints one JSON line: the issue, the revisions, then the paired comparison', async () => {
   const paths = twoFiles(
     issueSample(),
-    issueSample({ ...onC2, rows: [
-      { beerId: 1, verdict: 'rescued', wasMarked: false },
-      { beerId: 2, verdict: 'unrescued', wasMarked: true },
-      { beerId: 4, verdict: 'rescued', wasMarked: false },
+    issueSample({ ...onC2, probedAt: '2026-12-02T13:00:00.000Z', rows: [
+      { beerId: 1, verdict: 'rescued', bid: 101, wasMarked: false },
+      { beerId: 2, verdict: 'unrescued', bid: null, wasMarked: true },
+      { beerId: 4, verdict: 'rescued', bid: 404, wasMarked: false },
     ] }),
   );
   expect(await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 0,
-    stdout: '{"issue":697,"before":"1111111","after":"2222222","dirty":false,"paired":2,"rescuedBefore":1,"rescuedAfter":1,"newlyRescued":[1],"lostRescue":[2],"rescuedAfterInconclusive":[],"inconclusiveAfterRescued":[],"notPaired":2,"inconclusive":{"before":0,"after":0}}',
+    stdout: `{"issue":697,"before":"1111111","after":"2222222","dirty":false,"snapshotSha256":"${SHA}","probedAtBefore":"2026-12-02T10:00:00.000Z","probedAtAfter":"2026-12-02T13:00:00.000Z","paired":2,"rescuedBefore":1,"rescuedAfter":1,"newlyRescued":[1],"lostRescue":[2],"rescueMoved":[],"rescuedAfterInconclusive":[],"inconclusiveAfterRescued":[],"notPaired":2,"inconclusive":{"before":0,"after":0}}`,
     stderr: [],
   });
+});
+
+const SKEW_WARNING = 'replay: the two runs are more than 6 hours apart — live search answers may have changed between them';
+
+test.each([
+  ['exactly 6 hours apart: no warning', '2026-12-02T16:00:00.000Z', []],
+  ['6 hours and 1 ms apart: one warning', '2026-12-02T16:00:00.001Z', [SKEW_WARNING]],
+  ['6 hours and 1 ms apart, the after run first: one warning', '2026-12-02T03:59:59.999Z', [SKEW_WARNING]],
+])('issue-diff of two runs %s', async (_name, probedAtAfter, stderr) => {
+  const paths = twoFiles(issueSample(), issueSample({ ...onC2, probedAt: probedAtAfter }));
+  const outcome = await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps());
+  expect([outcome.exitCode, JSON.parse(outcome.stdout!).probedAtAfter, outcome.stderr]).toEqual([0, probedAtAfter, stderr]);
 });
 
 test('issue-diff that paired nothing says so on stderr and still exits 0', async () => {
@@ -501,8 +510,8 @@ test('issue of an issue with no probe-able rows: no search at all, the honest ze
   });
 });
 
-test('issue refused with the client\'s unknown reason exits 15 and prints it', async () => {
+test('issue refused with the client\'s unknown reason exits with unknown\'s code and prints it', async () => {
   const out = join(scratch(), 'issue.json');
   const outcome = await runCli(issueArgv('s.db', out), deps({ issueReplay: async () => ({ refused: 'unknown' }) }));
-  expect([outcome, existsSync(out)]).toEqual([{ exitCode: 15, stdout: '{"refused":"unknown"}', stderr: [] }, false]);
+  expect([outcome, existsSync(out)]).toEqual([{ exitCode: REFUSAL_EXIT_CODES.unknown, stdout: '{"refused":"unknown"}', stderr: [] }, false]);
 });

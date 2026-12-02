@@ -151,14 +151,19 @@ const NO_REVISION_WARNING = 'replay: a file carries no code revision';
 
 const show = (v: LinkAnswer) => JSON.stringify(v);
 
+const MAX_RUN_SKEW_MS = 6 * 60 * 60 * 1000;
+
 const sha7 = (r: ReplayFile['codeRevision']) => r?.commit.slice(0, 7) ?? 'unknown';
 
-/** The revision fields that lead every comparison's stdout, and the warnings that go with them. */
+/**
+ * The revision fields that lead every comparison's stdout, then the snapshot both files were made on
+ * (the diff has already refused two snapshots), and the warnings that go with them.
+ */
 function revisionsOf(before: ReplayFile | IssueReplayFile, after: ReplayFile | IssueReplayFile) {
   const revisions = [before.codeRevision, after.codeRevision];
   const dirty = revisions.some((r) => r?.dirty === true);
   return {
-    head: { before: sha7(before.codeRevision), after: sha7(after.codeRevision), dirty },
+    head: { before: sha7(before.codeRevision), after: sha7(after.codeRevision), dirty, snapshotSha256: before.snapshotSha256 },
     warnings: [
       ...(revisions.some((r) => r === undefined) ? [NO_REVISION_WARNING] : []),
       ...(dirty ? [DIFF_DIRTY_WARNING] : []),
@@ -193,16 +198,22 @@ function runIssueDiff(args: Extract<ReplayArgs, { command: 'issue-diff' }>, deps
   const after = parseIssueReplayFile(args.after, deps.readFile(args.after).toString('utf8'));
   const diff = diffIssueReplays(before, after);
   const { head, warnings } = revisionsOf(before, after);
+  // Live search answers change from day to day: two runs far apart can differ without any code change.
+  const skewed = Math.abs(Date.parse(after.probedAt) - Date.parse(before.probedAt)) > MAX_RUN_SKEW_MS;
   return {
     exitCode: 0,
     stdout: JSON.stringify({
-      issue: before.issue, ...head,
+      issue: before.issue, ...head, probedAtBefore: before.probedAt, probedAtAfter: after.probedAt,
       paired: diff.paired, rescuedBefore: diff.rescuedBefore, rescuedAfter: diff.rescuedAfter,
-      newlyRescued: diff.newlyRescued, lostRescue: diff.lostRescue,
+      newlyRescued: diff.newlyRescued, lostRescue: diff.lostRescue, rescueMoved: diff.rescueMoved,
       rescuedAfterInconclusive: diff.rescuedAfterInconclusive, inconclusiveAfterRescued: diff.inconclusiveAfterRescued,
       notPaired: diff.notPaired, inconclusive: { before: diff.inconclusive.before, after: diff.inconclusive.after },
     }),
-    stderr: [...warnings, ...(diff.paired === 0 ? ['replay: nothing was paired — this result proves nothing'] : [])],
+    stderr: [
+      ...warnings,
+      ...(skewed ? ['replay: the two runs are more than 6 hours apart — live search answers may have changed between them'] : []),
+      ...(diff.paired === 0 ? ['replay: nothing was paired — this result proves nothing'] : []),
+    ],
   };
 }
 

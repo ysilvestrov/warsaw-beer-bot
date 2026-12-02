@@ -119,9 +119,9 @@ test('every row of the issue is probed, the marked one too, and the file says wh
     issue: ISSUE,
     probedAt: '2026-12-02T10:00:00.000Z',
     rows: [
-      { beerId: f.ids.atak, verdict: 'rescued', wasMarked: false },
-      { beerId: f.ids.pacific, verdict: 'rescued', wasMarked: true },
-      { beerId: f.ids.rocket, verdict: 'rescued', wasMarked: false },
+      { beerId: f.ids.atak, verdict: 'rescued', bid: 101, wasMarked: false },
+      { beerId: f.ids.pacific, verdict: 'rescued', bid: 202, wasMarked: true },
+      { beerId: f.ids.rocket, verdict: 'rescued', bid: 303, wasMarked: false },
     ],
     counts: { rowsTotal: 3, probed: 3, rescued: 3, unrescued: 0, inconclusive: 0, unreached: 0, marked: 1 },
     stoppedBy: null,
@@ -173,7 +173,7 @@ test('a refusal during the second row cuts the run there: that row and the rest 
     rocketAsked: fake.queries.some((q) => q.toLowerCase().includes('rocket')),
     last: fake.queries[fake.queries.length - 1],
   }).toEqual({
-    rows: [{ beerId: f.ids.atak, verdict: 'rescued', wasMarked: false }],
+    rows: [{ beerId: f.ids.atak, verdict: 'rescued', bid: 101, wasMarked: false }],
     counts: { rowsTotal: 3, probed: 1, rescued: 1, unrescued: 0, inconclusive: 0, unreached: 2, marked: 1 },
     stoppedBy: 'refused',
     rocketAsked: false,
@@ -198,7 +198,7 @@ test('the budget stops the run before the second row: a row and the closing cana
     budget: () => seen.shift() ?? { search: 0 },
   }));
   expect([replay.rows, replay.counts, replay.stoppedBy]).toEqual([
-    [{ beerId: f.ids.atak, verdict: 'rescued', wasMarked: false }],
+    [{ beerId: f.ids.atak, verdict: 'rescued', bid: 101, wasMarked: false }],
     { rowsTotal: 3, probed: 1, rescued: 1, unrescued: 0, inconclusive: 0, unreached: 2, marked: 1 },
     'budget',
   ]);
@@ -312,7 +312,7 @@ test('the file form: fixed key order, two-space JSON, trailing newline', () => {
     // Keys deliberately out of order: the formatter fixes it.
     stoppedBy: 'budget',
     counts: { marked: 1, unreached: 1, inconclusive: 0, unrescued: 1, rescued: 1, probed: 2, rowsTotal: 3 },
-    rows: [{ wasMarked: true, verdict: 'unrescued', beerId: 9 }, { beerId: 4, verdict: 'rescued', wasMarked: false }],
+    rows: [{ wasMarked: true, bid: null, verdict: 'unrescued', beerId: 9 }, { bid: 4004, beerId: 4, verdict: 'rescued', wasMarked: false }],
     probedAt: '2026-12-02T10:00:00.000Z',
     issue: 697,
     codeRevision: { dirty: false, commit: REVISION.commit },
@@ -334,11 +334,13 @@ test('the file form: fixed key order, two-space JSON, trailing newline', () => {
     {
       "beerId": 4,
       "verdict": "rescued",
+      "bid": 4004,
       "wasMarked": false
     },
     {
       "beerId": 9,
       "verdict": "unrescued",
+      "bid": null,
       "wasMarked": true
     }
   ],
@@ -360,7 +362,7 @@ test('a refusal during the last row: the rows before it are kept, the last is un
   const f = await fixture();
   const replay = asReplay(await f.run(fakeSearch({ found: ['atak', 'pacific'], fail: { rocket: refusal('busy') } }).search));
   expect([replay.rows, replay.counts, replay.stoppedBy, readdirSync(f.workDir)]).toEqual([
-    [{ beerId: f.ids.atak, verdict: 'rescued', wasMarked: false }, { beerId: f.ids.pacific, verdict: 'rescued', wasMarked: true }],
+    [{ beerId: f.ids.atak, verdict: 'rescued', bid: 101, wasMarked: false }, { beerId: f.ids.pacific, verdict: 'rescued', bid: 202, wasMarked: true }],
     { rowsTotal: 3, probed: 2, rescued: 2, unrescued: 0, inconclusive: 0, unreached: 1, marked: 1 },
     'refused',
     [],
@@ -430,4 +432,14 @@ test('the scratch copy holds exactly the bytes whose hash the file names', async
   const hashes: string[] = [];
   const replay = asReplay(await f.run(fakeSearch().search, { onScratchCopy: (path) => { hashes.push(sha256(path)); } }));
   expect(hashes).toEqual([replay.snapshotSha256]);
+});
+
+test('a rescued row carries the bid it was matched to; other verdicts carry null', async () => {
+  const f = await fixture();
+  const replay = asReplay(await f.run(fakeSearch({ found: ['atak'], fail: { pacific: new Error('socket hang up') } }).search));
+  expect(replay.rows).toEqual([
+    { beerId: f.ids.atak, verdict: 'rescued', bid: 101, wasMarked: false },
+    { beerId: f.ids.pacific, verdict: 'inconclusive', bid: null, wasMarked: true },
+    { beerId: f.ids.rocket, verdict: 'unrescued', bid: null, wasMarked: false },
+  ]);
 });

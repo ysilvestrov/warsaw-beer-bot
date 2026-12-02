@@ -87,7 +87,8 @@ const NEXT_STEPS = [
   '== next steps ==',
   '1. Cloudflare dashboard -> the existing tunnel -> Public Hostname: the host of DATA_AGENT_PUBLIC_URL',
   '   -> service http://127.0.0.1:3111',
-  '2. As the operator, from this checkout:  bash scripts/data-agent-smoke.sh [--issue <n>]',
+  '2. As the operator, from this checkout:  bash scripts/data-agent-smoke.sh',
+  '3. Then once:  bash scripts/data-agent-smoke.sh --with-search   (spends one search slot)',
   '',
 ].join('\n');
 

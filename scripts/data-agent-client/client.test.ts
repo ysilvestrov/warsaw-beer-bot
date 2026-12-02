@@ -190,7 +190,7 @@ describe('remote search through the real server', () => {
 
   // The upstream is a fake: no test reaches Untappd. The gate reads the shared circuit from the
   // test's own database through a read-only handle, as in production.
-  async function withSearch(limit: number) {
+  async function withSearch(limit: number, opts: { onBudget?: (remaining: { search: number; adjudicate: number }) => void } = {}) {
     const upstream = {
       search: async () => RESULTS,
       hydrateByBid: async () => new Map<number, HydratedBeer | null>([[101, BEER], [102, null]]),
@@ -200,7 +200,7 @@ describe('remote search through the real server', () => {
       budget: createSearchBudget(mkdtempSync(join(tmpdir(), 'wbb-agent-budget-')), { daily: limit, adjudicateReserve: 0 }),
     });
     const agent = await start({ extraSkills: [searchSkill({ gate })] });
-    return { agent, remote: remoteSearchFor(agent.base, TOKEN, { pollMs: 20 }) };
+    return { agent, remote: remoteSearchFor(agent.base, TOKEN, { pollMs: 20, ...opts }) };
   }
 
   test('search and hydrate return what the upstream gave', async () => {
@@ -209,6 +209,17 @@ describe('remote search through the real server', () => {
     const map = await remote.hydrateByBid([101, 102, 103]);
     await closeServer(agent.server);
     expect({ results, map }).toEqual({ results: RESULTS, map: new Map<number, HydratedBeer | null>([[101, BEER], [102, null]]) });
+  });
+
+  // replay:issue's last-slot guard reads the budget only through this hook: if remoteSearchFor dropped
+  // the option, the guard would silently never fire.
+  test('remoteSearchFor passes onBudget through: each answer reports the budget left', async () => {
+    const seen: { search: number; adjudicate: number }[] = [];
+    const { agent, remote } = await withSearch(10, { onBudget: (remaining) => { seen.push(remaining); } });
+    await remote.search('pinta');
+    await remote.hydrateByBid([101]);
+    await closeServer(agent.server);
+    expect(seen).toEqual([{ search: 9, adjudicate: 9 }, { search: 8, adjudicate: 8 }]);
   });
 
   test('a spent budget reaches the client as the refusal error', async () => {

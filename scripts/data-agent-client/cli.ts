@@ -164,7 +164,7 @@ export interface SnapshotDeps {
 
 export async function fetchSnapshot(
   deps: SnapshotDeps, out: string,
-): Promise<{ bytes: number; sha256: string; schemaVersion: number; reused?: boolean; builtAt?: string }> {
+): Promise<{ bytes: number; sha256: string; fileSha256: string; schemaVersion: number; reused?: boolean; builtAt?: string }> {
   const result = await deps.runSkill({ skill: 'snapshot' });
   if (result.state !== 'TASK_STATE_COMPLETED') {
     throw new Error(`data-agent: snapshot task ended as ${result.state}`);
@@ -185,8 +185,11 @@ export async function fetchSnapshot(
     throw new Error('data-agent: snapshot is not a valid gzip', { cause: err });
   }
   deps.writeAtomic(out, plain);
+  // `sha256` names the gzip the server sent; `fileSha256` names the bytes written to --out, which is
+  // what every replay file calls `snapshotSha256` — the value that binds the evidence to this file.
+  const fileSha256 = createHash('sha256').update(plain).digest('hex');
   // `reused` and `builtAt` only tell the caller whether and when data was read; nothing here depends on them.
-  return { bytes: plain.length, sha256: file.sha256, schemaVersion, ...(file.reused === undefined ? {} : { reused: file.reused }),
+  return { bytes: plain.length, sha256: file.sha256, fileSha256, schemaVersion, ...(file.reused === undefined ? {} : { reused: file.reused }),
     ...(file.builtAt === undefined ? {} : { builtAt: file.builtAt }) };
 }
 

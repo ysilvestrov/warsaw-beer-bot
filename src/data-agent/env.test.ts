@@ -1,4 +1,4 @@
-import { loadDataAgentEnv } from './env';
+import { DATA_AGENT_ENV_KEYS, loadDataAgentEnv } from './env';
 
 const base = {
   DATA_AGENT_TOKEN: 'a'.repeat(32),
@@ -12,6 +12,17 @@ function failingPaths(env: NodeJS.ProcessEnv) {
 
 const issueAt = (field: string) =>
   expect.objectContaining({ issues: [expect.objectContaining({ path: [field] })] });
+
+// The one pin of the key list, in schema order. deploy/data-agent.env.example is compared against
+// DATA_AGENT_ENV_KEYS (scripts/data-agent-env-example.test.ts), never against a copy of this list.
+test('the schema reads exactly these fourteen keys', () => {
+  expect(DATA_AGENT_ENV_KEYS).toEqual([
+    'DATA_AGENT_TOKEN', 'DATA_AGENT_PORT', 'DATA_AGENT_PUBLIC_URL', 'DATA_AGENT_STATE_DIR', 'DATABASE_PATH', 'LOG_LEVEL',
+    'WEBSHARE_PROXY', 'UNTAPPD_ALGOLIA_APP_ID', 'UNTAPPD_ALGOLIA_SEARCH_KEY',
+    'DATA_AGENT_SEARCH_DAILY_LIMIT', 'DATA_AGENT_SEARCH_PAUSE_MS', 'DATA_AGENT_ADJUDICATE_RESERVE',
+    'DATA_AGENT_ADJUDICATE_CALLS_PER_ROW', 'DATA_AGENT_SNAPSHOT_REUSE_SECONDS',
+  ]);
+});
 
 test('fills in the defaults', () => {
   expect(loadDataAgentEnv(base)).toEqual({

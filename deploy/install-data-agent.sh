@@ -21,7 +21,7 @@
 #   5. installs /etc/systemd/system/wbb-data-agent.service;
 #   6. systemctl daemon-reload; systemctl enable --now wbb-data-agent; then one `systemctl is-active`:
 #      not active -> FAIL line with the `systemctl status` hint, exit 1;
-#   7. prints the next steps (tunnel hostname, then scripts/data-agent-smoke.sh).
+#   7. prints the next steps (tunnel hostname, then scripts/data-agent-smoke.sh, then once with --with-search).
 # Deletes nothing. Never starts a second instance: enable --now on the one unit.
 #
 # WBB_HOST_ROOT is for tests only: every path is taken under it; then no root, no -o root.
@@ -221,5 +221,6 @@ cat <<EOF
 == next steps ==
 1. Cloudflare dashboard -> the existing tunnel -> Public Hostname: the host of DATA_AGENT_PUBLIC_URL
    -> service http://127.0.0.1:$port
-2. As the operator, from this checkout:  bash scripts/data-agent-smoke.sh [--issue <n>]
+2. As the operator, from this checkout:  bash scripts/data-agent-smoke.sh
+3. Then once:  bash scripts/data-agent-smoke.sh --with-search   (spends one search slot)
 EOF

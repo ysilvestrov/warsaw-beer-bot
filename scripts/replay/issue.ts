@@ -25,7 +25,8 @@ export interface IssueReplay {
   issue: number;
   probedAt: string;
   /** Only rows really probed, ascending by beer id; unreached rows are counted, never listed. */
-  rows: { beerId: number; verdict: IssueVerdict; wasMarked: boolean }[];
+  /** `bid`: the Untappd bid a rescued row was matched to; null for any other verdict. */
+  rows: { beerId: number; verdict: IssueVerdict; bid: number | null; wasMarked: boolean }[];
   counts: {
     rowsTotal: number; probed: number; rescued: number; unrescued: number; inconclusive: number;
     unreached: number; marked: number;
@@ -210,7 +211,9 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
 
     const kept = keptBefore(out.file.verdicts, refusedAt);
     const rows = kept
-      .map((v) => ({ beerId: v.beer_id, verdict: issueVerdict(v), wasMarked: marked.has(v.beer_id) }))
+      .map((v) => ({
+        beerId: v.beer_id, verdict: issueVerdict(v), bid: v.verdict === 'rescued' ? v.bid : null, wasMarked: marked.has(v.beer_id),
+      }))
       .sort((a, b) => a.beerId - b.beerId);
     const tally = tallyVerdicts(kept);
     return {
@@ -240,7 +243,7 @@ export function formatIssueReplay(r: IssueReplay): string {
     probedAt: r.probedAt,
     rows: [...r.rows]
       .sort((a, b) => a.beerId - b.beerId)
-      .map((row) => ({ beerId: row.beerId, verdict: row.verdict, wasMarked: row.wasMarked })),
+      .map((row) => ({ beerId: row.beerId, verdict: row.verdict, bid: row.bid, wasMarked: row.wasMarked })),
     counts: {
       rowsTotal: c.rowsTotal, probed: c.probed, rescued: c.rescued, unrescued: c.unrescued,
       inconclusive: c.inconclusive, unreached: c.unreached, marked: c.marked,

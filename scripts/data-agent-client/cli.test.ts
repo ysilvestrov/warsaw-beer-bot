@@ -73,6 +73,9 @@ test('the reasons map to their exit codes', () => {
 const plain = Buffer.from('not really sqlite, but bytes are bytes');
 const packed = gzipSync(plain);
 const sha256 = createHash('sha256').update(packed).digest('hex');
+// The sha256 of `plain`, the unpacked bytes written to --out, as a literal: the replay files name the
+// snapshot by the hash of exactly those bytes (scripts/replay/links.test.ts binds the two).
+const FILE_SHA256 = 'eee95b9724a7d6fb65a5b06b5e8ae0abdea2897eba8e3a25b06c9a1234a4115f';
 const done = (over: object = {}) => ({
   state: 'TASK_STATE_COMPLETED', data: [] as unknown[],
   files: [{ url: 'https://agent.example/files/snapshots/1', sha256, bytes: packed.length, schemaVersion: 51 }] as SkillFile[],
@@ -95,20 +98,20 @@ test('writes the unpacked snapshot to the requested path', async () => {
   const d = deps(done());
   const report = await fetchSnapshot(d.deps, '/tmp/s.db');
   expect({ report, written: d.written })
-    .toEqual({ report: { bytes: plain.length, sha256, schemaVersion: 51 }, written: [{ path: '/tmp/s.db', data: plain }] });
+    .toEqual({ report: { bytes: plain.length, sha256, fileSha256: FILE_SHA256, schemaVersion: 51 }, written: [{ path: '/tmp/s.db', data: plain }] });
 });
 
 test.each([[true], [false]])('the report carries reused: %s when the server sent it', async (reused) => {
   const url = 'https://agent.example/files/snapshots/1';
   const d = deps(done({ files: [{ url, sha256, bytes: packed.length, schemaVersion: 51, reused }] }));
-  expect(await fetchSnapshot(d.deps, '/tmp/s.db')).toEqual({ bytes: plain.length, sha256, schemaVersion: 51, reused });
+  expect(await fetchSnapshot(d.deps, '/tmp/s.db')).toEqual({ bytes: plain.length, sha256, fileSha256: FILE_SHA256, schemaVersion: 51, reused });
 });
 
 test('the report carries builtAt when the server sent it', async () => {
   const url = 'https://agent.example/files/snapshots/1';
   const builtAt = '2026-12-02T10:00:00.000Z';
   const d = deps(done({ files: [{ url, sha256, bytes: packed.length, schemaVersion: 51, builtAt }] }));
-  expect(await fetchSnapshot(d.deps, '/tmp/s.db')).toEqual({ bytes: plain.length, sha256, schemaVersion: 51, builtAt });
+  expect(await fetchSnapshot(d.deps, '/tmp/s.db')).toEqual({ bytes: plain.length, sha256, fileSha256: FILE_SHA256, schemaVersion: 51, builtAt });
 });
 
 test('refuses a download whose checksum differs, and writes nothing', async () => {
@@ -242,7 +245,7 @@ test('snapshot prints its report and writes the unpacked file', async () => {
   const c = fakeClient(done());
   const outcome = await runCommand(['snapshot', '--out', '/tmp/s.db'], c.deps);
   expect({ outcome, calls: c.calls, written: c.written }).toEqual({
-    outcome: { exitCode: 0, stdout: JSON.stringify({ bytes: plain.length, sha256, schemaVersion: 51 }), stderr: [] },
+    outcome: { exitCode: 0, stdout: `{"bytes":${plain.length},"sha256":"${sha256}","fileSha256":"${FILE_SHA256}","schemaVersion":51}`, stderr: [] },
     calls: [{ skill: 'snapshot' }],
     written: [{ path: '/tmp/s.db', data: plain }],
   });
