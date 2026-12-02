@@ -243,7 +243,7 @@ npm run -s data-agent -- <команда> …
   ліміт 60 с; вичерпаний — код 21 з рядком `git timed out after 60 s`). Перед цим, після перевірки
   на неглибокий клон, — той самий виклик проти `origin/main`: коміт, якого там немає, — код 21 з рядком
   `data-agent: <commit> is not on origin/main — pass the merge commit of the fix (merge_commit_sha), not the
-  branch head`, незалежно від того, чи є він у сервісі (голова гілки після rebase-мерджу інакше читалася б
+  branch head; or origin/main is stale: git fetch origin main`, незалежно від того, чи є він у сервісі (голова гілки після rebase-мерджу інакше читалася б
   як «не задеплоєно», код 20, назавжди); невідомий `origin/main` чи відсутній коміт — теж 21, з рядком
   `data-agent: git could not compare <commit> with origin/main (exit <n>) — run git fetch origin main (and
   make sure the commit is fetched)`.
@@ -324,7 +324,7 @@ npm run -s data-agent -- <команда> …
 | `tally.already_marked` > 0 | ці рядки мають маркер `unrescued` і не пробувались; новий вердикт по них вимагає явного ре-арму |
 | у відповіді бракує поля, яке тут названо | розбіжність версій: не вважати виконаним; зупинитися й повідомити |
 | `search` 0, порожній `results` | не висновок про відсутність; для `hydrate`: відсутній bid — немає надійного запису, `null` — такого bid немає |
-| закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 22 → чекати названий у stderr час і повторити, не закривати; 21 → не закривати, залишити коментар (причину друкує stderr: `the service names no code revision …`, `shallow clone — run git fetch --unshallow`, `git could not be started — is git installed?`, `git rev-parse failed (exit <n>) — is this a git checkout?`, `git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits`, `git timed out after 60 s — cannot compare commits`, `/healthz did not answer ok:true`, `git could not compare <commit> with <revision> (exit <n>) — is the commit fetched?` або, коли код уже містить коміт, `the fix is deployed, but /healthz gives no usable uptimeSeconds (<значення>) — the service is older than this check or broken`) |
+| закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 22 → чекати названий у stderr час і повторити, не закривати; 21 → не закривати; що робити, каже причина в stderr. `<commit> is not on origin/main — pass the merge commit …` і `git could not compare <commit> with origin/main (exit <n>) — run git fetch origin main …` → `git fetch origin main`, переконатися, що аргумент — `merge_commit_sha`, повторити **один** раз, далі коментар; `shallow clone — run git fetch --unshallow` → `git fetch --unshallow origin` і повторити один раз. Решта — залишити коментар (причину друкує stderr: `the service names no code revision …`, `git could not be started — is git installed?`, `git rev-parse failed (exit <n>) — is this a git checkout?`, `git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits`, `git timed out after 60 s — cannot compare commits`, `/healthz did not answer ok:true`, `git could not compare <commit> with <revision> (exit <n>) — is the commit fetched?` або, коли код уже містить коміт, `the fix is deployed, but /healthz gives no usable uptimeSeconds (<значення>) — the service is older than this check or broken`) |
 | `closeout` 0 | закривати issue лише при `ready: true`; після закриття — `closeout` ще раз і опублікувати результат |
 | `closeout` 0, `rows: []` і `ready: true` | не закривати: `inspectOrphanIssue` каже «готово» і для порожнього набору рядків. Перевірити номер issue й мітку `orphan-triage`; коментар і `agent:needs-human` |
 | `adjudicate` 0, `verdictId` не null (стадії 1–2) | одразу передати людині `verdictId` і `probedAt`: вікно застосування — 4 години від `probedAt` (§7). Що застосовано, видно в `closeout`: рядок стає `rescued` або `blocked` з причиною `unrescued replay is not a closeout disposition` |
@@ -342,7 +342,7 @@ npm run -s data-agent -- <команда> …
 | `replay:diff` 0 | цитувати `compared` поруч із `changed`; `nothing was compared` у stderr — доказу немає |
 | `replay:diff` 3 | є зміни: усі рядки `changed …`/`only in …` зі stderr — у PR |
 | `replay:diff` 1 | доказу немає (різні зліпки, один коміт, не той файл) |
-| `replay:issue` 0 | цитувати `counts` і `stoppedBy`; `no row was probed` у stderr — доказу немає |
+| `replay:issue` 0 | цитувати `counts`, `stoppedBy` і `maxRows`; `no row was probed` у stderr — доказу немає |
 | `replay:issue` 10–15 | як для `data-agent` вище; `{"canaryFailed":true}` з кодом 14 — канарка повернула порожньо, вердиктів немає. Відмова на **закривній** канарці (напр. 13) теж відкидає весь прогін: файлу немає, хоча слоти вже витрачено |
 | `replay:issue-diff` 0 | цитувати `paired` поруч із `newlyRescued`; `nothing was paired` у stderr — доказу немає. Непорожній `rescueMoved` — `main` і гілка знайшли для рядка **різне** пиво: пояснити в PR. Попередження про 6 годин — повторити обидва прогони ближче в часі або назвати розрив у PR |
 | `replay:issue-diff` 1 | доказу немає (різні зліпки, різні issue, один коміт, не той файл) |
@@ -402,15 +402,24 @@ npm run -s replay:issue-diff -- --before "$EVID/issue-main.json" --after "$EVID/
 - **`--max-rows <n>`** (ціле ≥ 1; без прапорця межі немає) зупиняє пробу після `n` рядків, які **були
   пробувані**: рядок, якого проба не бере (знятий з обліку чи вже зв'язаний), межу не витрачає.
   Рядки йдуть за зростанням `beer_id`, тож обидва прогони з тим самим `n` на тому самому зліпку
-  беруть той самий префікс і пара виходить парною; без межі прогін `main` може з'їсти бюджет, і
+  беруть той самий префікс і пара виходить парною — **лише якщо гілка не міняє відбір і порядок
+  рядків проби** (`src/jobs/adjudicate-issue-rows.ts`); інакше `replay:issue-diff` порівняє тільки
+  рядки, пробувані в обох, і це видно з `notPaired`. Без межі прогін `main` може з'їсти бюджет, і
   гілці не лишиться рядків. Рядки після межі — `unreached`, `stoppedBy` = `"max-rows"`, закривна
   канарка виконується й тоді; межа, що дорівнює кількості рядків чи більша, нічого не зупиняє
-  (`stoppedBy` лишається `null`). Як поділити бюджет: `n` = ⌊(`budgetRemaining.search` − 4) / (2 × K)⌋,
-  де K = `--calls-per-row` (типово 8), а 4 — дві канарки на прогін (відкриваюча й закривна), помножені
+  (`stoppedBy` лишається `null`). Якщо межа й бюджет зупиняють на одному й тому самому рядку, у
+  `stoppedBy` — `"max-rows"` (межа перевіряється першою). Як поділити бюджет: `n` = ⌊(`budgetRemaining.search` − 4) / (2 × K)⌋,
+  де K — **одне** число: `callsPerRow` сервера. Його (разом із `budgetRemaining.search`) безкоштовно
+  дає `npm run -s data-agent -- adjudicate --issue <n> --after-beer-id 999999999` (порожня сторінка
+  відповідає до перевірки бюджету, нічого не витрачає й повертає обидва поля; якщо поля `callsPerRow`
+  немає — сервіс старіший, §5.4), і те саме значення передається як `--calls-per-row` **обом** прогонам.
+  Якщо `n` < 1 — прогін не запускати (`--max-rows 0` — помилка виклику, код 2). 4 — дві канарки на прогін (відкриваюча й закривна), помножені
   на два прогони. За типових значень 300 / 90 / 8 (ліміт / резерв `adjudicate` / K) клас `search` —
   300 − 90 = 210, тож `n` = ⌊(210 − 4) / 16⌋ = 12 (найгірший випадок 4 + 2 × 12 × 8 = 196 слотів).
-  Це верхня оцінка: інші споживачі класу `search` з'їдають залишок, тож `budgetRemaining.search`
-  читай безпосередньо перед обома прогонами. Ту саму межу передай обом прогонам: якщо `maxRows`
+  Це виконується лише за двох умов: драбина запитів жодного рядка не потребує більше за K пошуків
+  (дорожчий рядок завершує прогін як `refused`, і його рядки лишаються непарними — це видно в
+  `notPaired`) і ніхто інший не витрачає клас `search` між читанням і кінцем другого прогону;
+  `budgetRemaining.search` читай безпосередньо перед обома прогонами. Ту саму межу передай обом прогонам: якщо `maxRows`
   двох файлів різні, `replay:issue-diff` попереджає в stderr.
 - `replay:issue` працює на робочій копії зліпка (`issue-<n>-<uuid>.db` у теці `--out`), на якій
   знято маркери `unrescued` цього issue, тож пробуються й рядки, на яких попередній фікс не
@@ -585,7 +594,7 @@ wbb-data-agent` після усунення причини. На SIGTERM сер�
 
 **Ревізія.** Після збірки (`npm run build`), до рестарту бота `deploy/deploy.sh` пише в
 `/opt/warsaw-beer-bot/dist/REVISION` sha коміту, з якого зібрано `dist/` (тимчасовий файл і `mv`,
-від імені користувача бота). Брудне дерево записує слово `dirty`: дерево судять за станом, який ішов у rsync (`git status --porcelain --untracked-files=normal` перед rsync) і за станом у момент запису; брудним вважається, якщо брудний будь-який із двох знімків або `git status` зазнав збою. Третя причина `dirty` — `HEAD`, який у момент запису не збігається з комітом, допущеним на початку деплою (`git rev-parse --verify 'HEAD^{commit}'` вдруге), або не читається. Той самий висновок очищає базу автодеплою; останній перед `record-deployed.sh` крок так само вважає збій `git status` брудним деревом і порівнює `HEAD` з допущеним комітом: інший коміт чи збій читання — база очищається.
+від імені користувача бота). Брудне дерево записує слово `dirty`: дерево судять за станом, який ішов у rsync (`git status --porcelain --untracked-files=normal` перед rsync) і за станом у момент запису; брудним вважається, якщо брудний будь-який із двох знімків або `git status` зазнав збою. Третя причина `dirty` — `HEAD`, який біля знімка перед rsync або в момент запису не збігається з комітом, допущеним на початку деплою (`git rev-parse --verify 'HEAD^{commit}'` вдруге), або не читається. Той самий висновок очищає базу автодеплою; останній перед `record-deployed.sh` крок так само вважає збій `git status` брудним деревом і порівнює `HEAD` з допущеним комітом: інший коміт чи збій читання — база очищається.
 Сервіс читає файл один раз при старті й показує в `/healthz` (`revision`; відповідь іде з `Cache-Control: no-store`) та в `codeRevision`
 відповідей `adjudicate` і `closeout`; відсутній, порожній, `dirty` чи не 40-hex файл — `null`. Невдалий
 запис — `WARNING: could not write …/dist/REVISION` у stderr, деплой не падає. Кожен деплой стирає
@@ -609,7 +618,7 @@ wbb-data-agent`, лише якщо юніт встановлено (`systemctl c
 **Хмарний гейт** (`scripts/cloud-agent/`; на хості бота не запускається: `setup.sh` відмовляє, якщо є
 `/etc/wbb-data-agent` чи `/opt/warsaw-beer-bot`). `bash scripts/cloud-agent/gate.sh [--only
 test|typecheck|build]`; останній рядок stdout — `GATE: PASS` або `GATE: FAIL <ci|test|typecheck|build|preflight>`.
-Перед кроками stderr називає, що перевіряється: `gate tree: <sha> clean` або `gate tree: <sha> dirty` (за `git status --porcelain` дерева, з якого запущено; від root — джерельного, до копіювання; рядок один на прогін). Цей рядок цитують поруч із `GATE: PASS`. Прогін триває 5–8 хвилин — запускати у фоні. Від root обгортка робить незалежну копію в новій теці `/opt/wbb-gate/gate.XXXXXX` (`/opt/wbb-gate` — тека root:root 0755, її створює `setup.sh`; без неї або з іншим власником обгортка відмовляє; користувачеві `wbbagent` віддається лише цей щойно створений лист, а `HOME` гейта лишається його домом) (`git clone`, потім
+Перед кроками stderr називає, що перевіряється: `gate tree: <sha> clean` або `gate tree: <sha> dirty` (за `git status --porcelain` дерева, з якого запущено; від root — джерельного, до копіювання; рядок один на прогін; відмова до кроків його не друкує). `clean` значить лише порожній `git status --porcelain`: ігноровані git файли (`extension/node_modules/`, `dist/`, `*.db`) у копію гейта все одно потрапляють, окрім виключених `.env*`, `tmp/` і кореневого `node_modules`. Цей рядок цитують поруч із `GATE: PASS`. Прогін триває 5–8 хвилин — запускати у фоні. Від root обгортка робить незалежну копію в новій теці `/opt/wbb-gate/gate.XXXXXX` (`/opt/wbb-gate` — тека root:root 0755, її створює `setup.sh`; без неї або з іншим власником обгортка відмовляє; користувачеві `wbbagent` віддається лише цей щойно створений лист, а `HOME` гейта лишається його домом) (`git clone`, потім
 поверх нього робоче дерево через `rsync --delete`, без `/.env`, `/.env.*` і `/tmp`, тож зміни без коміту, нові й видалені файли
 враховано; якщо перезапуск від `wbbagent` скінчився без рядка `GATE:`, обгортка сама друкує `GATE: FAIL preflight`; останній рядок дитини звіряється з її кодом виходу (`GATE: PASS` лише з 0, `GATE: FAIL …` лише з ненульовим), розбіжність — `GATE: FAIL preflight`, код 3, обидва значення в stderr; працює й зі зв'язаного worktree; `--delete` торкається лише щойно створеної теки; решту нічого не видаляє): кожен такий прогін лишає копію з
 `node_modules` (~250 МБ). У хмарній пісочниці її ніхто не прибирає: вона зникає разом із сесією. Клон у хмарі неглибокий: `git fetch --unshallow`

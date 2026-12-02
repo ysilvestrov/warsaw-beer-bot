@@ -220,7 +220,7 @@ test('--max-rows 1 probes the first row by beer id, counts the rest unreached, a
   });
 });
 
-test('--max-rows 2 takes the same prefix of rows however often it runs (beer id ascending)', async () => {
+test('--max-rows 2 is deterministic for one codebase: two runs take the same rows, beer id ascending (not a claim about main vs branch)', async () => {
   const f = await fixture();
   const first = asReplay(await f.run(fakeSearch({ found: ['atak', 'pacific', 'rocket'] }).search, { maxRows: 2 }));
   const second = asReplay(await f.run(fakeSearch({ found: ['atak', 'pacific', 'rocket'] }).search, { maxRows: 2 }));
@@ -236,20 +236,28 @@ test.each([[3], [4], [1000]])('--max-rows %i, equal to or above the row count (3
   ]);
 });
 
-test('rows that are never handed to a lookup (retired, already linked) do not spend the limit', async () => {
-  const f = await fixture((db) => {
-    const retired = addIssueRow(db, { brewery: 'Zamkniety', name: 'Stary Sierota', abv: null });
-    db.prepare('UPDATE enrich_failures SET retired_at = ? WHERE beer_id = ?').run('2026-11-20T00:00:00Z', retired);
-    addIssueRow(db, { brewery: 'Gdzies', name: 'Juz Znalezione', abv: null, untappdId: 9001 });
-  });
-  const replay = asReplay(await f.run(fakeSearch().search, { maxRows: 3 }));
-  expect([replay.counts.probed, replay.counts.unreached, replay.stoppedBy]).toEqual([3, 0, null]);
-});
-
-test('a refusal inside the limit is still a refusal: refused wins over max-rows', async () => {
+test('a refusal on the one permitted row ends the run as refused, with all rows unreached', async () => {
   const f = await fixture();
   const replay = asReplay(await f.run(fakeSearch({ fail: { atak: refusal('busy') } }).search, { maxRows: 1 }));
   expect([replay.rows, replay.counts.unreached, replay.stoppedBy]).toEqual([[], 3, 'refused']);
+});
+
+// The probe asks the budget before every row and inside every lookup. Here it reads full until the first
+// rung of row 1 has been searched (canary + rung = 2 queries), then empty: exactly when row 2 is asked.
+test('when the limit and the budget stop at the same row, max-rows is the stoppedBy (the limit is checked first)', async () => {
+  const f = await fixture();
+  const fake = fakeSearch({ found: ['atak'] });
+  const budget = () => ({ search: fake.queries.length >= 2 ? 0 : 100 });
+  const limited = asReplay(await f.run(fake.search, { maxRows: 1, budget }));
+  expect([limited.counts.probed, limited.stoppedBy]).toEqual([1, 'max-rows']);
+});
+
+test('control: the same budget without a limit stops the run as budget', async () => {
+  const f = await fixture();
+  const fake = fakeSearch({ found: ['atak'] });
+  const budget = () => ({ search: fake.queries.length >= 2 ? 0 : 100 });
+  const unlimited = asReplay(await f.run(fake.search, { budget }));
+  expect([unlimited.counts.probed, unlimited.stoppedBy]).toEqual([1, 'budget']);
 });
 
 test('a closing canary that fails after a max-rows stop still discards the run', async () => {

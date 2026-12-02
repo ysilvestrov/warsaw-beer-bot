@@ -550,7 +550,7 @@ describe('deployed --contains', () => {
     expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
       outcome: {
         exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
-        stderr: [`data-agent: ${FIX} is not on origin/main — pass the merge commit of the fix (merge_commit_sha), not the branch head`],
+        stderr: [`data-agent: ${FIX} is not on origin/main — pass the merge commit of the fix (merge_commit_sha), not the branch head; or origin/main is stale: git fetch origin main`],
       },
       git: ['git --no-replace-objects rev-parse --is-shallow-repository', `git --no-replace-objects ${ON_MAIN}`],
     });

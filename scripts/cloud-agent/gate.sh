@@ -36,7 +36,10 @@
 # (`git status --porcelain` of the tree the script was started from; `unknown` sha when HEAD cannot be
 # read, and a failing `git status` counts as dirty). As root that is the SOURCE tree, read before the copy
 # is made, and printed by the parent only: it tells the re-run (through WBB_GATE_TREE_PRINTED=1 in the
-# environment it hands over) not to print a second line about the copy. The line is printed once per run.
+# environment it hands over) not to print a second line about the copy. The line is printed once per run;
+# a refusal before the steps (including root-mode copy failures) prints none. `clean` means only that
+# `git status --porcelain` is empty: gitignored files (extension/node_modules/, dist/, *.db) are still
+# copied into the gate copy, except the excluded .env*, tmp/ and the root node_modules.
 #
 # Refuses (exit 3) when `node -v` is not v24.x or `python3 -V` is below 3.12: it never skips a gate.
 #

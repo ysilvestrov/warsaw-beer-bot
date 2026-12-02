@@ -348,7 +348,7 @@ async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandO
   // branch of main, so "is it in the service" would answer 20 for it forever.
   const onMain = deps.run('git', [...GIT_SAFE, 'merge-base', '--is-ancestor', commit, 'origin/main']);
   if (onMain.status === 1) {
-    return notProven([`data-agent: ${commit} is not on origin/main — pass the merge commit of the fix (merge_commit_sha), not the branch head`]);
+    return notProven([`data-agent: ${commit} is not on origin/main — pass the merge commit of the fix (merge_commit_sha), not the branch head; or origin/main is stale: git fetch origin main`]);
   }
   if (onMain.status !== 0) {
     if (onMain.timedOut === true) return notProven([GIT_TIMEOUT]);

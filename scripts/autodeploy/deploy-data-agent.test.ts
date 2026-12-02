@@ -38,11 +38,11 @@ function rig(): Rig {
   executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_CAT_EXIT"');
   // `status` answers GIT_STATUS_FIRST on its first call (the capture before rsync) and GIT_STATUS on every later one.
   executable(join(bin, 'git'), [
-    // `rev-parse --verify` is asked three times: admission (TARGET_SHA), the stamp, the baseline check.
-    // REV_AT_STAMP / REV_AT_BASELINE (when set) answer the 2nd / 3rd; the word FAIL makes that call fail.
+    // `rev-parse --verify` is asked four times: admission (TARGET_SHA), next to the pre-rsync status, the stamp, the baseline check.
+    // REV_AT_PRESYNC / REV_AT_STAMP / REV_AT_BASELINE (when set) answer the 2nd / 3rd / 4th; the word FAIL makes that call fail.
     'case "$1" in rev-parse)',
     '    n=$(cat "$REV_COUNT_FILE" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$REV_COUNT_FILE"',
-    '    answer=""; [ "$n" -ne 2 ] || answer=$REV_AT_STAMP; [ "$n" -ne 3 ] || answer=$REV_AT_BASELINE',
+    '    answer=""; [ "$n" -ne 2 ] || answer=$REV_AT_PRESYNC; [ "$n" -ne 3 ] || answer=$REV_AT_STAMP; [ "$n" -ne 4 ] || answer=$REV_AT_BASELINE',
     '    [ "$answer" != FAIL ] || exit 1',
     `    echo "\${answer:-${SHA}}" ;;`,
     '  status)',
@@ -57,7 +57,7 @@ function rig(): Rig {
 }
 
 function deploy(r: Rig, stub: {
-  unitInstalled: boolean; headAtStamp?: string; headAtBaseline?: string; botRestartExit?: number; agentRestartExit?: number; dirtyTree?: boolean; dirtyBeforeRsync?: boolean; statusFailsOnCall?: number; revisionWriteExit?: number;
+  unitInstalled: boolean; headAtPreRsync?: string; headAtStamp?: string; headAtBaseline?: string; botRestartExit?: number; agentRestartExit?: number; dirtyTree?: boolean; dirtyBeforeRsync?: boolean; statusFailsOnCall?: number; revisionWriteExit?: number;
 }) {
   const res = spawnSync('bash', ['deploy/deploy.sh'], {
     cwd: r.source,
@@ -75,6 +75,7 @@ function deploy(r: Rig, stub: {
       GIT_STATUS_FIRST: stub.dirtyBeforeRsync || stub.dirtyTree ? ' M src/index.ts' : '',
       STATUS_COUNT_FILE: join(r.bin, 'status-count'),
       REV_COUNT_FILE: join(r.bin, 'rev-count'),
+      REV_AT_PRESYNC: stub.headAtPreRsync ?? '',
       REV_AT_STAMP: stub.headAtStamp ?? '',
       REV_AT_BASELINE: stub.headAtBaseline ?? '',
       GIT_STATUS_EXIT: stub.statusFailsOnCall === undefined ? '0' : '1',
@@ -208,6 +209,19 @@ describe('deploy.sh writes dist/REVISION', () => {
 
   it('a HEAD that moved between admission and the stamp is stamped dirty, though the tree is clean both times', () => {
     const res = deploy(rig(), { unitInstalled: true, headAtStamp: 'b'.repeat(40) });
+    expect(res.calls.filter((c) => c.startsWith('sudo -u warsaw-beer-bot bash -lc printf'))).toEqual([revisionWrite('dirty')]);
+  });
+
+  it('a HEAD that was another commit when rsync copied the tree is stamped dirty and the baseline cleared, though it is back at the stamp', () => {
+    const res = deploy(rig(), { unitInstalled: true, headAtPreRsync: 'b'.repeat(40) });
+    expect({
+      stamps: res.calls.filter((c) => c.startsWith('sudo -u warsaw-beer-bot bash -lc printf')),
+      baseline: res.calls.filter((c) => c.startsWith('record-deployed')),
+    }).toEqual({ stamps: [revisionWrite('dirty')], baseline: ['record-deployed '] });
+  });
+
+  it('a HEAD that cannot be read next to the pre-rsync status is stamped dirty', () => {
+    const res = deploy(rig(), { unitInstalled: true, headAtPreRsync: 'FAIL' });
     expect(res.calls.filter((c) => c.startsWith('sudo -u warsaw-beer-bot bash -lc printf'))).toEqual([revisionWrite('dirty')]);
   });
 

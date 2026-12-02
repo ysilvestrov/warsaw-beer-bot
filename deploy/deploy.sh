@@ -79,6 +79,11 @@ PRE_RSYNC_DIRTY=0
 if ! PRE_RSYNC_STATUS=$(git status --porcelain --untracked-files=normal 2>/dev/null) || [ -n "$PRE_RSYNC_STATUS" ]; then
   PRE_RSYNC_DIRTY=1
 fi
+# HEAD as well, right next to the status: a checkout away and back around rsync and the stamp would
+# otherwise leave a tree of another commit stamped with TARGET_SHA. A failed read is a doubt too.
+if ! PRE_RSYNC_HEAD=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || [ "$PRE_RSYNC_HEAD" != "$TARGET_SHA" ]; then
+  PRE_RSYNC_DIRTY=1
+fi
 
 sudo rsync -a --delete --delete-excluded \
   --filter='merge deploy/rsync-filter' \
