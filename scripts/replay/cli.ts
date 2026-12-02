@@ -1,6 +1,6 @@
-import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { pickToken, REFUSAL_EXIT_CODES } from '../data-agent-client/cli';
+import { pickToken, REFUSAL_EXIT_CODES, writeFileAtomic as writeBytesAtomic } from '../data-agent-client/cli';
 import { remoteSearchFor, type RemoteSearchOptions } from '../data-agent-client/remote-search';
 import type { BeerSearch } from '../../src/sources/untappd/search';
 import { formatLinksReplay, replayLinks, type LinkAnswer, type LinksReplay } from './links';
@@ -94,15 +94,9 @@ export function parseReplayArgs(argv: string[]): ReplayArgs {
   }
 }
 
+/** Same staging as the data-agent client: a file already at `<path>.tmp` (or any other name) is never opened. */
 export function writeFileAtomic(path: string, data: string): void {
-  const tmp = `${path}.tmp`;
-  try {
-    writeFileSync(tmp, data);
-    renameSync(tmp, path);
-  } catch (err) {
-    try { unlinkSync(tmp); } catch { /* the temporary file was never created */ }
-    throw err;
-  }
+  writeBytesAtomic(path, Buffer.from(data));
 }
 
 const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;

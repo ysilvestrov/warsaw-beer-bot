@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { buildSnapshot } from '../../src/data-agent/snapshot';
@@ -236,7 +236,14 @@ test('main prints exactly one stdout line and returns the exit code', async () =
 test('writeFileAtomic leaves no temporary file behind', () => {
   const dir = scratch();
   writeFileAtomic(join(dir, 'f.json'), 'x\n');
-  expect([readFileSync(join(dir, 'f.json'), 'utf8'), existsSync(join(dir, 'f.json.tmp'))]).toEqual(['x\n', false]);
+  expect([readFileSync(join(dir, 'f.json'), 'utf8'), readdirSync(dir)]).toEqual(['x\n', ['f.json']]);
+});
+
+test('writeFileAtomic does not touch a file already at <path>.tmp (it may be the snapshot)', () => {
+  const dir = scratch();
+  writeFileSync(join(dir, 'f.json.tmp'), 'snapshot');
+  writeFileAtomic(join(dir, 'f.json'), 'x\n');
+  expect([readFileSync(join(dir, 'f.json.tmp'), 'utf8'), readdirSync(dir).sort()]).toEqual(['snapshot', ['f.json', 'f.json.tmp']]);
 });
 
 test('links on a dirty tree still writes the file and warns on stderr', async () => {
