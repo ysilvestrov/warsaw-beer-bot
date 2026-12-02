@@ -81,6 +81,23 @@ sudo chown -R warsaw-beer-bot:warsaw-beer-bot "$APP"
 # typescript lives in devDependencies, so we need a full install for `tsc`,
 # then prune dev deps once dist/ is built.
 sudo -u warsaw-beer-bot bash -lc "cd $APP && npm ci && npm run build && npm prune --omit=dev"
+
+# The data-agent names the code it runs through dist/REVISION (/healthz and `deployed --contains`).
+# Written after the build, before the bot restarts, so no restarted process ever reads an older file;
+# the same sudoers-pinned `-u warsaw-beer-bot bash -lc` form as the build above. rsync's
+# --delete-excluded removes dist/ (and so any older REVISION) on every deploy by every version of
+# this script: a rollback past this step leaves no file, which reads as "unknown", never a stale sha.
+# A dirty tree corresponds to no commit, so it records the word `dirty` (read as unknown); a failing
+# `git status` counts as dirty. The value is a sha or `dirty`, so it needs no quoting beyond the pair
+# below. A failed write is a warning: it must never fail the bot's deploy.
+if ! TREE_STATUS=$(git status --porcelain 2>/dev/null) || [ -n "$TREE_STATUS" ]; then
+  REVISION_VALUE=dirty
+else
+  REVISION_VALUE=$TARGET_SHA
+fi
+if ! sudo -u warsaw-beer-bot bash -lc "printf '%s\n' '$REVISION_VALUE' > $APP/dist/REVISION.tmp && mv $APP/dist/REVISION.tmp $APP/dist/REVISION"; then
+  echo "WARNING: could not write $APP/dist/REVISION. The deploy continues; the data-agent will report revision null, and \`deployed --contains\` will answer unknown until the next deploy writes it." >&2
+fi
 sudo install -m 0644 deploy/warsaw-beer-bot.service /etc/systemd/system/warsaw-beer-bot.service
 sudo systemctl daemon-reload
 sudo systemctl enable warsaw-beer-bot

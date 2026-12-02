@@ -30,16 +30,19 @@ function rig(): Rig {
     'echo "sudo $*" >> "$CALL_LOG"',
     'case "$*" in',
     '  "systemctl restart warsaw-beer-bot") exit "$BOT_RESTART_EXIT" ;;',
+    '  "-u warsaw-beer-bot bash -lc printf"*) exit "$REVISION_WRITE_EXIT" ;;',
     '  "-n systemctl restart wbb-data-agent") exit "$AGENT_RESTART_EXIT" ;;',
     'esac',
   ].join('\n'));
   executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_CAT_EXIT"');
-  executable(join(bin, 'git'), `case "$1" in rev-parse) echo ${SHA} ;; esac`);
+  executable(join(bin, 'git'), `case "$1" in rev-parse) echo ${SHA} ;; status) printf '%s' "$GIT_STATUS" ;; esac`);
   executable(join(bin, 'journalctl'), 'exit 0');
   return { source, state: makeTempDirectory('wbb-agent-deploy-state-'), log, bin };
 }
 
-function deploy(r: Rig, stub: { unitInstalled: boolean; botRestartExit?: number; agentRestartExit?: number }) {
+function deploy(r: Rig, stub: {
+  unitInstalled: boolean; botRestartExit?: number; agentRestartExit?: number; dirtyTree?: boolean; revisionWriteExit?: number;
+}) {
   const res = spawnSync('bash', ['deploy/deploy.sh'], {
     cwd: r.source,
     encoding: 'utf8',
@@ -51,6 +54,8 @@ function deploy(r: Rig, stub: { unitInstalled: boolean; botRestartExit?: number;
       UNIT_CAT_EXIT: stub.unitInstalled ? '0' : '1',
       BOT_RESTART_EXIT: String(stub.botRestartExit ?? 0),
       AGENT_RESTART_EXIT: String(stub.agentRestartExit ?? 0),
+      GIT_STATUS: stub.dirtyTree ? ' M src/index.ts' : '',
+      REVISION_WRITE_EXIT: String(stub.revisionWriteExit ?? 0),
     },
   });
   const calls = readFileSync(r.log, 'utf8').split('\n').filter((l) => l !== '');
@@ -104,6 +109,58 @@ describe('deploy.sh and wbb-data-agent', () => {
     const res = deploy(rig(), { unitInstalled: true, botRestartExit: 7 });
     expect(res.code).toBe(7);
     expect(fromBotRestart(res.calls)).toEqual(['sudo systemctl restart warsaw-beer-bot']);
+  });
+});
+
+const REVISION_WARNING = 'WARNING: could not write /opt/warsaw-beer-bot/dist/REVISION. The deploy continues; the data-agent will report '
+  + 'revision null, and `deployed --contains` will answer unknown until the next deploy writes it.\n';
+
+/** What deploy.sh runs as the bot user to leave `value` in dist/REVISION: whole file or nothing. */
+const revisionWrite = (value: string) => 'sudo -u warsaw-beer-bot bash -lc '
+  + `printf '%s\\n' '${value}' > /opt/warsaw-beer-bot/dist/REVISION.tmp && mv /opt/warsaw-beer-bot/dist/REVISION.tmp /opt/warsaw-beer-bot/dist/REVISION`;
+
+const BUILD = 'sudo -u warsaw-beer-bot bash -lc cd /opt/warsaw-beer-bot && npm ci && npm run build && npm prune --omit=dev';
+
+/** The steps whose order matters, in the order they ran. */
+const keySteps = (calls: string[]) => calls.filter((c) => c === BUILD || c.startsWith('sudo -u warsaw-beer-bot bash -lc printf')
+  || c === 'sudo systemctl restart warsaw-beer-bot' || c.startsWith('record-deployed') || c === 'sudo -n systemctl restart wbb-data-agent');
+
+describe('deploy.sh writes dist/REVISION', () => {
+  it('writes the HEAD sha after the build, before the bot restarts, and the data-agent restarts last', () => {
+    const res = deploy(rig(), { unitInstalled: true });
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe('');
+    expect(keySteps(res.calls)).toEqual([
+      BUILD,
+      revisionWrite(SHA),
+      'sudo systemctl restart warsaw-beer-bot',
+      `record-deployed ${SHA}`,
+      'sudo -n systemctl restart wbb-data-agent',
+    ]);
+  });
+
+  it('a dirty working tree writes the word dirty, never the sha', () => {
+    const res = deploy(rig(), { unitInstalled: true, dirtyTree: true });
+    expect(keySteps(res.calls)).toEqual([
+      BUILD,
+      revisionWrite('dirty'),
+      'sudo systemctl restart warsaw-beer-bot',
+      'record-deployed ',
+      'sudo -n systemctl restart wbb-data-agent',
+    ]);
+  });
+
+  it('a failed write warns on stderr, keeps exit code 0 and still restarts the bot and the data-agent', () => {
+    const res = deploy(rig(), { unitInstalled: true, revisionWriteExit: 1 });
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe(REVISION_WARNING);
+    expect(keySteps(res.calls)).toEqual([
+      BUILD,
+      revisionWrite(SHA),
+      'sudo systemctl restart warsaw-beer-bot',
+      `record-deployed ${SHA}`,
+      'sudo -n systemctl restart wbb-data-agent',
+    ]);
   });
 });
 

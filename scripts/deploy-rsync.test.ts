@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'vitest';
 import {
   chmodSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -65,6 +66,9 @@ describe('deploy rsync payload', () => {
       write(join(source, path));
     }
     write(join(destination, 'tmp/stale.db'));
+    // The data-agent's revision marker from the previous deploy: rsync must remove it, so a deploy
+    // by any version of deploy.sh (one that never writes it, after a rollback) leaves no stale sha.
+    write(join(destination, 'dist/REVISION'), `${'a'.repeat(40)}\n`);
 
     executable(
       join(fakeBin, 'sudo'),
@@ -98,6 +102,7 @@ describe('deploy rsync payload', () => {
 
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
+    expect(existsSync(join(destination, 'dist/REVISION'))).toBe(false);
     expect(filesBelow(destination).sort()).toEqual([
       'deploy/README.md',
       'deploy/autodeploy.sh',
