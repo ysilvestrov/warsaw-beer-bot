@@ -52,7 +52,7 @@ cd "$(dirname "$0")/.."
 R="${WBB_HOST_ROOT:-}"
 UNIT=wbb-data-agent
 SVC_USER=wbb-data-agent
-ENV_FILE=/etc/warsaw-beer-bot/data-agent.env
+ENV_FILE=/etc/wbb-data-agent/data-agent.env
 STATE_DIR=/var/lib/wbb-data-agent
 BUDGET_FILE=$STATE_DIR/search-budget.json
 BOT_DB=/var/lib/warsaw-beer-bot/bot.db
@@ -134,7 +134,8 @@ env_value() {
     case "$line" in
       "$1="*) value=${line#"$1="} ;;
     esac
-  done <<< "$ENV_TEXT"
+  # A pipe from a forked builtin printf, not a here-string (which bash may back with a temp file).
+  done < <(printf '%s\n' "$ENV_TEXT")
   case "$value" in
     \"*\") value=${value#\"}; value=${value%\"} ;;
     \'*\') value=${value#\'}; value=${value%\'} ;;
@@ -144,7 +145,7 @@ env_value() {
 
 check_unit_active() {
   systemctl is-active --quiet "$UNIT" && return 0
-  REASON="systemctl is-active $UNIT is not 'active' — see: journalctl -u $UNIT -n 50"
+  REASON="$UNIT is not active — see: systemctl status $UNIT (a start skipped on ConditionPathExists=/opt/warsaw-beer-bot/dist/data-agent/index.js means the code is not deployed; \"start-limit-hit\" means it crashed 5 times in 300 s) and journalctl -u $UNIT -n 50"
   return 1
 }
 

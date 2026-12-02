@@ -12,13 +12,20 @@
 Description=Warsaw Beer Bot data-agent (read-only triage data service)
 Wants=network-online.target
 After=network-online.target warsaw-beer-bot.service
+# After a code rollback past the commit that ships the entry point the start is SKIPPED (no failure,
+# no restart loop); `systemctl restart` of such a unit is a successful no-op.
+ConditionPathExists=/opt/warsaw-beer-bot/dist/data-agent/index.js
+# Any other crash loop stops after 5 starts in 300 s and leaves the unit `failed` (start-limit-hit).
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=wbb-data-agent
 Group=wbb-data-agent
 WorkingDirectory=/opt/warsaw-beer-bot
-EnvironmentFile=/etc/warsaw-beer-bot/data-agent.env
+# Its own directory: deploy.sh re-owns everything under /etc/warsaw-beer-bot to the bot's user.
+EnvironmentFile=/etc/wbb-data-agent/data-agent.env
 Environment=NODE_ENV=production
 ExecStart=/usr/bin/node /opt/warsaw-beer-bot/dist/data-agent/index.js
 StateDirectory=wbb-data-agent

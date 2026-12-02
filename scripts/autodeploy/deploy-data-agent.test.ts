@@ -1,7 +1,7 @@
 import { makeTempDirectory } from '../test-temp';
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /**
@@ -118,8 +118,30 @@ describe('the wbb-data-agent unit and its sudoers rule', () => {
       'Description=Warsaw Beer Bot data-agent (read-only triage data service)',
       'Wants=network-online.target',
       'After=network-online.target warsaw-beer-bot.service',
+      // After a code rollback past the commit that ships it, the unit is skipped, not failed every 5 s.
+      'ConditionPathExists=/opt/warsaw-beer-bot/dist/data-agent/index.js',
+      // Any other crash loop ends in `failed` instead of looping forever.
+      'StartLimitIntervalSec=300',
+      'StartLimitBurst=5',
     ]);
     expect(readFileSync(join(REPO_ROOT, 'deploy/warsaw-beer-bot.service'), 'utf8')).not.toContain('wbb-data-agent');
+  });
+
+  it('reads its env file from its own directory, outside the one deploy.sh re-owns to the bot', () => {
+    expect(unitSection(unit, 'Service').filter((l) => /^(EnvironmentFile|Restart|RestartSec)=/.test(l))).toEqual([
+      'EnvironmentFile=/etc/wbb-data-agent/data-agent.env',
+      'Restart=on-failure',
+      'RestartSec=5',
+    ]);
+  });
+
+  it('no file under deploy/ or scripts/ still names the old env file path', () => {
+    // Built from parts so this file does not name it either.
+    const old = ['', 'etc', 'warsaw-beer-bot', 'data-agent.env'].join('/');
+    const files = ['deploy', 'scripts'].flatMap((dir) => readdirSync(join(REPO_ROOT, dir), { recursive: true, withFileTypes: true })
+      .filter((e) => e.isFile())
+      .map((e) => join(e.parentPath, e.name)));
+    expect(files.filter((f) => readFileSync(f, 'utf8').includes(old))).toEqual([]);
   });
 
   it('runs as its own user, read-only outside its state directory', () => {

@@ -9,7 +9,9 @@
 # Steps, each idempotent and each saying what it did or that it was already done:
 #   1. refuses unless /opt/warsaw-beer-bot/dist/data-agent/index.js exists (deploy first);
 #   2. creates the system user and group wbb-data-agent (no home, no login shell) if missing;
-#   3. checks /etc/warsaw-beer-bot/data-agent.env: a regular file, owner wbb-data-agent, mode 600.
+#   3. creates /etc/wbb-data-agent (root, 0755) if missing, refusing one with another owner or mode — not
+#      /etc/warsaw-beer-bot, which deploy.sh re-owns to the bot's user on every deploy; then checks
+#      /etc/wbb-data-agent/data-agent.env: a regular file, owner wbb-data-agent, mode 600.
 #      Missing: prints how to create it from deploy/data-agent.env.example and exits 1 — this
 #      script never writes secrets;
 #   4. installs /etc/sudoers.d/wbb-data-agent (checked with `visudo -cf` under a name sudo ignores,
@@ -33,7 +35,8 @@ cd "$(dirname "$0")/.."
 SVC_USER=wbb-data-agent
 UNIT=wbb-data-agent
 ENTRY=/opt/warsaw-beer-bot/dist/data-agent/index.js
-ENV_FILE=/etc/warsaw-beer-bot/data-agent.env
+ENV_DIR=/etc/wbb-data-agent
+ENV_FILE=$ENV_DIR/data-agent.env
 UNIT_FILE=/etc/systemd/system/wbb-data-agent.service
 SUDOERS=/etc/sudoers.d/wbb-data-agent
 # sudo skips files in /etc/sudoers.d whose names contain a '.', so a half-checked copy is never live.
@@ -61,7 +64,24 @@ else
   echo "user $SVC_USER: created (system user, group $SVC_USER, no home, nologin)"
 fi
 
-# 3. The env file: the human writes it; this only checks it.
+# 3. The env file's own directory (root, 0755: nobody else may swap the file), then the file: the human
+# writes it; this only checks it.
+if [ -L "$R$ENV_DIR" ] || { [ -e "$R$ENV_DIR" ] && [ ! -d "$R$ENV_DIR" ]; }; then
+  echo "ERROR: $ENV_DIR exists and is not a directory (a symlink or something else) — replace it with a directory. Nothing else was changed." >&2
+  exit 1
+fi
+if [ -d "$R$ENV_DIR" ]; then
+  dir_stat=$(stat -c '%U %a' "$R$ENV_DIR")
+  if [ "$dir_stat" != "root 755" ]; then
+    echo "ERROR: $ENV_DIR is '$dir_stat' (owner mode); it must be 'root 755':" >&2
+    echo "  sudo chown root:root $ENV_DIR && sudo chmod 755 $ENV_DIR" >&2
+    exit 1
+  fi
+  echo "env dir: $ENV_DIR already exists (root, 0755)"
+else
+  install -d -m 0755 "${OWNER[@]}" "$R$ENV_DIR"
+  echo "env dir: created $ENV_DIR (root, 0755)"
+fi
 if [ ! -e "$R$ENV_FILE" ] && [ ! -L "$R$ENV_FILE" ]; then
   cat >&2 <<EOF
 ERROR: $ENV_FILE does not exist. Create it from the example (this script never writes secrets):

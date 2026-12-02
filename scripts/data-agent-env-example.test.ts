@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { DATA_AGENT_ENV_KEYS } from '../src/data-agent/env';
 
 /**
- * deploy/data-agent.env.example is what the human copies to /etc/warsaw-beer-bot/data-agent.env.
+ * deploy/data-agent.env.example is what the human copies to /etc/wbb-data-agent/data-agent.env.
  * It must name every key the schema reads (a key missing from the example is a key the host never
  * sets) and nothing the schema ignores (a key there would look like a setting and do nothing).
  * The key list itself is pinned once, in src/data-agent/env.test.ts; this compares the two sources.

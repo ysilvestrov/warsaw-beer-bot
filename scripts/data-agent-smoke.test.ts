@@ -28,15 +28,15 @@ function rig(): Rig {
   const tmp = makeTempDirectory('wbb-smoke-tmp-');
   const log = join(bin, 'calls.log');
   writeFileSync(log, '');
-  mkdirSync(join(root, 'etc/warsaw-beer-bot'), { recursive: true });
-  writeFileSync(join(root, 'etc/warsaw-beer-bot/data-agent.env'),
+  mkdirSync(join(root, 'etc/wbb-data-agent'), { recursive: true });
+  writeFileSync(join(root, 'etc/wbb-data-agent/data-agent.env'),
     `DATA_AGENT_TOKEN=${TOKEN}\nDATA_AGENT_PUBLIC_URL="${PUBLIC}"\nDATA_AGENT_PORT=3111\nDATABASE_PATH=/var/lib/warsaw-beer-bot/bot.db\n`);
   mkdirSync(join(root, 'var/lib/warsaw-beer-bot'), { recursive: true });
   writeFileSync(join(root, 'var/lib/warsaw-beer-bot/bot.db'), 'db');
   chmodSync(join(root, 'var/lib/warsaw-beer-bot/bot.db'), 0o444);
   mkdirSync(join(root, 'var/lib/wbb-data-agent/verdicts'), { recursive: true });
 
-  executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit 0');
+  executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_ACTIVE_EXIT"');
   executable(join(bin, 'pgrep'), 'echo 1');
   executable(join(bin, 'sudo'), 'if [ "$1" = -u ]; then shift 2; fi\nexec "$@"');
   executable(join(bin, 'sqlite3'), 'echo beers');
@@ -76,7 +76,7 @@ function rig(): Rig {
   return { root, bin, tmp, log };
 }
 
-function smoke(r: Rig, args: string[] = [], stub: { localHealthz?: string; searchStep?: number } = {}) {
+function smoke(r: Rig, args: string[] = [], stub: { localHealthz?: string; searchStep?: number; unitActive?: boolean } = {}) {
   const res = spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf8',
     env: {
@@ -87,6 +87,7 @@ function smoke(r: Rig, args: string[] = [], stub: { localHealthz?: string; searc
       CALL_LOG: r.log,
       EXPECTED_TOKEN: TOKEN,
       LOCAL_HEALTHZ: stub.localHealthz ?? '200',
+      UNIT_ACTIVE_EXIT: stub.unitActive ?? true ? '0' : '3',
       SEARCH_STEP: String(stub.searchStep ?? 1),
       // The operator's own shell may carry these; the stubs must see only what the script sets.
       DATA_AGENT_URL: '',
@@ -172,6 +173,14 @@ describe('scripts/data-agent-smoke.sh', () => {
       ...TAIL(r),
       '1 check(s) failed',
     ]);
+  });
+
+  test('an inactive unit fails with the status hint and names the entry-point condition', () => {
+    const res = smoke(rig(), [], { unitActive: false });
+    expect(res.code).toBe(1);
+    expect(lines(res.stdout)[0]).toBe('FAIL unit-active: wbb-data-agent is not active — see: systemctl status wbb-data-agent '
+      + '(a start skipped on ConditionPathExists=/opt/warsaw-beer-bot/dist/data-agent/index.js means the code is not deployed; '
+      + '"start-limit-hit" means it crashed 5 times in 300 s) and journalctl -u wbb-data-agent -n 50');
   });
 
   test('a search that moves used.search by 2 fails the budget check with both counts', () => {

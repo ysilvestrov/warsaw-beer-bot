@@ -30,15 +30,18 @@ function rig(host: { deployed?: boolean; envFile?: boolean } = {}): Rig {
     writeFileSync(join(root, 'opt/warsaw-beer-bot/dist/data-agent/index.js'), '');
   }
   if (host.envFile ?? true) {
-    mkdirSync(join(root, 'etc/warsaw-beer-bot'), { recursive: true });
-    writeFileSync(join(root, 'etc/warsaw-beer-bot/data-agent.env'), 'DATA_AGENT_TOKEN=secret\nDATA_AGENT_PORT=3111\n');
+    mkdirSync(join(root, 'etc/wbb-data-agent'), { recursive: true });
+    writeFileSync(join(root, 'etc/wbb-data-agent/data-agent.env'), 'DATA_AGENT_TOKEN=secret\nDATA_AGENT_PORT=3111\n');
   }
   executable(join(bin, 'id'), [
     'if [ "$#" -eq 2 ] && [ "$2" = wbb-data-agent ]; then echo "id $*" >> "$CALL_LOG"; exit "$USER_EXISTS_EXIT"; fi',
     'exec /usr/bin/id "$@"',
   ].join('\n'));
   executable(join(bin, 'useradd'), 'echo "useradd $*" >> "$CALL_LOG"');
-  executable(join(bin, 'stat'), '[ -e "${!#}" ] || exit 1\necho "$STAT_OUT"');
+  executable(join(bin, 'stat'), [
+    '[ -e "${!#}" ] || exit 1',
+    'case "${!#}" in */data-agent.env) echo "$STAT_OUT" ;; *) echo "$DIR_STAT_OUT" ;; esac',
+  ].join('\n'));
   executable(join(bin, 'visudo'), 'echo "visudo $*" >> "$CALL_LOG"\nexit "$VISUDO_EXIT"');
   executable(join(bin, 'systemctl'), [
     'echo "systemctl $*" >> "$CALL_LOG"',
@@ -47,7 +50,7 @@ function rig(host: { deployed?: boolean; envFile?: boolean } = {}): Rig {
   return { root, bin, log };
 }
 
-function install(r: Rig, stub: { userExists?: boolean; stat?: string; visudoExit?: number; active?: boolean } = {}) {
+function install(r: Rig, stub: { userExists?: boolean; stat?: string; dirStat?: string; visudoExit?: number; active?: boolean } = {}) {
   writeFileSync(r.log, '');
   const res = spawnSync('bash', [SCRIPT], {
     encoding: 'utf8',
@@ -58,6 +61,7 @@ function install(r: Rig, stub: { userExists?: boolean; stat?: string; visudoExit
       CALL_LOG: r.log,
       USER_EXISTS_EXIT: stub.userExists ?? true ? '0' : '1',
       STAT_OUT: stub.stat ?? 'wbb-data-agent 600',
+      DIR_STAT_OUT: stub.dirStat ?? 'root 755',
       VISUDO_EXIT: String(stub.visudoExit ?? 0),
       ACTIVE_EXIT: stub.active ? '0' : '3',
     },
@@ -93,23 +97,37 @@ describe('deploy/install-data-agent.sh', () => {
       'useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin wbb-data-agent',
     ]);
     expect(res.stderr).toBe([
-      'ERROR: /etc/warsaw-beer-bot/data-agent.env does not exist. Create it from the example (this script never writes secrets):',
+      'ERROR: /etc/wbb-data-agent/data-agent.env does not exist. Create it from the example (this script never writes secrets):',
       '',
-      '  sudo install -m 600 -o wbb-data-agent -g wbb-data-agent deploy/data-agent.env.example /etc/warsaw-beer-bot/data-agent.env',
-      '  sudoedit /etc/warsaw-beer-bot/data-agent.env      # DATA_AGENT_TOKEN (openssl rand -hex 32), DATA_AGENT_PUBLIC_URL, search keys',
+      '  sudo install -m 600 -o wbb-data-agent -g wbb-data-agent deploy/data-agent.env.example /etc/wbb-data-agent/data-agent.env',
+      '  sudoedit /etc/wbb-data-agent/data-agent.env      # DATA_AGENT_TOKEN (openssl rand -hex 32), DATA_AGENT_PUBLIC_URL, search keys',
       '',
       'then re-run: sudo bash deploy/install-data-agent.sh',
       '',
     ].join('\n'));
-    expect(existsSync(join(r.root, 'etc/warsaw-beer-bot/data-agent.env'))).toBe(false);
+    expect({
+      dir: statSync(join(r.root, 'etc/wbb-data-agent')).isDirectory(),
+      dirMode: statSync(join(r.root, 'etc/wbb-data-agent')).mode & 0o777,
+      file: existsSync(join(r.root, 'etc/wbb-data-agent/data-agent.env')),
+    }).toEqual({ dir: true, dirMode: 0o755, file: false });
+    expect(res.stdout.split('\n')[2]).toBe('env dir: created /etc/wbb-data-agent (root, 0755)');
+  });
+
+  test.each(['wbb-data-agent 755', 'root 775'])('refuses an env directory that is %j, before looking at the file', (dirStat) => {
+    const r = rig();
+    const res = install(r, { dirStat });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe(`ERROR: /etc/wbb-data-agent is '${dirStat}' (owner mode); it must be 'root 755':\n`
+      + '  sudo chown root:root /etc/wbb-data-agent && sudo chmod 755 /etc/wbb-data-agent\n');
+    expect(res.calls).toEqual(['id -u wbb-data-agent']);
   });
 
   test.each(['root 600', 'wbb-data-agent 640'])('refuses an env file that is %j, before sudoers or the unit', (stat) => {
     const r = rig();
     const res = install(r, { stat });
     expect(res.code).toBe(1);
-    expect(res.stderr).toBe(`ERROR: /etc/warsaw-beer-bot/data-agent.env is '${stat}' (owner mode); it must be 'wbb-data-agent 600':\n`
-      + '  sudo chown wbb-data-agent:wbb-data-agent /etc/warsaw-beer-bot/data-agent.env && sudo chmod 600 /etc/warsaw-beer-bot/data-agent.env\n');
+    expect(res.stderr).toBe(`ERROR: /etc/wbb-data-agent/data-agent.env is '${stat}' (owner mode); it must be 'wbb-data-agent 600':\n`
+      + '  sudo chown wbb-data-agent:wbb-data-agent /etc/wbb-data-agent/data-agent.env && sudo chmod 600 /etc/wbb-data-agent/data-agent.env\n');
     expect(res.calls).toEqual(['id -u wbb-data-agent']);
     expect(existsSync(join(r.root, 'etc/sudoers.d'))).toBe(false);
   });
@@ -128,7 +146,8 @@ describe('deploy/install-data-agent.sh', () => {
     expect(res.stdout).toBe([
       'entry point: /opt/warsaw-beer-bot/dist/data-agent/index.js exists',
       'user wbb-data-agent: already exists',
-      'env file: /etc/warsaw-beer-bot/data-agent.env is owned by wbb-data-agent, mode 600',
+      'env dir: /etc/wbb-data-agent already exists (root, 0755)',
+      'env file: /etc/wbb-data-agent/data-agent.env is owned by wbb-data-agent, mode 600',
       'sudoers: installed /etc/sudoers.d/wbb-data-agent',
       'unit: installed /etc/systemd/system/wbb-data-agent.service',
       'systemd: daemon-reload done',
@@ -161,7 +180,7 @@ describe('deploy/install-data-agent.sh', () => {
       'systemctl is-active --quiet wbb-data-agent',
       'systemctl enable wbb-data-agent',
     ]);
-    expect(res.stdout.split('\n').slice(3, 7)).toEqual([
+    expect(res.stdout.split('\n').slice(4, 8)).toEqual([
       'sudoers: /etc/sudoers.d/wbb-data-agent already up to date',
       'unit: /etc/systemd/system/wbb-data-agent.service already up to date',
       'systemd: daemon-reload done',

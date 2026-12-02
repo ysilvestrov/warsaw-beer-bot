@@ -92,6 +92,8 @@ sudo systemctl restart warsaw-beer-bot
 # code here, but it can never fail the bot's deploy: a failed restart is a warning and the exit
 # code stays what it would have been without this step. Not installed yet: nothing to do.
 # `sudo -n`: the only rule is /etc/sudoers.d/wbb-data-agent; never wait on a password prompt here.
+# After a rollback past the commit that ships dist/data-agent/, the unit's ConditionPathExists fails and
+# `systemctl restart` is a successful no-op (the start is skipped, not failed): no warning then.
 if systemctl cat wbb-data-agent.service >/dev/null 2>&1; then
   if ! sudo -n systemctl restart wbb-data-agent; then
     echo "WARNING: wbb-data-agent.service did not restart (sudo -n systemctl restart wbb-data-agent failed). The bot's deploy is unaffected; the data-agent may be down or still running the previous code. Check: journalctl -u wbb-data-agent -n 50" >&2
