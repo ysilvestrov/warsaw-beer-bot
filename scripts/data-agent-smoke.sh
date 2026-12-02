@@ -62,6 +62,19 @@ STATE_DIR=/var/lib/wbb-data-agent
 BUDGET_FILE=$STATE_DIR/search-budget.json
 BOT_DB=/var/lib/warsaw-beer-bot/bot.db
 
+# Whether stdin is a terminal (sudo can then ask for a password there). Tests stub it: under
+# WBB_HOST_ROOT a file `.stdin-tty` in the root means "yes".
+stdin_is_terminal() {
+  if [ -n "$R" ]; then [ -e "$R/.stdin-tty" ]; else [ -t 0 ]; fi
+}
+
+# Every check below runs commands through `sudo -u $SVC_USER`. Without a password-less sudo and without a
+# terminal to type one in, they would all fail as if the service were down: say what is missing instead.
+if ! sudo -n -u "$SVC_USER" true 2> /dev/null && ! stdin_is_terminal; then
+  echo "cannot run: this script needs sudo -u $SVC_USER, and sudo wants a password — run it in a terminal" >&2
+  exit 2
+fi
+
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/wbb-data-agent-smoke.XXXXXX")
 FAILED=0
 REASON=""
@@ -269,6 +282,10 @@ check_public_url() {
 }
 
 check_snapshot() {
+  if [ ! -f node_modules/@a2a-js/sdk/package.json ]; then
+    REASON="the checkout has no dependencies installed — run npm ci"
+    return 1
+  fi
   if ! cli snapshot snapshot --out "$WORK/snapshot.db"; then
     REASON="data-agent snapshot failed (see $WORK/snapshot.err)"
     return 1

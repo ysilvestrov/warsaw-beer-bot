@@ -1,7 +1,7 @@
 import { makeTempDirectory } from './test-temp';
 import { describe, expect, test } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /**
@@ -39,7 +39,12 @@ function rig(envText: string = ENV_TEXT): Rig {
   executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_ACTIVE_EXIT"');
   executable(join(bin, 'pgrep'), 'echo 1');
   // Logs its argv with the fixture root taken off, so the log shows the host paths the script names.
-  executable(join(bin, 'sudo'), 'echo "sudo ${*//$WBB_HOST_ROOT/}" >> "$CALL_LOG"\nif [ "$1" = -u ]; then shift 2; fi\nexec "$@"');
+  executable(join(bin, 'sudo'), [
+    'echo "sudo ${*//$WBB_HOST_ROOT/}" >> "$CALL_LOG"',
+    'if [ "$1" = -n ]; then shift; [ "${SUDO_NEEDS_PASSWORD:-0}" = 1 ] && exit 1; fi',
+    'if [ "$1" = -u ]; then shift 2; fi',
+    'exec "$@"',
+  ].join('\n'));
   executable(join(bin, 'sqlite3'), 'echo beers');
   executable(join(bin, 'curl'), [
     'url=${!#}',
@@ -79,8 +84,11 @@ function rig(envText: string = ENV_TEXT): Rig {
   return { root, bin, tmp, log };
 }
 
-function smoke(r: Rig, args: string[] = [], stub: { localHealthz?: string; searchStep?: number | 'bad'; unitActive?: boolean } = {}) {
-  const res = spawnSync('bash', [SCRIPT, ...args], {
+interface SmokeStub { localHealthz?: string; searchStep?: number | 'bad'; unitActive?: boolean; sudoNeedsPassword?: boolean; terminal?: boolean; script?: string }
+
+function smoke(r: Rig, args: string[] = [], stub: SmokeStub = {}) {
+  if (stub.terminal) writeFileSync(join(r.root, '.stdin-tty'), '');
+  const res = spawnSync('bash', [stub.script ?? SCRIPT, ...args], {
     encoding: 'utf8',
     env: {
       ...process.env,
@@ -92,6 +100,7 @@ function smoke(r: Rig, args: string[] = [], stub: { localHealthz?: string; searc
       LOCAL_HEALTHZ: stub.localHealthz ?? '200',
       UNIT_ACTIVE_EXIT: stub.unitActive ?? true ? '0' : '3',
       SEARCH_STEP: String(stub.searchStep ?? 1),
+      SUDO_NEEDS_PASSWORD: stub.sudoNeedsPassword ? '1' : '0',
       // The operator's own shell may carry these; the stubs must see only what the script sets.
       DATA_AGENT_URL: '',
       DATA_AGENT_TOKEN: '',
@@ -293,5 +302,57 @@ describe('scripts/data-agent-smoke.sh', () => {
     const res = smoke(rig(), args);
     expect(res.code).toBe(2);
     expect(res.stdout).toBe('');
+  });
+
+  test('a plain run starts by asking sudo, without a password prompt, whether the service user is reachable', () => {
+    const res = smoke(rig());
+    expect(res.calls[0]).toBe('sudo -n -u wbb-data-agent true');
+  });
+
+  test('sudo wanting a password with no terminal is one "cannot run" line on stderr, exit 2, and nothing is run or reported as FAIL', () => {
+    const res = smoke(rig(), [], { sudoNeedsPassword: true });
+    expect(res.code).toBe(2);
+    expect(res.stdout).toBe('');
+    expect(res.stderr).toBe('cannot run: this script needs sudo -u wbb-data-agent, and sudo wants a password — run it in a terminal\n');
+    expect(res.calls).toEqual(['sudo -n -u wbb-data-agent true']);
+  });
+
+  test('sudo wanting a password WITH a terminal runs as before: sudo will ask there', () => {
+    const r = rig();
+    const res = smoke(r, [], { sudoNeedsPassword: true, terminal: true });
+    expect(res.code).toBe(0);
+    expect(lines(res.stdout)).toEqual([...BASE_OK, ...ALL_SKIPPED, ...TAIL(r), 'all checks passed']);
+    expect(res.stderr).toBe('');
+  });
+
+  test('a checkout without node_modules/@a2a-js/sdk fails snapshot with "run npm ci"; the dependent checks report as before; the client is never called', () => {
+    const r = rig();
+    const checkout = makeTempDirectory('wbb-smoke-checkout-');
+    mkdirSync(join(checkout, 'scripts'), { recursive: true });
+    copyFileSync(SCRIPT, join(checkout, 'scripts/data-agent-smoke.sh'));
+    const res = smoke(r, [], { script: join(checkout, 'scripts/data-agent-smoke.sh') });
+    expect(res.code).toBe(1);
+    expect(lines(res.stdout)).toEqual([
+      ...BASE_OK.slice(0, 8),
+      'FAIL snapshot: the checkout has no dependencies installed — run npm ci',
+      'FAIL snapshot-tables: no snapshot to inspect',
+      'FAIL replay-links: no snapshot to replay',
+      ...ALL_SKIPPED,
+      ...TAIL(r),
+      '3 check(s) failed',
+    ]);
+    expect(res.calls.filter((c) => c.startsWith('npm '))).toEqual([]);
+  });
+
+  test('a checkout WITH the SDK installed snapshots as before', () => {
+    const r = rig();
+    const checkout = makeTempDirectory('wbb-smoke-checkout-');
+    mkdirSync(join(checkout, 'scripts'), { recursive: true });
+    mkdirSync(join(checkout, 'node_modules/@a2a-js/sdk'), { recursive: true });
+    writeFileSync(join(checkout, 'node_modules/@a2a-js/sdk/package.json'), '{}');
+    copyFileSync(SCRIPT, join(checkout, 'scripts/data-agent-smoke.sh'));
+    const res = smoke(r, [], { script: join(checkout, 'scripts/data-agent-smoke.sh') });
+    expect(res.code).toBe(0);
+    expect(res.calls.filter((c) => c.startsWith('npm data-agent'))).toEqual([`npm data-agent snapshot url=${PUBLIC} token=match`]);
   });
 });

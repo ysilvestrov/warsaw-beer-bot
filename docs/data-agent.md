@@ -81,6 +81,10 @@ wbb-data-agent` і умова `ConditionPathExists`); рівно один про
 `hydrate` знайденого bid; з `--issue` — `closeout` і порожня сторінка `adjudicate`, яка не змінює файл
 бюджету. Тимчасові файли лишаються в теці, яку він називає наприкінці; він нічого не видаляє, не
 запускає й не зупиняє юнітів і не друкує токен.
+Якщо `sudo -n -u wbb-data-agent true` просить пароль, а stdin не термінал, скрипт друкує в stderr один
+рядок `cannot run: … run it in a terminal` і виходить з кодом 2 без жодного `FAIL`. Якщо в чекауті немає
+`node_modules/@a2a-js/sdk`, перевірка `snapshot` звітує `FAIL snapshot: the checkout has no dependencies
+installed — run npm ci`, а не «службу не видно».
 
 Старт data-agent при зупиненому боті smoke-тест не пробує (він не зупиняє бота) — лише друкує команди
 для вікна обслуговування; див. «Перевірити на хості» в §9.
