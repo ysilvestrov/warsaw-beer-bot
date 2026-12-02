@@ -85,14 +85,26 @@ wbb-data-agent` і умова `ConditionPathExists`); рівно один про
 Старт data-agent при зупиненому боті smoke-тест не пробує (він не зупиняє бота) — лише друкує команди
 для вікна обслуговування; див. «Перевірити на хості» в §9.
 
+**Необов'язкова перевірка у вікно обслуговування** — рекомендовано один раз до стадії 2. Smoke-тест
+друкує її так:
+
+```
+not checked here (it would need the bot stopped): the data-agent starting while the bot is stopped.
+  In a maintenance window: sudo systemctl stop warsaw-beer-bot; sudo systemctl restart wbb-data-agent;
+  systemctl is-active wbb-data-agent; curl -s http://127.0.0.1:<DATA_AGENT_PORT>/healthz; sudo systemctl start warsaw-beer-bot
+```
+
+Очікувано: `active` і `{"ok":true}` при зупиненому боті; потім бот запускається знову.
+
 Токен ніде, крім env-файлу й network secret, не живе: не комітити, не вставляти в чат чи issue.
 
 ## 3. Конфігурація
 
 Env-файл: `/etc/wbb-data-agent/data-agent.env`, власник `wbb-data-agent:wbb-data-agent`, режим 600;
 тека `/etc/wbb-data-agent` — root, 0755. Зразок з коментарями: `deploy/data-agent.env.example`.
-Схема — `src/data-agent/env.ts`; помилка в будь-якому ключі — сервіс не стартує (код 1, у журналі
-`data-agent: failed to start`). Після зміни файлу: `sudo systemctl restart wbb-data-agent`.
+Схема — `src/data-agent/env.ts`; помилка в будь-якому ключі — сервіс не стартує: оточення
+розбирається на верхньому рівні модуля ще до появи логера, тож у журналі — неперехоплений `ZodError`,
+що називає ключ (значення не друкується), і код 1. Після зміни файлу: `sudo systemctl restart wbb-data-agent`.
 
 | Ключ | Типово | Межі | Що означає |
 |---|---|---|---|
@@ -155,8 +167,12 @@ Env-файл: `/etc/wbb-data-agent/data-agent.env`, власник `wbb-data-age
 одного — відмова `budget_exhausted` без жодного виклику. Перед кожним рядком: далі лише якщо
 лишається ≥ K + 1 (рядок і закривна канарка). Посеред рядка: поки лишається ≤ 1 слот, пошук рядка
 відмовляється ще до gate — останній слот належить закривній канарці. Рядок, під час якого gate
-(або цей запобіжник) відмовив, у файл не йде, і курсор лишається перед ним. `replay:issue` на
-боці клієнта тримає ті самі правила з `budgetRemaining.search` з останньої відповіді.
+(або цей запобіжник) відмовив, у файл не йде, і курсор лишається перед ним.
+
+`replay:issue` на боці клієнта **наперед себе не розмірює**: він тримає лише правила перед рядком
+(≥ K + 1) і посеред рядка (≤ 1 — відмова до сервера), за `budgetRemaining.search` з останньої
+відповіді (K = `--calls-per-row`, типово 8). Тому перед запуском викликач сам переконується, що
+`search` ≥ K + 2; інакше прогін витратить дві канарки й не доведе нічого (`probed: 0`).
 
 **Найгірші числа за типових значень:** 300 gate-викликів на добу ≤ 600 HTTP-запитів; клас
 `search` ≤ 210; `adjudicate` гарантовано ≥ 90, до 300, якщо `search` нічого не взяв. Одна сторінка
@@ -170,9 +186,12 @@ Env-файл: `/etc/wbb-data-agent/data-agent.env`, власник `wbb-data-age
 
 ```bash
 export DATA_AGENT_URL=<DATA_AGENT_PUBLIC_URL>   # той самий origin, що в env-файлі сервісу
-export DATA_AGENT_TOKEN=<токен>                 # лише на хості; у хмарі його підставляє проксі
+read -rs DATA_AGENT_TOKEN && export DATA_AGENT_TOKEN   # лише на хості; у хмарі токен підставляє проксі
 npm run -s data-agent -- <команда> …
 ```
+
+`read -rs` читає токен без відлуння й без запису в історію shell (`export DATA_AGENT_TOKEN=<токен>`
+лишив би його в історії).
 
 - `-s` обов'язковий: без нього npm друкує свої рядки в stdout.
 - **Stdout — рівно один рядок JSON або нічого.** Діагностика — лише в stderr.
@@ -185,7 +204,7 @@ npm run -s data-agent -- <команда> …
 
 | Команда | Stdout при коді 0 |
 |---|---|
-| `npm run -s data-agent -- snapshot --out <file>` | `{"bytes":…,"sha256":"…","schemaVersion":…,"reused":…,"builtAt":"…"}` |
+| `npm run -s data-agent -- snapshot --out <file>` | `{"bytes":…,"sha256":"…","fileSha256":"…","schemaVersion":…,"reused":…,"builtAt":"…"}` (`reused` і `builtAt` — лише коли сервер їх надіслав) |
 | `npm run -s data-agent -- search --query <text>` | `{"results":[…],"budgetRemaining":{"search":…,"adjudicate":…}}` |
 | `npm run -s data-agent -- hydrate --bids <n,n,...>` | `{"beers":[[bid, beer \| null], …],"budgetRemaining":{…}}` |
 | `npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]` | відповідь `adjudicate` (нижче) |
@@ -194,8 +213,9 @@ npm run -s data-agent -- <команда> …
 Подробиці:
 
 - **`snapshot`.** Клієнт завантажує gzip, звіряє `sha256` **до** запису, розпаковує й атомарно
-  пише `--out`. `bytes` — розмір розпакованого файлу; `sha256` — хеш **завантаженого gzip**, а не
-  розпакованого файлу (файли реплею хешують розпакований). `reused: true` — сервер віддав зліпок,
+  пише `--out`. `bytes` — розмір розпакованого файлу; `sha256` — хеш **завантаженого gzip**;
+  `fileSha256` — хеш **записаного у `--out`** розпакованого файлу. Саме `fileSha256` кожен файл
+  реплею називає `snapshotSha256`: за ним доказ прив'язується до цього зліпка. `reused: true` — сервер віддав зліпок,
   зібраний раніше; `builtAt` — коли дані прочитано з прод-БД (за ним видно вік). Примусово
   свіжого зліпка немає свідомо: молодший за `DATA_AGENT_SNAPSHOT_REUSE_SECONDS` (типово 300 с)
   повертається той самий. Потрібні дані, новіші за `builtAt`, — дочекайся кінця вікна.
@@ -252,6 +272,8 @@ npm run -s data-agent -- <команда> …
 | у відповіді бракує поля, яке тут названо | розбіжність версій: не вважати виконаним; зупинитися й повідомити |
 | `search` 0, порожній `results` | не висновок про відсутність; для `hydrate`: відсутній bid — немає надійного запису, `null` — такого bid немає |
 | `closeout` 0 | закривати issue лише при `ready: true`; після закриття — `closeout` ще раз і опублікувати результат |
+| `closeout` 0, `rows: []` і `ready: true` | не закривати: `inspectOrphanIssue` каже «готово» і для порожнього набору рядків. Перевірити номер issue й мітку `orphan-triage`; коментар і `agent:needs-human` |
+| `adjudicate` 0, `verdictId` не null (стадії 1–2) | одразу передати людині `verdictId` і `probedAt`: вікно застосування — 4 години від `probedAt` (§7). Що застосовано, видно в `closeout`: рядок стає `rescued` або `blocked` з причиною `unrescued replay is not a closeout disposition` |
 | 2 | виправити виклик; ніколи не повторювати без змін |
 | 10 | сервер не прийняв форму (розбіжність версій або `--limit` > 200): виправити, не повторювати |
 | 11 | skill зайнятий — можливо, твій власний `adjudicate` після дедлайну клієнта. Чекати ≥ 1 хв, не більше 3 повторів; `adjudicate` — з тим самим курсором |
@@ -267,9 +289,17 @@ npm run -s data-agent -- <команда> …
 | `replay:diff` 3 | є зміни: усі рядки `changed …`/`only in …` зі stderr — у PR |
 | `replay:diff` 1 | доказу немає (різні зліпки, один коміт, не той файл) |
 | `replay:issue` 0 | цитувати `counts` і `stoppedBy`; `no row was probed` у stderr — доказу немає |
-| `replay:issue` 10–15 | як для `data-agent` вище; `{"canaryFailed":true}` з кодом 14 — канарка повернула порожньо, вердиктів немає |
-| `replay:issue-diff` 0 | цитувати `paired` поруч із `newlyRescued`; `nothing was paired` у stderr — доказу немає |
+| `replay:issue` 10–15 | як для `data-agent` вище; `{"canaryFailed":true}` з кодом 14 — канарка повернула порожньо, вердиктів немає. Відмова на **закривній** канарці (напр. 13) теж відкидає весь прогін: файлу немає, хоча слоти вже витрачено |
+| `replay:issue-diff` 0 | цитувати `paired` поруч із `newlyRescued`; `nothing was paired` у stderr — доказу немає. Непорожній `rescueMoved` — `main` і гілка знайшли для рядка **різне** пиво: пояснити в PR. Попередження про 6 годин — повторити обидва прогони ближче в часі або назвати розрив у PR |
 | `replay:issue-diff` 1 | доказу немає (різні зліпки, різні issue, один коміт, не той файл) |
+
+### 5.5 Чого PR 1б ще не дає
+
+Дві діри, які має закрити стадія 2. **Сервіс не каже, яку ревізію коду він виконує**: `adjudicate`
+пробує задеплоєним кодом, але чи задеплоєно вже фікс, із відповіді не видно. Тому нічого не може
+запускати `adjudicate` для фіксу, доки людина не підтвердила деплой; показати ревізію (у `/healthz` і
+у відповіді `adjudicate`) — перша задача наступного PR. **Щоденний звіт юніта не бачить**: падіння
+data-agent видно лише в попередженні деплою й у журналі.
 
 ## 6. Доказ реплею
 
@@ -300,16 +330,38 @@ npm run -s replay:issue -- --snapshot "$EVID/snapshot.db" --issue <n> --out "$EV
 npm run -s replay:issue-diff -- --before "$EVID/issue-main.json" --after "$EVID/issue-branch.json"
 ```
 
-- Обидва прогони — на тому самому зліпку (перевіряється `sha256` розпакованого файлу), тій самій
-  машині й тій самій версії Node.
+- Обидва прогони — на тому самому зліпку (перевіряється `snapshotSha256` — хеш розпакованого файлу,
+  той самий, що `fileSha256` у звіті `snapshot`), тій самій машині й тій самій версії Node.
 - `replay:links` без мережі, ~13 с. `replay:issue` пробує рядки живим пошуком через skill `search`:
   перед запуском переконайся, що `budgetRemaining.search` вистачає на обидва прогони
-  (2 × (2 + рядки × 8), §4). Залишок без витрат показує порожня сторінка `adjudicate`:
+  (2 × (2 + рядки × 8), §4) і щонайменше K + 2 на кожен (§4). Залишок без витрат показує
+  порожня сторінка `adjudicate`:
   `npm run -s data-agent -- adjudicate --issue <n> --after-beer-id 999999999`.
 - `replay:issue` працює на робочій копії зліпка (`issue-<n>-<uuid>.db` у теці `--out`), на якій
   знято маркери `unrescued` цього issue, тож пробуються й рядки, на яких попередній фікс не
   спрацював (`wasMarked: true`, лічильник `marked`). Копія видаляється наприкінці; сам зліпок
   лише читається як байти. Снапшот у WAL-режимі чи не SQLite — відмова до копіювання.
+- Файл `replay:issue` — JSON з відступом у два пробіли; по рядку на кожен пробуваний рядок issue,
+  за зростанням `beerId`; `bid` — bid Untappd, до якого зіставлено врятований рядок, `null` для
+  решти вердиктів:
+
+  ```
+  { "beerId": 4, "verdict": "rescued", "bid": 4004, "wasMarked": false }
+  { "beerId": 9, "verdict": "unrescued", "bid": null, "wasMarked": true }
+  ```
+
+  Stdout `replay:issue`:
+  `{"issue":…,"counts":{"rowsTotal":…,"probed":…,"rescued":…,"unrescued":…,"inconclusive":…,"unreached":…,"marked":…},"stoppedBy":null|"budget"|"refused","snapshotSchemaVersion":…,"codeSchemaHead":…,"schemaMismatch":…}`.
+- Stdout `replay:diff`:
+  `{"before":"<sha7>","after":"<sha7>","dirty":…,"snapshotSha256":"…","compared":…,"changed":…,"onlyInBefore":…,"onlyInAfter":…}`.
+- Stdout `replay:issue-diff`:
+  `{"issue":…,"before":"<sha7>","after":"<sha7>","dirty":…,"snapshotSha256":"…","probedAtBefore":"…","probedAtAfter":"…","paired":…,"rescuedBefore":…,"rescuedAfter":…,"newlyRescued":[…],"lostRescue":[…],"rescueMoved":[…],"rescuedAfterInconclusive":[…],"inconclusiveAfterRescued":[…],"notPaired":…,"inconclusive":{"before":…,"after":…}}`.
+  `rescueMoved` — рядки, врятовані з обох боків, але до **різних** відомих bid (вони й далі
+  рахуються в `rescuedBefore`/`rescuedAfter`; файл без `bid` у цей список не потрапляє ніколи).
+  Stderr, кожен рядок лише коли стосується, у такому порядку: `replay: a file carries no code
+  revision`; `replay: a file was produced by a dirty working tree — it does not describe a commit`;
+  `replay: the two runs are more than 6 hours apart — live search answers may have changed between
+  them`; `replay: nothing was paired — this result proves nothing`.
 - Файл без `codeRevision` (зібраний деревом, старішим за цю перевірку) приймається: його ревізія —
   `unknown`, у stderr `replay: a file carries no code revision`.
 
@@ -317,18 +369,24 @@ npm run -s replay:issue-diff -- --before "$EVID/issue-main.json" --after "$EVID/
 
 Блок «Доказ реплею», дві частини різної сили:
 
-1. **`replay:diff`** — увесь рядок stdout (`before`, `after`, `dirty`, `compared`, `changed`,
-   `onlyInBefore`, `onlyInAfter`), `counts` обох файлів `replay:links` (`replayed`, `pinned`,
-   `noTapRow`, `emptyRef`), `schemaMismatch`, `builtAt` зліпка і формулювання покриття (§6.3).
-   При коді 3 — усі рядки змін зі stderr. **`compared` завжди стоїть поруч із `changed`**: «0
-   змінено» без знаменника нічого не каже.
-2. **`replay:issue-diff`** — увесь рядок stdout (`before`, `after`, `dirty`, `paired`,
-   `rescuedBefore`, `rescuedAfter`, `newlyRescued`, `lostRescue`, `rescuedAfterInconclusive`,
-   `inconclusiveAfterRescued`, `notPaired`, `inconclusive`), `counts` і `stoppedBy` обох файлів
-   `replay:issue`, дата `probedAt` і формулювання заявки (§6.4). `newlyRescued` — лише переходи
-   `unrescued` → `rescued`; рядок із `inconclusive` з будь-якого боку туди не потрапляє.
+Спільне для обох частин: обидва коміти й чистота дерев (`before`, `after`, `dirty`); **той самий**
+`snapshotSha256` у частині 1 і частині 2, і він збігається з `fileSha256` зі звіту `snapshot`; `builtAt`
+зліпка.
 
-Будь-яке попередження про брудне дерево чи відсутню ревізію — теж у блок.
+1. **`replay:diff`** — увесь рядок stdout (`before`, `after`, `dirty`, `snapshotSha256`, `compared`,
+   `changed`, `onlyInBefore`, `onlyInAfter`), `counts` обох файлів `replay:links` (`replayed`,
+   `pinned`, `noTapRow`, `emptyRef`), `schemaMismatch` і формулювання покриття (§6.3). При коді 3 —
+   усі рядки змін зі stderr. **`compared` завжди стоїть поруч із `changed`**: «0 змінено» без
+   знаменника нічого не каже.
+2. **`replay:issue-diff`** — увесь рядок stdout (див. §6.1), обидва `probedAt` (`probedAtBefore`,
+   `probedAtAfter`), `counts` і `stoppedBy` обох файлів `replay:issue`, для кожного врятованого рядка
+   `beerId → bid` (з файлів `replay:issue`) і формулювання заявки (§6.4). `newlyRescued` — лише
+   переходи `unrescued` → `rescued`; рядок із `inconclusive` з будь-якого боку туди не потрапляє.
+   Кожен запис у `rescueMoved` означає, що `main` і гілка знайшли для цього рядка **різне** пиво, —
+   його треба пояснити в PR. Попередження про 6 годин означає, що прогони розділяє понад шість годин
+   і живий пошук міг змінитися між ними без жодної зміни коду: різниця може бути не від фіксу.
+
+Будь-яке попередження зі stderr (брудне дерево, відсутня ревізія, 6 годин) — теж у блок.
 
 ### 6.3 Що доводить `replay:links` (формулювання покриття)
 
@@ -373,8 +431,11 @@ npm run -s replay:issue-diff -- --before "$EVID/issue-main.json" --after "$EVID/
 
 ### 6.5 Межі перевірки ревізії
 
-Кожен файл реплею несе `codeRevision`: `git rev-parse HEAD` дерева і `dirty` — чи відрізняються
-**відстежувані** файли від коміту (`git status --porcelain --untracked-files=no`). Брудне дерево
+Кожен файл реплею несе `codeRevision`: `git rev-parse HEAD` дерева і `dirty` — чи відрізняється код
+від коміту: змінено відстежуваний файл (`git status --porcelain --untracked-files=no`) **або** є
+невідстежуваний файл під `src/` чи `scripts/` (`git status --porcelain --untracked-files=all -- src
+scripts`). Інші невідстежувані файли (вивід і чернетки агента в `tmp/`, файли в корені) не
+рахуються. Брудне дерево
 не зупиняє реплей, але stderr каже `replay: working tree is dirty — this file does not describe a
 commit`. `replay:diff` і `replay:issue-diff` відмовляють порівнювати два файли з того самого
 чистого коміту (`replay: both files were produced by the same commit <sha7>`); якщо хоч один брудний —
@@ -382,8 +443,8 @@ commit`. `replay:diff` і `replay:issue-diff` відмовляють порів�
 
 Що це доводить: два файли не зібрані тим самим чистим комітом, а брудне дерево чи відсутня ревізія
 видно як `dirty: true` / `unknown`. Чого не доводить: що записаний коміт справді дав ці відповіді
-(файли не підписані); що два коміти різняться кодом матчера; що невідстежувані файли не вплинули
-на прогін — новий, ще не доданий у git модуль змінює поведінку, а `dirty` лишається `false`.
+(файли не підписані, їх можна відредагувати руками); що два різні коміти різняться кодом матчера;
+що код поза `src/` і `scripts/` або файл, ігнорований git, не вплинув на прогін.
 
 ## 7. Застосування вердиктів людиною (стадії 1–2)
 
@@ -476,7 +537,9 @@ wbb-data-agent`, лише якщо юніт встановлено (`systemctl c
   Ctrl-C чи SIGKILL — видалити вручну.
 - **Погляд `replay:issue` на бюджет** — з останньої відповіді; якщо інший клієнт витрачає
   паралельно, він застаріває, і рядок обривається відмовою сервера (`stoppedBy: "refused"`).
-- **Перевірка ревізії** не бачить невідстежуваних файлів (§6.5).
+  `stoppedBy: "refused"` дає й власний запобіжник клієнта на останньому слоті. Відмова на
+  **закривній** канарці відкидає весь прогін (код 13, файлу немає), хоча слоти витрачено.
+- **Перевірка ревізії** не бачить коду поза `src/` і `scripts/` та файлів, ігнорованих git, і не захищає від ручної правки файлу реплею (§6.5).
 - **Один екземпляр** smoke-тест перевіряє `pgrep` за аргументами: запуск із чекауту теж
   рахується, і тоді перевірка падає, навіть якщо він нешкідливий.
 - **`sudoers`** називає оператора `ysi`, як і сусідні файли; інший оператор — правка файлу.
