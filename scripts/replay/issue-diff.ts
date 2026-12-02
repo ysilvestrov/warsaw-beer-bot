@@ -4,8 +4,10 @@ import type { IssueReplay } from './issue';
 export type IssueReplayFileRow = Omit<IssueReplay['rows'][number], 'bid'> & { bid?: number | null };
 
 /** An issue replay as read back: one without a revision cannot be checked for "same commit". */
-export type IssueReplayFile = Omit<IssueReplay, 'codeRevision' | 'rows'> & {
+export type IssueReplayFile = Omit<IssueReplay, 'codeRevision' | 'rows' | 'maxRows'> & {
   codeRevision?: IssueReplay['codeRevision'];
+  /** A file from before `--max-rows` has none: read as null (no limit). */
+  maxRows?: number | null;
   rows: IssueReplayFileRow[];
 };
 
@@ -77,7 +79,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const isRevision = (v: unknown): boolean =>
   isRecord(v) && typeof v.commit === 'string' && /^[0-9a-f]{40}$/.test(v.commit) && typeof v.dirty === 'boolean';
 const VERDICTS: readonly unknown[] = ['rescued', 'unrescued', 'inconclusive'];
-const STOPS: readonly unknown[] = [null, 'budget', 'refused'];
+const STOPS: readonly unknown[] = [null, 'budget', 'refused', 'max-rows'];
 const COUNT_KEYS = ['rowsTotal', 'probed', 'rescued', 'unrescued', 'inconclusive', 'unreached', 'marked'];
 
 // `bid` may be absent (a file from before bids); present, it is a positive integer on a rescued row
@@ -97,10 +99,11 @@ export function parseIssueReplayFile(path: string, text: string): IssueReplayFil
   // Absent is a file from a tree older than revisions; present must be well formed.
   if (Object.hasOwn(value, 'codeRevision') && !isRevision(value.codeRevision)) throw notReplay;
   if (!STOPS.includes(value.stoppedBy)) throw notReplay;
+  if (Object.hasOwn(value, 'maxRows') && value.maxRows !== null && !isPositive(value.maxRows)) throw notReplay;
   const { rows, counts } = value;
   if (!Array.isArray(rows) || !rows.every(isRow)) throw notReplay;
   const ids = rows.map((r) => (r as { beerId: number }).beerId);
   if (new Set(ids).size !== ids.length) throw notReplay;
   if (!isRecord(counts) || !COUNT_KEYS.every((k) => isCount(counts[k])) || counts.probed !== rows.length) throw notReplay;
-  return value as unknown as IssueReplayFile;
+  return { ...value, maxRows: value.maxRows ?? null } as unknown as IssueReplayFile;
 }

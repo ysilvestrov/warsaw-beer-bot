@@ -124,6 +124,7 @@ test('every row of the issue is probed, the marked one too, and the file says wh
       { beerId: f.ids.rocket, verdict: 'rescued', bid: 303, wasMarked: false },
     ],
     counts: { rowsTotal: 3, probed: 3, rescued: 3, unrescued: 0, inconclusive: 0, unreached: 0, marked: 1 },
+    maxRows: null,
     stoppedBy: null,
   });
 });
@@ -202,6 +203,65 @@ test('the budget stops the run before the second row: a row and the closing cana
     { rowsTotal: 3, probed: 1, rescued: 1, unrescued: 0, inconclusive: 0, unreached: 2, marked: 1 },
     'budget',
   ]);
+});
+
+test('--max-rows 1 probes the first row by beer id, counts the rest unreached, asks nothing more but the closing canary', async () => {
+  const f = await fixture();
+  const fake = fakeSearch({ found: ['atak', 'pacific', 'rocket'] });
+  const replay = asReplay(await f.run(fake.search, { maxRows: 1 }));
+  expect({
+    rows: replay.rows, counts: replay.counts, maxRows: replay.maxRows, stoppedBy: replay.stoppedBy,
+    laterRowsAsked: fake.queries.filter((q) => /pacific|rocket/i.test(q)),
+    last: fake.queries[fake.queries.length - 1],
+  }).toEqual({
+    rows: [{ beerId: f.ids.atak, verdict: 'rescued', bid: 101, wasMarked: false }],
+    counts: { rowsTotal: 3, probed: 1, rescued: 1, unrescued: 0, inconclusive: 0, unreached: 2, marked: 1 },
+    maxRows: 1, stoppedBy: 'max-rows', laterRowsAsked: [], last: CANARY_QUERY,
+  });
+});
+
+test('--max-rows 2 takes the same prefix of rows however often it runs (beer id ascending)', async () => {
+  const f = await fixture();
+  const first = asReplay(await f.run(fakeSearch({ found: ['atak', 'pacific', 'rocket'] }).search, { maxRows: 2 }));
+  const second = asReplay(await f.run(fakeSearch({ found: ['atak', 'pacific', 'rocket'] }).search, { maxRows: 2 }));
+  expect([first.rows.map((r) => r.beerId), second.rows.map((r) => r.beerId), first.counts.unreached, first.stoppedBy])
+    .toEqual([[f.ids.atak, f.ids.pacific], [f.ids.atak, f.ids.pacific], 1, 'max-rows']);
+});
+
+test.each([[3], [4], [1000]])('--max-rows %i, equal to or above the row count (3), stops nothing', async (maxRows) => {
+  const f = await fixture();
+  const replay = asReplay(await f.run(fakeSearch({ found: ['atak', 'pacific', 'rocket'] }).search, { maxRows }));
+  expect([replay.counts, replay.maxRows, replay.stoppedBy]).toEqual([
+    { rowsTotal: 3, probed: 3, rescued: 3, unrescued: 0, inconclusive: 0, unreached: 0, marked: 1 }, maxRows, null,
+  ]);
+});
+
+test('rows that are never handed to a lookup (retired, already linked) do not spend the limit', async () => {
+  const f = await fixture((db) => {
+    const retired = addIssueRow(db, { brewery: 'Zamkniety', name: 'Stary Sierota', abv: null });
+    db.prepare('UPDATE enrich_failures SET retired_at = ? WHERE beer_id = ?').run('2026-11-20T00:00:00Z', retired);
+    addIssueRow(db, { brewery: 'Gdzies', name: 'Juz Znalezione', abv: null, untappdId: 9001 });
+  });
+  const replay = asReplay(await f.run(fakeSearch().search, { maxRows: 3 }));
+  expect([replay.counts.probed, replay.counts.unreached, replay.stoppedBy]).toEqual([3, 0, null]);
+});
+
+test('a refusal inside the limit is still a refusal: refused wins over max-rows', async () => {
+  const f = await fixture();
+  const replay = asReplay(await f.run(fakeSearch({ fail: { atak: refusal('busy') } }).search, { maxRows: 1 }));
+  expect([replay.rows, replay.counts.unreached, replay.stoppedBy]).toEqual([[], 3, 'refused']);
+});
+
+test('a closing canary that fails after a max-rows stop still discards the run', async () => {
+  const f = await fixture();
+  const fake = fakeSearch({ canaries: [[GUINNESS], []], found: ['atak'] });
+  expect(await f.run(fake.search, { maxRows: 1 })).toEqual({ canaryFailed: true });
+});
+
+test('an issue with no rows still names the limit it was given', async () => {
+  const f = await fixture();
+  const replay = asReplay(await f.run(fakeSearch().search, { issue: 999, maxRows: 5 }));
+  expect([replay.maxRows, replay.stoppedBy]).toEqual([5, null]);
 });
 
 test('an unknown budget (null) does not stop the run', async () => {
@@ -311,6 +371,7 @@ test('the file form: fixed key order, two-space JSON, trailing newline', () => {
   const replay: IssueReplay = {
     // Keys deliberately out of order: the formatter fixes it.
     stoppedBy: 'budget',
+    maxRows: 2,
     counts: { marked: 1, unreached: 1, inconclusive: 0, unrescued: 1, rescued: 1, probed: 2, rowsTotal: 3 },
     rows: [{ wasMarked: true, bid: null, verdict: 'unrescued', beerId: 9 }, { bid: 4004, beerId: 4, verdict: 'rescued', wasMarked: false }],
     probedAt: '2026-12-02T10:00:00.000Z',
@@ -353,6 +414,7 @@ test('the file form: fixed key order, two-space JSON, trailing newline', () => {
     "unreached": 1,
     "marked": 1
   },
+  "maxRows": 2,
   "stoppedBy": "budget"
 }
 `);

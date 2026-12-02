@@ -14,7 +14,7 @@ const USAGE = [
   'usage:',
   '  npm run -s replay:links -- --snapshot <file> --out <file>',
   '  npm run -s replay:diff -- --before <file> --after <file>',
-  '  npm run -s replay:issue -- --snapshot <file> --issue <n> --out <file> [--calls-per-row <n>]',
+  '  npm run -s replay:issue -- --snapshot <file> --issue <n> --out <file> [--calls-per-row <n>] [--max-rows <n>]',
   '  npm run -s replay:issue-diff -- --before <file> --after <file>',
   'replay:issue reaches Untappd only through the data-agent: DATA_AGENT_URL (and DATA_AGENT_TOKEN on a host without the proxy)',
 ].join('\n');
@@ -24,7 +24,7 @@ const DEFAULT_CALLS_PER_ROW = 8;
 export type ReplayArgs =
   | { command: 'links'; snapshot: string; out: string }
   | { command: 'diff'; before: string; after: string }
-  | { command: 'issue'; snapshot: string; issue: number; out: string; callsPerRow: number }
+  | { command: 'issue'; snapshot: string; issue: number; out: string; callsPerRow: number; maxRows: number | null }
   | { command: 'issue-diff'; before: string; after: string }
   | { command: 'usage'; reason: string };
 
@@ -33,7 +33,7 @@ const REQUIRED = { required: true };
 const COMMANDS: Record<string, FlagSpec> = {
   links: { '--snapshot': REQUIRED, '--out': REQUIRED },
   diff: { '--before': REQUIRED, '--after': REQUIRED },
-  issue: { '--snapshot': REQUIRED, '--issue': REQUIRED, '--out': REQUIRED, '--calls-per-row': { required: false } },
+  issue: { '--snapshot': REQUIRED, '--issue': REQUIRED, '--out': REQUIRED, '--calls-per-row': { required: false }, '--max-rows': { required: false } },
   'issue-diff': { '--before': REQUIRED, '--after': REQUIRED },
 };
 
@@ -95,7 +95,8 @@ function parseArgs(argv: string[]): Exclude<ReplayArgs, { command: 'usage' }> {
   if (sameFile(snapshot, out)) throw new UsageError('--out must not be the snapshot file');
   if (command === 'links') return { command, snapshot, out };
   const callsPerRow = flags.has('--calls-per-row') ? positive('--calls-per-row', flag('--calls-per-row')) : DEFAULT_CALLS_PER_ROW;
-  return { command: 'issue', snapshot, issue: positive('--issue', flag('--issue')), out, callsPerRow };
+  const maxRows = flags.has('--max-rows') ? positive('--max-rows', flag('--max-rows')) : null;
+  return { command: 'issue', snapshot, issue: positive('--issue', flag('--issue')), out, callsPerRow, maxRows };
 }
 
 /** Parses argv; a usage violation comes back as its reason line followed by the usage text. */
@@ -137,7 +138,7 @@ function parseReplayFile(path: string, text: string): ReplayFile {
 }
 
 /** What the command line decides about one replay:issue run; the remote search is bound elsewhere. */
-export interface IssueRun { snapshotPath: string; workDir: string; issue: number; callsPerRow: number }
+export interface IssueRun { snapshotPath: string; workDir: string; issue: number; callsPerRow: number; maxRows: number | null }
 
 export interface CliDeps {
   replay: (snapshotPath: string) => Promise<LinksReplay>;
@@ -183,7 +184,7 @@ function revisionsOf(before: ReplayFile | IssueReplayFile, after: ReplayFile | I
 
 async function runIssue(args: Extract<ReplayArgs, { command: 'issue' }>, issueReplay: NonNullable<CliDeps['issueReplay']>, deps: CliDeps): Promise<CliOutcome> {
   const outcome = await issueReplay({
-    snapshotPath: args.snapshot, workDir: dirname(resolve(args.out)), issue: args.issue, callsPerRow: args.callsPerRow,
+    snapshotPath: args.snapshot, workDir: dirname(resolve(args.out)), issue: args.issue, callsPerRow: args.callsPerRow, maxRows: args.maxRows,
   });
   if ('refused' in outcome) {
     return { exitCode: REFUSAL_EXIT_CODES[outcome.refused], stdout: JSON.stringify({ refused: outcome.refused }), stderr: [] };
@@ -192,10 +193,10 @@ async function runIssue(args: Extract<ReplayArgs, { command: 'issue' }>, issueRe
     return { exitCode: REFUSAL_EXIT_CODES.canary_failed, stdout: JSON.stringify({ canaryFailed: true }), stderr: [] };
   }
   deps.writeAtomic(args.out, formatIssueReplay(outcome));
-  const { issue, counts, stoppedBy, snapshotSchemaVersion, codeSchemaHead } = outcome;
+  const { issue, counts, stoppedBy, maxRows, snapshotSchemaVersion, codeSchemaHead } = outcome;
   return {
     exitCode: 0,
-    stdout: JSON.stringify({ issue, counts, stoppedBy, snapshotSchemaVersion, codeSchemaHead, schemaMismatch: snapshotSchemaVersion !== codeSchemaHead }),
+    stdout: JSON.stringify({ issue, counts, stoppedBy, maxRows, snapshotSchemaVersion, codeSchemaHead, schemaMismatch: snapshotSchemaVersion !== codeSchemaHead }),
     stderr: [
       ...(outcome.codeRevision.dirty ? [DIRTY_WARNING] : []),
       ...(counts.probed === 0 ? ['replay: no row was probed — this result proves nothing'] : []),
@@ -209,11 +210,12 @@ function runIssueDiff(args: Extract<ReplayArgs, { command: 'issue-diff' }>, deps
   const diff = diffIssueReplays(before, after);
   const { head, warnings } = revisionsOf(before, after);
   // Live search answers change from day to day: two runs far apart can differ without any code change.
+  const [maxRowsBefore, maxRowsAfter] = [before.maxRows ?? null, after.maxRows ?? null];
   const skewed = Math.abs(Date.parse(after.probedAt) - Date.parse(before.probedAt)) > MAX_RUN_SKEW_MS;
   return {
     exitCode: 0,
     stdout: JSON.stringify({
-      issue: before.issue, ...head, probedAtBefore: before.probedAt, probedAtAfter: after.probedAt,
+      issue: before.issue, ...head, maxRowsBefore, maxRowsAfter, probedAtBefore: before.probedAt, probedAtAfter: after.probedAt,
       paired: diff.paired, rescuedBefore: diff.rescuedBefore, rescuedAfter: diff.rescuedAfter,
       newlyRescued: diff.newlyRescued, lostRescue: diff.lostRescue, rescueMoved: diff.rescueMoved,
       rescuedAfterInconclusive: diff.rescuedAfterInconclusive, inconclusiveAfterRescued: diff.inconclusiveAfterRescued,
@@ -221,6 +223,9 @@ function runIssueDiff(args: Extract<ReplayArgs, { command: 'issue-diff' }>, deps
     }),
     stderr: [
       ...warnings,
+      ...(maxRowsBefore !== maxRowsAfter
+        ? [`replay: the two runs used different --max-rows (${maxRowsBefore ?? 'none'} vs ${maxRowsAfter ?? 'none'}) — only rows probed by both are compared`]
+        : []),
       ...(skewed ? ['replay: the two runs are more than 6 hours apart — live search answers may have changed between them'] : []),
       ...(diff.paired === 0 ? ['replay: nothing was paired — this result proves nothing'] : []),
     ],

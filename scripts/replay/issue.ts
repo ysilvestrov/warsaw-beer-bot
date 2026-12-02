@@ -31,7 +31,9 @@ export interface IssueReplay {
     rowsTotal: number; probed: number; rescued: number; unrescued: number; inconclusive: number;
     unreached: number; marked: number;
   };
-  stoppedBy: null | 'budget' | 'refused';
+  /** The `--max-rows` the run was given; null when it had none. */
+  maxRows: number | null;
+  stoppedBy: null | 'budget' | 'refused' | 'max-rows';
 }
 
 export type IssueReplayOutcome = IssueReplay | { refused: ClientRefusal } | { canaryFailed: true };
@@ -47,6 +49,8 @@ export interface IssueReplayDeps {
   budget: () => { search: number } | null;
   /** Searches budgeted for one row. */
   callsPerRow: number;
+  /** Stop after this many rows that were really probed (a row skipped without a probe does not count); absent or null: no limit. */
+  maxRows?: number | null;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   /** Defaults to the revision of the checkout this runs from. */
@@ -108,7 +112,9 @@ const removeIfPresent = (path: string): void => {
  * the rows an earlier fix failed on are probed too, not skipped; `wasMarked` says which they were.
  *
  * A run that is cut short says so: before each row it stops unless a row and the closing canary
- * still fit the reported budget (`stoppedBy: 'budget'`), and a lookup during which the service
+ * still fit the reported budget (`stoppedBy: 'budget'`), or once `maxRows` rows were probed and another
+ * is waiting (`stoppedBy: 'max-rows'`: the rows after the limit are unreached, the closing canary still
+ * runs; a limit equal to the row count stops nothing), and a lookup during which the service
  * refused a search ends the run at that row, which and every row after it are unreached
  * (`stoppedBy: 'refused'`). Any other search error is an attempted row: `inconclusive`. A failed or
  * refused canary, opening or closing, discards the run: no file, the reason instead.
@@ -119,6 +125,7 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
   checkSnapshotHeader(deps.snapshotPath, bytes);
   const snapshotSha256 = createHash('sha256').update(bytes).digest('hex');
   const head = codeSchemaHead();
+  const maxRows = deps.maxRows ?? null;
 
   const copyPath = join(deps.workDir, `issue-${deps.issue}-${randomUUID()}.db`);
   try {
@@ -146,7 +153,7 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
         snapshotSha256, snapshotSchemaVersion, codeSchemaHead: head, codeRevision, issue: deps.issue,
         probedAt: (deps.now ?? (() => new Date()))().toISOString(), rows: [],
         counts: { rowsTotal: 0, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 0, marked: 0 },
-        stoppedBy: null,
+        maxRows, stoppedBy: null,
       };
     }
 
@@ -166,7 +173,9 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
     // searches), and the first one during which the service refused a search.
     let lookups = 0;
     let refusedAt: number | null = null;
-    let budgetStopped = false;
+    let stopped: 'budget' | 'max-rows' | null = null;
+    // Rows handed to a lookup so far: the `--max-rows` currency. `beforeRow` is asked only for such rows.
+    let attempted = 0;
     // Lookups never take the last slot: it belongs to the closing canary. `beforeRow` cannot stop a
     // row whose ladder is dearer than `callsPerRow`; this refuses its next search before the service,
     // the same way the adjudicate skill guards its gate. The canary itself is not guarded.
@@ -196,10 +205,18 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
       beforeRow: () => {
         // After a refusal every later row is unreached anyway: asking again would only be refused.
         if (refusedAt !== null) return false;
+        if (maxRows !== null && attempted >= maxRows) {
+          stopped = 'max-rows';
+          return false;
+        }
         const b = deps.budget();
         const fits = b === null || b.search >= deps.callsPerRow + 1;
-        if (!fits) budgetStopped = true;
-        return fits;
+        if (!fits) {
+          stopped = 'budget';
+          return false;
+        }
+        attempted += 1;
+        return true;
       },
       now: deps.now, sleep: deps.sleep,
     }, deps.issue);
@@ -223,7 +240,8 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
         rowsTotal, probed: rows.length, rescued: tally.rescued, unrescued: tally.unrescued,
         inconclusive: tally.inconclusive, unreached: rowsTotal - rows.length, marked: marked.size,
       },
-      stoppedBy: refusedAt !== null ? 'refused' : budgetStopped ? 'budget' : null,
+      maxRows,
+      stoppedBy: refusedAt !== null ? 'refused' : stopped,
     };
   } finally {
     try {
@@ -251,6 +269,7 @@ export function formatIssueReplay(r: IssueReplay): string {
       rowsTotal: c.rowsTotal, probed: c.probed, rescued: c.rescued, unrescued: c.unrescued,
       inconclusive: c.inconclusive, unreached: c.unreached, marked: c.marked,
     },
+    maxRows: r.maxRows,
     stoppedBy: r.stoppedBy,
   };
   return `${JSON.stringify(ordered, null, 2)}\n`;

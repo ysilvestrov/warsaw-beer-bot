@@ -377,8 +377,8 @@ npm run -s replay:links -- --snapshot "$EVID/snapshot.db" --out "$EVID/links-bra
 npm run -s replay:diff -- --before "$EVID/links-main.json" --after "$EVID/links-branch.json"
 
 # Частина 2: рядки issue (потребує DATA_AGENT_URL; витрачає клас search)
-(cd ../wbb-main && npm run -s replay:issue -- --snapshot "$EVID/snapshot.db" --issue <n> --out "$EVID/issue-main.json")
-npm run -s replay:issue -- --snapshot "$EVID/snapshot.db" --issue <n> --out "$EVID/issue-branch.json"
+(cd ../wbb-main && npm run -s replay:issue -- --snapshot "$EVID/snapshot.db" --issue <n> --out "$EVID/issue-main.json" --max-rows <n>)
+npm run -s replay:issue -- --snapshot "$EVID/snapshot.db" --issue <n> --out "$EVID/issue-branch.json" --max-rows <n>
 npm run -s replay:issue-diff -- --before "$EVID/issue-main.json" --after "$EVID/issue-branch.json"
 ```
 
@@ -389,6 +389,19 @@ npm run -s replay:issue-diff -- --before "$EVID/issue-main.json" --after "$EVID/
   (2 × (2 + рядки × 8), §4) і щонайменше K + 2 на кожен (§4). Залишок без витрат показує
   порожня сторінка `adjudicate`:
   `npm run -s data-agent -- adjudicate --issue <n> --after-beer-id 999999999`.
+- **`--max-rows <n>`** (ціле ≥ 1; без прапорця межі немає) зупиняє пробу після `n` рядків, які **були
+  пробувані**: рядок, якого проба не бере (знятий з обліку чи вже зв'язаний), межу не витрачає.
+  Рядки йдуть за зростанням `beer_id`, тож обидва прогони з тим самим `n` на тому самому зліпку
+  беруть той самий префікс і пара виходить парною; без межі прогін `main` може з'їсти бюджет, і
+  гілці не лишиться рядків. Рядки після межі — `unreached`, `stoppedBy` = `"max-rows"`, закривна
+  канарка виконується й тоді; межа, що дорівнює кількості рядків чи більша, нічого не зупиняє
+  (`stoppedBy` лишається `null`). Як поділити бюджет: `n` = ⌊(`budgetRemaining.search` − 4) / (2 × K)⌋,
+  де K = `--calls-per-row` (типово 8), а 4 — дві канарки на прогін (відкриваюча й закривна), помножені
+  на два прогони. За типових значень 300 / 90 / 8 (ліміт / резерв `adjudicate` / K) клас `search` —
+  300 − 90 = 210, тож `n` = ⌊(210 − 4) / 16⌋ = 12 (найгірший випадок 4 + 2 × 12 × 8 = 196 слотів).
+  Це верхня оцінка: інші споживачі класу `search` з'їдають залишок, тож `budgetRemaining.search`
+  читай безпосередньо перед обома прогонами. Ту саму межу передай обом прогонам: якщо `maxRows`
+  двох файлів різні, `replay:issue-diff` попереджає в stderr.
 - `replay:issue` працює на робочій копії зліпка (`issue-<n>-<uuid>.db` у теці `--out`), на якій
   знято маркери `unrescued` цього issue, тож пробуються й рядки, на яких попередній фікс не
   спрацював (`wasMarked: true`, лічильник `marked`). Копія видаляється наприкінці; сам зліпок
@@ -403,17 +416,20 @@ npm run -s replay:issue-diff -- --before "$EVID/issue-main.json" --after "$EVID/
   ```
 
   Stdout `replay:issue`:
-  `{"issue":…,"counts":{"rowsTotal":…,"probed":…,"rescued":…,"unrescued":…,"inconclusive":…,"unreached":…,"marked":…},"stoppedBy":null|"budget"|"refused","snapshotSchemaVersion":…,"codeSchemaHead":…,"schemaMismatch":…}`.
+  `{"issue":…,"counts":{"rowsTotal":…,"probed":…,"rescued":…,"unrescued":…,"inconclusive":…,"unreached":…,"marked":…},"stoppedBy":null|"budget"|"refused"|"max-rows","maxRows":null|<n>,"snapshotSchemaVersion":…,"codeSchemaHead":…,"schemaMismatch":…}`.
 - Stdout `replay:diff`:
   `{"before":"<sha7>","after":"<sha7>","dirty":…,"snapshotSha256":"…","compared":…,"changed":…,"onlyInBefore":…,"onlyInAfter":…}`.
 - Stdout `replay:issue-diff`:
-  `{"issue":…,"before":"<sha7>","after":"<sha7>","dirty":…,"snapshotSha256":"…","probedAtBefore":"…","probedAtAfter":"…","paired":…,"rescuedBefore":…,"rescuedAfter":…,"newlyRescued":[…],"lostRescue":[…],"rescueMoved":[…],"rescuedAfterInconclusive":[…],"inconclusiveAfterRescued":[…],"notPaired":…,"inconclusive":{"before":…,"after":…}}`.
+  `{"issue":…,"before":"<sha7>","after":"<sha7>","dirty":…,"snapshotSha256":"…","maxRowsBefore":null|<n>,"maxRowsAfter":null|<n>,"probedAtBefore":"…","probedAtAfter":"…","paired":…,"rescuedBefore":…,"rescuedAfter":…,"newlyRescued":[…],"lostRescue":[…],"rescueMoved":[…],"rescuedAfterInconclusive":[…],"inconclusiveAfterRescued":[…],"notPaired":…,"inconclusive":{"before":…,"after":…}}`.
   `rescueMoved` — рядки, врятовані з обох боків, але до **різних** відомих bid (вони й далі
   рахуються в `rescuedBefore`/`rescuedAfter`; файл без `bid` у цей список не потрапляє ніколи).
   Stderr, кожен рядок лише коли стосується, у такому порядку: `replay: a file carries no code
   revision`; `replay: a file was produced by a dirty working tree — it does not describe a commit`;
+  `replay: the two runs used different --max-rows (<a> vs <b>) — only rows probed by both are compared`
+  (`none` — файл без межі, зокрема старого формату; код виходу не міняється);
   `replay: the two runs are more than 6 hours apart — live search answers may have changed between
   them`; `replay: nothing was paired — this result proves nothing`.
+- Файл `replay:issue` без поля `maxRows` (старий формат) читається як `maxRows: null`.
 - Файл без `codeRevision` (зібраний деревом, старішим за цю перевірку) приймається: його ревізія —
   `unknown`, у stderr `replay: a file carries no code revision`.
 
@@ -431,14 +447,14 @@ npm run -s replay:issue-diff -- --before "$EVID/issue-main.json" --after "$EVID/
    усі рядки змін зі stderr. **`compared` завжди стоїть поруч із `changed`**: «0 змінено» без
    знаменника нічого не каже.
 2. **`replay:issue-diff`** — увесь рядок stdout (див. §6.1), обидва `probedAt` (`probedAtBefore`,
-   `probedAtAfter`), `counts` і `stoppedBy` обох файлів `replay:issue`, для кожного врятованого рядка
+   `probedAtAfter`), `counts`, `stoppedBy` і `maxRows` обох файлів `replay:issue`, для кожного врятованого рядка
    `beerId → bid` (з файлів `replay:issue`) і формулювання заявки (§6.4). `newlyRescued` — лише
    переходи `unrescued` → `rescued`; рядок із `inconclusive` з будь-якого боку туди не потрапляє.
    Кожен запис у `rescueMoved` означає, що `main` і гілка знайшли для цього рядка **різне** пиво, —
    його треба пояснити в PR. Попередження про 6 годин означає, що прогони розділяє понад шість годин
    і живий пошук міг змінитися між ними без жодної зміни коду: різниця може бути не від фіксу.
 
-Будь-яке попередження зі stderr (брудне дерево, відсутня ревізія, 6 годин) — теж у блок.
+Будь-яке попередження зі stderr (брудне дерево, відсутня ревізія, різні `--max-rows`, 6 годин) — теж у блок.
 
 ### 6.3 Що доводить `replay:links` (формулювання покриття)
 

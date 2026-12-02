@@ -18,7 +18,7 @@ const USAGE = [
   'usage:',
   '  npm run -s replay:links -- --snapshot <file> --out <file>',
   '  npm run -s replay:diff -- --before <file> --after <file>',
-  '  npm run -s replay:issue -- --snapshot <file> --issue <n> --out <file> [--calls-per-row <n>]',
+  '  npm run -s replay:issue -- --snapshot <file> --issue <n> --out <file> [--calls-per-row <n>] [--max-rows <n>]',
   '  npm run -s replay:issue-diff -- --before <file> --after <file>',
   'replay:issue reaches Untappd only through the data-agent: DATA_AGENT_URL (and DATA_AGENT_TOKEN on a host without the proxy)',
 ].join('\n');
@@ -86,8 +86,9 @@ test.each([
   [['links', '--snapshot', 's.db', '--out', 'o.json'], { command: 'links', snapshot: 's.db', out: 'o.json' }],
   [['links', '--out', 'o.json', '--snapshot', 's.db'], { command: 'links', snapshot: 's.db', out: 'o.json' }],
   [['diff', '--before', 'a.json', '--after', 'b.json'], { command: 'diff', before: 'a.json', after: 'b.json' }],
-  [['issue', '--snapshot', 's.db', '--issue', '697', '--out', 'o.json'], { command: 'issue', snapshot: 's.db', issue: 697, out: 'o.json', callsPerRow: 8 }],
-  [['issue', '--calls-per-row', '3', '--out', 'o.json', '--issue', '697', '--snapshot', 's.db'], { command: 'issue', snapshot: 's.db', issue: 697, out: 'o.json', callsPerRow: 3 }],
+  [['issue', '--snapshot', 's.db', '--issue', '697', '--out', 'o.json'], { command: 'issue', snapshot: 's.db', issue: 697, out: 'o.json', callsPerRow: 8, maxRows: null }],
+  [['issue', '--calls-per-row', '3', '--out', 'o.json', '--issue', '697', '--snapshot', 's.db'], { command: 'issue', snapshot: 's.db', issue: 697, out: 'o.json', callsPerRow: 3, maxRows: null }],
+  [['issue', '--snapshot', 's.db', '--issue', '697', '--out', 'o.json', '--max-rows', '25'], { command: 'issue', snapshot: 's.db', issue: 697, out: 'o.json', callsPerRow: 8, maxRows: 25 }],
   [['issue-diff', '--before', 'a.json', '--after', 'b.json'], { command: 'issue-diff', before: 'a.json', after: 'b.json' }],
   [['links', '--snapshot', 's.db', '--out', '-- Experimental IPA.json'], { command: 'links', snapshot: 's.db', out: '-- Experimental IPA.json' }],
   [['links', '--snapshot', 's.db', '--out', '--5 IPA.json'], { command: 'links', snapshot: 's.db', out: '--5 IPA.json' }],
@@ -111,6 +112,10 @@ test.each([
   ['issue with a zero --issue', ['issue', '--snapshot', 's.db', '--issue', '0', '--out', 'o.json'], '--issue must be a positive integer: "0"'],
   ['issue with a non-numeric --issue', ['issue', '--snapshot', 's.db', '--issue', '7a', '--out', 'o.json'], '--issue must be a positive integer: "7a"'],
   ['issue with a zero --calls-per-row', ['issue', '--snapshot', 's.db', '--issue', '7', '--out', 'o.json', '--calls-per-row', '0'], '--calls-per-row must be a positive integer: "0"'],
+  ['issue with a zero --max-rows', ['issue', '--snapshot', 's.db', '--issue', '7', '--out', 'o.json', '--max-rows', '0'], '--max-rows must be a positive integer: "0"'],
+  ['issue with a negative --max-rows', ['issue', '--snapshot', 's.db', '--issue', '7', '--out', 'o.json', '--max-rows', '-1'], '--max-rows must be a positive integer: "-1"'],
+  ['issue with a fractional --max-rows', ['issue', '--snapshot', 's.db', '--issue', '7', '--out', 'o.json', '--max-rows', '1.5'], '--max-rows must be a positive integer: "1.5"'],
+  ['issue with a non-numeric --max-rows', ['issue', '--snapshot', 's.db', '--issue', '7', '--out', 'o.json', '--max-rows', 'abc'], '--max-rows must be a positive integer: "abc"'],
   ['issue with an empty --out', ['issue', '--snapshot', 's.db', '--issue', '7', '--out', ''], '--out must not be empty'],
   ['issue-diff with a flag of issue', ['issue-diff', '--before', 'a', '--issue', '7'], 'unknown flag for issue-diff: "--issue"'],
 ])('refuses %s with a reason line and the usage text', (_name, argv, reason) => {
@@ -365,6 +370,7 @@ const issueSample = (over: Partial<IssueReplay> = {}): IssueReplay => ({
     { beerId: 3, verdict: 'inconclusive', bid: null, wasMarked: false },
   ],
   counts: { rowsTotal: 4, probed: 3, rescued: 1, unrescued: 1, inconclusive: 1, unreached: 1, marked: 1 },
+  maxRows: null,
   stoppedBy: 'budget',
   ...over,
 });
@@ -377,7 +383,7 @@ test('issue writes the replay file and prints one JSON line of the issue, counts
   const outcome = await runCli(issueArgv('s.db', out), deps({ issueReplay: async () => issueSample() }));
   expect(outcome).toEqual({
     exitCode: 0,
-    stdout: '{"issue":697,"counts":{"rowsTotal":4,"probed":3,"rescued":1,"unrescued":1,"inconclusive":1,"unreached":1,"marked":1},"stoppedBy":"budget","snapshotSchemaVersion":50,"codeSchemaHead":50,"schemaMismatch":false}',
+    stdout: '{"issue":697,"counts":{"rowsTotal":4,"probed":3,"rescued":1,"unrescued":1,"inconclusive":1,"unreached":1,"marked":1},"stoppedBy":"budget","maxRows":null,"snapshotSchemaVersion":50,"codeSchemaHead":50,"schemaMismatch":false}',
     stderr: [],
   });
   expect(readFileSync(out, 'utf8')).toBe(formatIssueReplay(issueSample()));
@@ -390,8 +396,20 @@ test('issue hands the replay the snapshot, the issue, the directory of --out and
   await runCli(issueArgv('the-snap.db', join(dir, 'a.json')), deps({ issueReplay: record }));
   await runCli(issueArgv('the-snap.db', join(dir, 'b.json'), ['--calls-per-row', '3']), deps({ issueReplay: record }));
   expect(seen).toEqual([
-    { snapshotPath: 'the-snap.db', workDir: dir, issue: 697, callsPerRow: 8 },
-    { snapshotPath: 'the-snap.db', workDir: dir, issue: 697, callsPerRow: 3 },
+    { snapshotPath: 'the-snap.db', workDir: dir, issue: 697, callsPerRow: 8, maxRows: null },
+    { snapshotPath: 'the-snap.db', workDir: dir, issue: 697, callsPerRow: 3, maxRows: null },
+  ]);
+});
+
+test('issue --max-rows reaches the replay and is named in stdout beside the stop', async () => {
+  const dir = scratch();
+  const seen: unknown[] = [];
+  const outcome = await runCli(issueArgv('the-snap.db', join(dir, 'a.json'), ['--max-rows', '2']), deps({
+    issueReplay: async (run) => { seen.push(run); return issueSample({ maxRows: 2, stoppedBy: 'max-rows' }); },
+  }));
+  expect([seen, outcome.stdout]).toEqual([
+    [{ snapshotPath: 'the-snap.db', workDir: dir, issue: 697, callsPerRow: 8, maxRows: 2 }],
+    '{"issue":697,"counts":{"rowsTotal":4,"probed":3,"rescued":1,"unrescued":1,"inconclusive":1,"unreached":1,"marked":1},"stoppedBy":"max-rows","maxRows":2,"snapshotSchemaVersion":50,"codeSchemaHead":50,"schemaMismatch":false}',
   ]);
 });
 
@@ -460,7 +478,7 @@ test('issueReplayFromEnv feeds the budget the client last reported to the run', 
       return q === CANARY_QUERY ? [{ bid: 4473, beer_name: 'Guinness Draught', brewery_name: 'Guinness', style: null, abv: 4.2, global_rating: 3.6 }] : [];
     },
   }), { codeRevision: { commit: C1, dirty: false }, sleep: async () => {} });
-  const replay = await run!({ snapshotPath, workDir: dir, issue: 697, callsPerRow: 8 }) as IssueReplay;
+  const replay = await run!({ snapshotPath, workDir: dir, issue: 697, callsPerRow: 8, maxRows: null }) as IssueReplay;
   expect([replay.counts, replay.stoppedBy, queries]).toEqual([
     { rowsTotal: 1, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 1, marked: 0 },
     'budget',
@@ -498,9 +516,36 @@ test('issue-diff prints one JSON line: the issue, the revisions, then the paired
   );
   expect(await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 0,
-    stdout: `{"issue":697,"before":"1111111","after":"2222222","dirty":false,"snapshotSha256":"${SHA}","probedAtBefore":"2026-12-02T10:00:00.000Z","probedAtAfter":"2026-12-02T13:00:00.000Z","paired":2,"rescuedBefore":1,"rescuedAfter":1,"newlyRescued":[1],"lostRescue":[2],"rescueMoved":[],"rescuedAfterInconclusive":[],"inconclusiveAfterRescued":[],"notPaired":2,"inconclusive":{"before":0,"after":0}}`,
+    stdout: `{"issue":697,"before":"1111111","after":"2222222","dirty":false,"snapshotSha256":"${SHA}","maxRowsBefore":null,"maxRowsAfter":null,"probedAtBefore":"2026-12-02T10:00:00.000Z","probedAtAfter":"2026-12-02T13:00:00.000Z","paired":2,"rescuedBefore":1,"rescuedAfter":1,"newlyRescued":[1],"lostRescue":[2],"rescueMoved":[],"rescuedAfterInconclusive":[],"inconclusiveAfterRescued":[],"notPaired":2,"inconclusive":{"before":0,"after":0}}`,
     stderr: [],
   });
+});
+
+const MAX_ROWS_WARNING = (a: string, b: string) =>
+  `replay: the two runs used different --max-rows (${a} vs ${b}) — only rows probed by both are compared`;
+
+test.each([
+  ['5 against 3', 5, 3, MAX_ROWS_WARNING('5', '3')],
+  ['none against 3', null, 3, MAX_ROWS_WARNING('none', '3')],
+  ['3 against none', 3, null, MAX_ROWS_WARNING('3', 'none')],
+])('issue-diff of runs limited to %s warns, exits 0 and names both limits in stdout', async (_name, before, after, warning) => {
+  const paths = twoFiles(issueSample({ maxRows: before }), issueSample({ ...onC2, maxRows: after }));
+  const outcome = await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps());
+  const out = JSON.parse(outcome.stdout!);
+  expect([outcome.exitCode, outcome.stderr, out.maxRowsBefore, out.maxRowsAfter]).toEqual([0, [warning], before, after]);
+});
+
+test.each([[null], [4]])('issue-diff of two runs with the same limit %j does not warn', async (limit) => {
+  const paths = twoFiles(issueSample({ maxRows: limit }), issueSample({ ...onC2, maxRows: limit }));
+  const outcome = await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps());
+  expect([outcome.exitCode, outcome.stderr]).toEqual([0, []]);
+});
+
+test('issue-diff of a file from before --max-rows against a limited one reads the old one as none', async () => {
+  const { maxRows: _omitted, ...old } = issueSample();
+  const paths = twoFiles(old, issueSample({ ...onC2, maxRows: 3 }));
+  const outcome = await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps());
+  expect([outcome.exitCode, outcome.stderr, JSON.parse(outcome.stdout!).maxRowsBefore]).toEqual([0, [MAX_ROWS_WARNING('none', '3')], null]);
 });
 
 const SKEW_WARNING = 'replay: the two runs are more than 6 hours apart — live search answers may have changed between them';

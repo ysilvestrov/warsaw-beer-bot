@@ -19,6 +19,7 @@ const sampleIssueReplay = (over: Partial<IssueReplay> = {}): IssueReplay => ({
   probedAt: '2026-12-02T10:00:00.000Z',
   rows: [row(1, 'unrescued'), row(2, 'rescued', true), row(3, 'inconclusive')],
   counts: { rowsTotal: 3, probed: 3, rescued: 1, unrescued: 1, inconclusive: 1, unreached: 0, marked: 1 },
+  maxRows: null,
   stoppedBy: null,
   ...over,
 });
@@ -137,6 +138,9 @@ const broken: [string, (f: Record<string, unknown>) => string][] = [
   ['a count missing', (f) => JSON.stringify({ ...f, counts: { rowsTotal: 3, probed: 3, rescued: 1, unrescued: 1, inconclusive: 1, unreached: 0 } })],
   ['a probed count that disagrees with the rows', (f) => JSON.stringify({ ...f, counts: { rowsTotal: 3, probed: 2, rescued: 1, unrescued: 1, inconclusive: 1, unreached: 1, marked: 1 } })],
   ['an unknown stoppedBy', (f) => JSON.stringify({ ...f, stoppedBy: 'tired' })],
+  ['a maxRows of zero', (f) => JSON.stringify({ ...f, maxRows: 0 })],
+  ['a maxRows that is a string', (f) => JSON.stringify({ ...f, maxRows: '5' })],
+  ['a maxRows that is fractional', (f) => JSON.stringify({ ...f, maxRows: 1.5 })],
   ['a malformed revision', (f) => JSON.stringify({ ...f, codeRevision: { commit: 'abc', dirty: false } })],
   ['probedAt that is not a string', (f) => JSON.stringify({ ...f, probedAt: 7 })],
   ['a snapshot digest that is empty', (f) => JSON.stringify({ ...f, snapshotSha256: '' })],
@@ -151,6 +155,17 @@ test('control: the three-row form with a good last row is a replay, so each case
 test.each(broken)('parseIssueReplayFile refuses %s', (_name, make) => {
   const text = make(sampleIssueReplay() as unknown as Record<string, unknown>);
   expect(() => parseIssueReplayFile('x.json', text)).toThrow(new Error('replay: x.json is not a replay:issue file'));
+});
+
+test('parseIssueReplayFile reads a file from before --max-rows (no maxRows field) as maxRows null', () => {
+  const { maxRows: _omitted, ...old } = sampleIssueReplay();
+  expect(Object.hasOwn(old, 'maxRows')).toBe(false);
+  expect(parseIssueReplayFile('a.json', JSON.stringify(old)).maxRows).toBeNull();
+});
+
+test('parseIssueReplayFile reads back a max-rows stop with its limit', () => {
+  const file = sampleIssueReplay({ stoppedBy: 'max-rows', maxRows: 3 });
+  expect(parseIssueReplayFile('a.json', JSON.stringify(file))).toEqual(file);
 });
 
 test('parseIssueReplayFile accepts a file without a revision', () => {
