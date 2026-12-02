@@ -1,7 +1,7 @@
 import { makeTempDirectory } from '../test-temp';
 import { describe, expect, test } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /**
@@ -23,6 +23,10 @@ function git(cwd: string, ...args: string[]): void {
   if (res.status !== 0) throw new Error(`git ${args.join(' ')}: ${res.stderr}`);
 }
 
+function gitOut(cwd: string, ...args: string[]): string {
+  return spawnSync('git', args, { cwd, encoding: 'utf8' }).stdout.trim();
+}
+
 interface GateRig { repo: string; bin: string; home: string; log: string; nodeDir: string; pyDir: string }
 
 function gateRig(): GateRig {
@@ -35,6 +39,7 @@ function gateRig(): GateRig {
   mkdirSync(join(repo, 'src'), { recursive: true });
   copyFileSync(GATE, join(repo, 'scripts/cloud-agent/gate.sh'));
   writeFileSync(join(repo, 'src/a.ts'), 'tracked\n');
+  writeFileSync(join(repo, 'src/gone.ts'), 'tracked\n');
   git(repo, 'init', '-q');
   git(repo, 'add', '.');
   git(repo, 'commit', '-q', '-m', 'init');
@@ -49,17 +54,19 @@ function gateRig(): GateRig {
   ].join('\n'));
   executable(join(bin, 'id'), 'if [ "$1" = -u ]; then echo "$STUB_UID"; else exit "$ID_USER_EXIT"; fi');
   executable(join(bin, 'chown'), 'echo "chown $*" >> "$CALL_LOG"\nexit "$CHOWN_EXIT"');
-  executable(join(bin, 'mktemp'), '[ "$MKTEMP_EXIT" = 0 ] || exit "$MKTEMP_EXIT"\n/usr/bin/mktemp "$@"');
-  executable(join(bin, 'rsync'), '/usr/bin/rsync "$@"\nrc=$?\n[ "$RSYNC_EXIT" = 0 ] || exit "$RSYNC_EXIT"\nexit "$rc"');
+  executable(join(bin, 'mktemp'), '[ "$MKTEMP_EXIT" = 0 ] || exit "$MKTEMP_EXIT"\n[ -z "${MKTEMP_OUT:-}" ] || { echo "$MKTEMP_OUT"; exit 0; }\n/usr/bin/mktemp "$@"');
+  executable(join(bin, 'rsync'), 'echo "rsync $*" >> "$RSYNC_LOG"\n/usr/bin/rsync "$@"\nrc=$?\n[ "$RSYNC_EXIT" = 0 ] || exit "$RSYNC_EXIT"\nexit "$rc"');
+  executable(join(bin, 'git'), 'if [ "$1" = clone ] && [ "$CLONE_EXIT" != 0 ]; then exit "$CLONE_EXIT"; fi\nexec /usr/bin/git "$@"');
   executable(join(bin, 'runuser'), 'echo "runuser $* (cwd $PWD)" >> "$CALL_LOG"\ngit rev-parse HEAD > "$HEAD_LOG" 2>&1\necho "GATE: PASS"\nexit "$RUNUSER_EXIT"');
   return { repo, bin, home, log, nodeDir: join(bin, 'no-node'), pyDir: join(bin, 'no-python') };
 }
 
-interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number; idUserExit?: number; mktempExit?: number; rsyncExit?: number; chownExit?: number; home?: string }
+interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number; idUserExit?: number; mktempExit?: number; rsyncExit?: number; chownExit?: number; home?: string; cloneExit?: number; mktempOut?: string; cwd?: string }
 
 function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
-  const res = spawnSync('bash', [join(r.repo, 'scripts/cloud-agent/gate.sh'), ...args], {
-    cwd: r.repo,
+  const where = stub.cwd ?? r.repo;
+  const res = spawnSync('bash', [join(where, 'scripts/cloud-agent/gate.sh'), ...args], {
+    cwd: where,
     encoding: 'utf8',
     env: {
       ...process.env,
@@ -78,6 +85,9 @@ function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
       MKTEMP_EXIT: String(stub.mktempExit ?? 0),
       RSYNC_EXIT: String(stub.rsyncExit ?? 0),
       CHOWN_EXIT: String(stub.chownExit ?? 0),
+      CLONE_EXIT: String(stub.cloneExit ?? 0),
+      MKTEMP_OUT: stub.mktempOut ?? '',
+      RSYNC_LOG: join(r.bin, 'rsync.log'),
       HEAD_LOG: join(r.bin, 'head.log'),
     },
   });
@@ -150,10 +160,11 @@ describe('scripts/cloud-agent/gate.sh', () => {
     expect(res.calls).toEqual([]);
   });
 
-  test('as root it copies the whole working tree (.git, untracked and edited files, no node_modules) and re-runs itself as wbbagent with the same arguments', () => {
+  test('as root the copy is an independent repository with the working tree laid over it, and the gate re-runs as wbbagent with the same arguments', () => {
     const r = gateRig();
     writeFileSync(join(r.repo, 'src/a.ts'), 'edited\n');
     writeFileSync(join(r.repo, 'src/new-file.ts'), 'untracked\n');
+    rmSync(join(r.repo, 'src/gone.ts'));
     mkdirSync(join(r.repo, 'node_modules/pkg'), { recursive: true });
     writeFileSync(join(r.repo, 'node_modules/pkg/index.js'), 'dep\n');
     const res = gate(r, ['--only', 'build'], { uid: '0', runuserExit: 0 });
@@ -165,20 +176,34 @@ describe('scripts/cloud-agent/gate.sh', () => {
       `chown -R wbbagent: ${dir}`,
       `runuser -u wbbagent -- env HOME=${r.home} PATH=${r.pyDir}:${r.nodeDir}:${r.bin}:${process.env.PATH ?? ''} bash scripts/cloud-agent/gate.sh --only build (cwd ${dir})`,
     ]);
+    expect(lstatSync(join(dir, '.git')).isDirectory()).toBe(true);
+    expect(gitOut(dir, 'rev-parse', 'HEAD')).toBe(gitOut(r.repo, 'rev-parse', 'HEAD'));
     expect(readFileSync(join(dir, 'src/a.ts'), 'utf8')).toBe('edited\n');
     expect(readFileSync(join(dir, 'src/new-file.ts'), 'utf8')).toBe('untracked\n');
-    expect(existsSync(join(dir, '.git/HEAD'))).toBe(true);
+    expect(existsSync(join(dir, 'src/gone.ts'))).toBe(false);
     expect(existsSync(join(dir, 'node_modules'))).toBe(false);
     expect(res.stderr).toBe(`gate ran in ${dir}\n`);
     expect(lastLine(res.stdout)).toBe('GATE: PASS');
   });
 
+  test('from a LINKED worktree (.git is a pointer file) the copy still has its own .git directory and working git', () => {
+    const r = gateRig();
+    const wt = join(makeTempDirectory('wbb-gate-wt-'), 'wt');
+    git(r.repo, 'worktree', 'add', '-q', '--detach', wt);
+    expect(lstatSync(join(wt, '.git')).isFile()).toBe(true);
+    const res = gate(r, [], { uid: '0', cwd: wt });
+    const dir = join(r.home, readdirSync(r.home)[0]);
+    expect(res.code).toBe(0);
+    expect(lstatSync(join(dir, '.git')).isDirectory()).toBe(true);
+    expect(gitOut(dir, 'rev-parse', 'HEAD')).toBe(gitOut(wt, 'rev-parse', 'HEAD'));
+    expect(spawnSync('git', ['-C', dir, 'status', '--porcelain'], { encoding: 'utf8' }).status).toBe(0);
+  });
+
   test('git inside the copy answers with the checkout\'s own commit', () => {
     const r = gateRig();
     const res = gate(r, [], { uid: '0' });
-    const expected = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: r.repo, encoding: 'utf8' }).stdout;
     expect(res.code).toBe(0);
-    expect(readFileSync(join(r.bin, 'head.log'), 'utf8')).toBe(expected);
+    expect(readFileSync(join(r.bin, 'head.log'), 'utf8')).toBe(`${gitOut(r.repo, 'rev-parse', 'HEAD')}\n`);
   });
 
   test('as root the exit code of the re-run is the exit code of the gate', () => {
@@ -224,6 +249,38 @@ describe('scripts/cloud-agent/gate.sh', () => {
     expect(res.stderr).toBe(`gate: refusing to run: rsync into ${dir} failed (the partial copy is left there)\n`);
     expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
     expect(res.calls).toEqual([]);
+  });
+
+  test('as root a failing git clone is exit 3 naming the directory, with no rsync, chown or re-run', () => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', cloneExit: 128 });
+    const dir = join(r.home, readdirSync(r.home)[0]);
+    expect(res.code).toBe(3);
+    expect(res.stderr).toBe(`gate: refusing to run: git clone into ${dir} failed (the partial copy is left there)\n`);
+    expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
+    expect(res.calls).toEqual([]);
+    expect(existsSync(join(r.bin, 'rsync.log'))).toBe(false);
+  });
+
+  test('as root outside a git work tree is exit 3 with a clear message and nothing copied', () => {
+    const r = gateRig();
+    const plain = makeTempDirectory('wbb-gate-plain-');
+    mkdirSync(join(plain, 'scripts/cloud-agent'), { recursive: true });
+    copyFileSync(GATE, join(plain, 'scripts/cloud-agent/gate.sh'));
+    const res = gate(r, [], { uid: '0', cwd: plain });
+    expect(res.code).toBe(3);
+    expect(res.stderr).toBe(`gate: refusing to run: ${plain} is not a git work tree, so there is nothing to clone\n`);
+    expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
+    expect(readdirSync(r.home)).toEqual([]);
+  });
+
+  test.each([['/tmp/elsewhere'], ['relative-dir']])('as root a copy directory %s outside the gate home is refused before any --delete rsync', (out) => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', mktempOut: out });
+    expect(res.code).toBe(3);
+    expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
+    expect(res.stderr).toBe(`gate: refusing to run: the copy directory '${out}' is not inside ${r.home}; not copying\n`);
+    expect(existsSync(join(r.bin, 'rsync.log'))).toBe(false);
   });
 
   test('as root a failing chown is exit 3 and the gate does not run', () => {

@@ -10,12 +10,17 @@
 # failing step's own code (0 on pass), 2 for usage, 3 for a refusal.
 #
 # As root (the cloud session) the suite is red for reasons that are not the code: deploy scripts
-# refuse root, and root's global git config differs. So as root this script copies the WHOLE working
-# tree (.git and untracked files included, node_modules excluded: `npm ci` rebuilds it) into a fresh
-# directory under the gate user's home, hands it to that user and runs itself there. Tests read git
-# state (HEAD, objects), which is why .git comes along. It never deletes anything: the copy stays
-# (also after a failed copy), and `gate ran in <dir>` goes to stderr. Every failure before the re-run
-# (no gate user, no home, mktemp, rsync or chown failing) is exit 3 with `GATE: FAIL preflight`.
+# refuse root, and root's global git config differs. So as root this script makes an independent
+# copy in a fresh directory under the gate user's home, hands it to that user and runs itself there.
+# Tests read git state (HEAD, objects), so the copy is a real repository: `git clone --no-hardlinks .`
+# (works from an ordinary checkout, a LINKED worktree whose .git is only a pointer file, and a shallow
+# clone), then the working tree is laid over it with rsync (uncommitted edits and untracked files are
+# tested; `--delete` also drops files deleted in the working tree; .git and node_modules are excluded:
+# `npm ci` rebuilds the latter). That `--delete` only ever touches the fresh `mktemp -d` directory this
+# run created, and is refused unless that directory is absolute and inside the gate user's home.
+# The script deletes nothing else: the copy stays (also after a failed copy), and `gate ran in <dir>`
+# goes to stderr. Every failure before the re-run (no gate user, no home, not a git work tree, mktemp,
+# clone, rsync or chown failing) is exit 3 with `GATE: FAIL preflight`.
 #
 # Refuses (exit 3) when `node -v` is not v24.x or `python3 -V` is below 3.12: it never skips a gate.
 #
@@ -60,8 +65,16 @@ export PATH
 if [ "$(id -u)" = 0 ]; then
   id "$GATE_USER" > /dev/null 2>&1 || refuse "user $GATE_USER does not exist (run scripts/cloud-agent/setup.sh)"
   [ -d "$GATE_HOME" ] || refuse "the home of $GATE_USER, $GATE_HOME, is missing or not a directory"
+  git rev-parse --is-inside-work-tree > /dev/null 2>&1 || refuse "$PWD is not a git work tree, so there is nothing to clone"
   dir=$(mktemp -d "$GATE_HOME/gate.XXXXXX") || refuse "mktemp could not create a directory under $GATE_HOME"
-  rsync -a --exclude=/node_modules ./ "$dir"/ || refuse "rsync into $dir failed (the partial copy is left there)"
+  # The rsync below uses --delete: it must only ever run on the directory created just above.
+  case "$dir" in
+    "$GATE_HOME"/?*) ;;
+    *) refuse "the copy directory '$dir' is not inside $GATE_HOME; not copying" ;;
+  esac
+  case "$dir" in /*) ;; *) refuse "the copy directory '$dir' is not an absolute path; not copying" ;; esac
+  git clone -q --no-hardlinks . "$dir" || refuse "git clone into $dir failed (the partial copy is left there)"
+  rsync -a --delete --exclude=/.git --exclude=/node_modules ./ "$dir"/ || refuse "rsync into $dir failed (the partial copy is left there)"
   chown -R "$GATE_USER": "$dir" || refuse "chown of $dir to $GATE_USER failed"
   rc=0
   cd "$dir"
