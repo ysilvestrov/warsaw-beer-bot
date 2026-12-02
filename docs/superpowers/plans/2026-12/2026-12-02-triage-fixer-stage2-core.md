@@ -73,6 +73,7 @@ export function readDeployedRevision(distDir: string, readFile?: (path: string) 
 - [ ] **Step 4: проводка** `index.ts` → `start.ts` → `server.ts`/навички; `scripts/data-agent-smoke.sh` перевіряє лише код відповіді `/healthz`, його не чіпати.
 - [ ] **Step 5: `deploy.sh`** — крок запису; тест порядку: збірка → запис `REVISION` → рестарт бота → record-deployed → рестарт data-agent; тест «брудне дерево пише `dirty`»; тест «збій запису не змінює код виходу». Запустити `git diff --name-only origin/main | npx tsx scripts/autodeploy/deploy-hold-check.ts` із заголовком без маркера так, як це робить workflow `deploy-hold`, і записати у звіт, чи `deploy/deploy.sh` є hold-шляхом.
 - [ ] **Step 6: клієнтська команда `deployed`** — тести: предок → код 0; не предок → 20; `revision: null` → 21 без виклику git; git кидає «unknown revision» → 21; `--contains` не схожий на sha (7–40 hex) → usage, код 2; запит іде без заголовка `authorization`.
+- [ ] **Step 6а (з результату задачі 0):** клон хмарної сесії неглибокий — `git diff origin/main...HEAD` там дав `no merge base`. Тому `deployed` перед `merge-base` перевіряє `git rev-parse --is-shallow-repository`; на `true` — код 21 і в stderr `data-agent: shallow clone — run git fetch --unshallow`, без спроби вгадати. Тест на цей випадок.
 - [ ] **Step 7: повний гейт, коміт** `feat(data-agent): the service names the code revision it runs; client checks a fix is deployed`.
 
 ### Task 2: Клієнт працює за проксі хмарного середовища
