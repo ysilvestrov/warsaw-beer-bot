@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';;
 import { join } from 'node:path';
 import { Transform, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -59,6 +59,18 @@ export const SNAPSHOT_DOWNLOAD_WINDOW_MS = 15 * 60 * 1000;
 /** How many young files may be kept beyond the count; a caller building in a loop meets this bound. */
 export const SNAPSHOT_YOUNG_EXTRA = 7;
 
+/** Finished-gzip candidates: only regular files (lstat); a dangling link, a directory or a vanished entry is skipped. */
+function gzipEntries(dir: string): { name: string; mtimeMs: number; size: number }[] {
+  const out: { name: string; mtimeMs: number; size: number }[] = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(GZ_SUFFIX)) continue;
+    let st;
+    try { st = lstatSync(join(dir, name)); } catch { continue; }
+    if (st.isFile()) out.push({ name, mtimeMs: st.mtimeMs, size: st.size });
+  }
+  return out;
+}
+
 /**
  * Retention of finished gzips: the newest `keep` by mtime, plus at most SNAPSHOT_YOUNG_EXTRA more
  * among those younger than the download window (the newest of them), so never more than
@@ -71,8 +83,8 @@ export function retainSnapshots(
   stateDir: string, now: number, keep = 3, justWritten?: string, onError: (err: unknown) => void = () => {},
 ): string[] {
   const dir = dirOf(stateDir);
-  const all = readdirSync(dir).filter((name) => name.endsWith(GZ_SUFFIX))
-    .map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs }))
+  const all = gzipEntries(dir)
+    .map(({ name, mtimeMs }) => ({ name, mtime: mtimeMs }))
     .sort((a, b) => (a.name === justWritten ? -1 : b.name === justWritten ? 1
       : b.mtime - a.mtime || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)));
   const older = all.slice(keep);
@@ -130,8 +142,8 @@ function readMetadata(dir: string, id: string): SnapshotMetadata | null {
 export function findReusableSnapshot(stateDir: string, nowMs: number, windowMs: number): (SnapshotMetadata & { id: string }) | null {
   const dir = dirOf(stateDir);
   if (windowMs <= 0 || !existsSync(dir)) return null;
-  const [newest] = readdirSync(dir).filter((name) => name.endsWith(GZ_SUFFIX))
-    .map((name) => ({ name, age: nowMs - statSync(join(dir, name)).mtimeMs }))
+  const [newest] = gzipEntries(dir)
+    .map(({ name, mtimeMs, size }) => ({ name, size, age: nowMs - mtimeMs }))
     .filter((f) => f.age >= 0)
     .sort((a, b) => a.age - b.age);
   // Only the newest is considered: one that is too old, or has no valid metadata, means a build,
@@ -139,7 +151,8 @@ export function findReusableSnapshot(stateDir: string, nowMs: number, windowMs: 
   if (newest === undefined || newest.age >= windowMs) return null;
   const id = newest.name.slice(0, -GZ_SUFFIX.length);
   const stored = readMetadata(dir, id);
-  return stored === null ? null : { id, ...stored };
+  // A gzip whose size differs from what the metadata recorded is damaged: build a fresh one.
+  return stored === null || stored.bytes !== newest.size ? null : { id, ...stored };
 }
 
 // Counts and hashes the packed bytes as they pass on their way to disk, so the gzip is never read
@@ -204,7 +217,11 @@ export async function createSnapshotFile(
     throw err;
   }
   // Success: the gzip is in place, only the raw database is left to remove.
-  unlinkSync(raw);
+  try {
+    unlinkSync(raw);
+  } catch (err) {
+    onRetentionError(err);
+  }
   // The gzip is published: a pruning failure is reported, never turned into a failed task.
   try {
     retainSnapshots(stateDir, now(), keep, `${id}.db.gz`, onRetentionError);

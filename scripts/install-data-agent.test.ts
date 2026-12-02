@@ -44,9 +44,11 @@ function rig(host: { deployed?: boolean; envFile?: boolean; envText?: string } =
     'case "${!#}" in',
     '  */data-agent.env) echo "$STAT_OUT" ;;',
     '  */sudoers.d/wbb-data-agent) echo "$SUDOERS_STAT_OUT" ;;',
+    '  */wbb-data-agent.service) echo "$UNIT_STAT_OUT" ;;',
     '  *) echo "$DIR_STAT_OUT" ;;',
     'esac',
   ].join('\n'));
+  executable(join(bin, 'getent'), 'exit "$GROUP_EXISTS_EXIT"');
   executable(join(bin, 'visudo'), 'echo "visudo $*" >> "$CALL_LOG"\nexit "$VISUDO_EXIT"');
   executable(join(bin, 'systemctl'), [
     'echo "systemctl $*" >> "$CALL_LOG"',
@@ -59,7 +61,7 @@ function rig(host: { deployed?: boolean; envFile?: boolean; envText?: string } =
   return { root, bin, log };
 }
 
-function install(r: Rig, stub: { userExists?: boolean; stat?: string; dirStat?: string; sudoersStat?: string; visudoExit?: number; activeSeq?: string; asRoot?: boolean } = {}) {
+function install(r: Rig, stub: { userExists?: boolean; stat?: string; dirStat?: string; sudoersStat?: string; unitStat?: string; groupExists?: boolean; visudoExit?: number; activeSeq?: string; asRoot?: boolean } = {}) {
   writeFileSync(r.log, '');
   writeFileSync(`${r.log}.n`, '0');
   const res = spawnSync('bash', [SCRIPT], {
@@ -74,6 +76,8 @@ function install(r: Rig, stub: { userExists?: boolean; stat?: string; dirStat?: 
       STAT_OUT: stub.stat ?? 'wbb-data-agent 600',
       DIR_STAT_OUT: stub.dirStat ?? 'root 755',
       SUDOERS_STAT_OUT: stub.sudoersStat ?? 'root 440',
+      UNIT_STAT_OUT: stub.unitStat ?? 'root 644',
+      GROUP_EXISTS_EXIT: stub.groupExists ?? true ? '0' : '2',
       VISUDO_EXIT: String(stub.visudoExit ?? 0),
       ACTIVE_SEQ: stub.activeSeq ?? '3 0',
     },
@@ -212,6 +216,44 @@ describe('deploy/install-data-agent.sh', () => {
     expect(res.code).toBe(0);
     expect(res.calls.slice(0, 2)).toEqual(['id -u wbb-data-agent', 'visudo -cf <R>/etc/sudoers.d/.wbb-data-agent.new']);
     expect(res.stdout.split('\n')[4]).toBe('sudoers: installed /etc/sudoers.d/wbb-data-agent');
+  });
+
+  test('a unit with the right content but the wrong owner or mode is installed again', () => {
+    const r = rig();
+    install(r);
+    const res = install(r, { unitStat: 'wbb-data-agent 666', activeSeq: '0 0' });
+    expect(res.code).toBe(0);
+    expect(res.stdout.split('\n')[5]).toBe('unit: installed /etc/systemd/system/wbb-data-agent.service');
+  });
+
+  test('an existing user without a group of its name fails before anything is installed', () => {
+    const r = rig();
+    const res = install(r, { groupExists: false });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe('ERROR: user wbb-data-agent exists but no group named wbb-data-agent does — create it '
+      + '(groupadd --system wbb-data-agent) and make it the user\'s group (usermod -g wbb-data-agent wbb-data-agent). Nothing was changed.\n');
+    expect({ calls: res.calls, sudoers: existsSync(join(r.root, 'etc/sudoers.d')) }).toEqual({ calls: ['id -u wbb-data-agent'], sudoers: false });
+  });
+
+  test.each([
+    ['sudoers', 'etc/sudoers.d/wbb-data-agent', '/etc/sudoers.d/wbb-data-agent', 'Nothing was installed.'],
+    ['unit', 'etc/systemd/system/wbb-data-agent.service', '/etc/systemd/system/wbb-data-agent.service', 'The unit was not installed.'],
+  ])('refuses when the %s destination is a directory, instead of moving the file into it', (_name, rel, shown, tail) => {
+    const r = rig();
+    mkdirSync(join(r.root, rel), { recursive: true });
+    const res = install(r);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe(`ERROR: ${shown} is a directory — remove it, then re-run. ${tail}\n`);
+    expect(readdirSync(join(r.root, rel))).toEqual([]);
+  });
+
+  test('an export assignment in the env file fails naming the key, never the value', () => {
+    const secret = 's'.repeat(40);
+    const res = install(rig({ envText: `export DATA_AGENT_TOKEN=${secret}\nDATA_AGENT_PUBLIC_URL=https://a.example\n` }));
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe('ERROR: /etc/wbb-data-agent/data-agent.env has an \'export DATA_AGENT_TOKEN=...\' line; '
+      + 'systemd\'s EnvironmentFile does not accept \'export\' — write DATA_AGENT_TOKEN=... instead (the value is not shown)\n');
+    expect({ calls: res.calls, leaked: res.stdout.includes(secret) || res.stderr.includes(secret) }).toEqual({ calls: ['id -u wbb-data-agent'], leaked: false });
   });
 
   test('a unit that is not active right after start fails the install with the status hint', () => {

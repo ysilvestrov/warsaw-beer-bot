@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { buildSnapshot } from '../../src/data-agent/snapshot';
@@ -100,6 +100,7 @@ test.each([
   ['links without --out', ['links', '--snapshot', 's.db'], 'missing required flag: --out'],
   ['links with an empty --snapshot', ['links', '--snapshot', '', '--out', 'o.json'], '--snapshot must not be empty'],
   ['a flag without a value', ['links', '--snapshot', 's.db', '--out'], '--out needs a value'],
+  ['a flag whose value is another flag', ['links', '--snapshot', 's.db', '--out', '--help'], '--out needs a value'],
   ['an unknown flag', ['diff', '--before', 'a', '--after', 'b', '--force', '1'], 'unknown flag for diff: "--force"'],
   ['a flag of the other command', ['diff', '--before', 'a', '--out', 'b'], 'unknown flag for diff: "--out"'],
   ['a repeated flag', ['diff', '--before', 'a', '--before', 'b'], '--before given more than once'],
@@ -230,6 +231,38 @@ test('main prints exactly one stdout line and returns the exit code', async () =
     code: 3,
     out: [`{"before":"1111111","after":"2222222","dirty":false,"snapshotSha256":"${SHA}","compared":3,"changed":1,"onlyInBefore":0,"onlyInAfter":0}`],
     err: ['changed 10: null -> 9'],
+  });
+});
+
+test('links refuses --out naming the snapshot through a symlinked directory: exit 2, snapshot untouched', async () => {
+  const dir = scratch();
+  mkdirSync(join(dir, 'real'));
+  symlinkSync(join(dir, 'real'), join(dir, 'alias'));
+  writeFileSync(join(dir, 'real', 'snap.db'), 'snapshot bytes');
+  const outcome = await runCli(['links', '--snapshot', join(dir, 'alias', 'snap.db'), '--out', join(dir, 'real', 'snap.db')], deps());
+  expect({ outcome, bytes: readFileSync(join(dir, 'real', 'snap.db'), 'utf8') }).toEqual({
+    outcome: { exitCode: 2, stdout: null, stderr: [`--out must not be the snapshot file\n${USAGE}`] },
+    bytes: 'snapshot bytes',
+  });
+});
+
+test('links refuses --out that is a symlink to the snapshot file', async () => {
+  const dir = scratch();
+  writeFileSync(join(dir, 'snap.db'), 'snapshot bytes');
+  symlinkSync(join(dir, 'snap.db'), join(dir, 'out.json'));
+  const outcome = await runCli(['links', '--snapshot', join(dir, 'snap.db'), '--out', join(dir, 'out.json')], deps());
+  expect(outcome.exitCode).toBe(2);
+});
+
+test.each([
+  ['an empty snapshot digest', { snapshotSha256: '' }],
+  ['a digest that is not hex', { snapshotSha256: 'zz'.repeat(32) }],
+  ['a result keyed by something that is not a link id', { results: { 'not-a-link': 17 } }],
+  ['a result keyed by zero', { results: { 0: 17 } }],
+])('diff of a file with %s exits 1: it is not a replay', async (_name, over) => {
+  const paths = twoFiles(sample(), sample({ ...onC2, ...over }));
+  expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
+    exitCode: 1, stdout: null, stderr: [`Error: replay: ${paths.after} is not a replay:links file`],
   });
 });
 

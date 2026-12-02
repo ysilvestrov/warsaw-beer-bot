@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { createWriteStream, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, createWriteStream, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -9,7 +9,7 @@ import { openDb, type DB } from '../../storage/db';
 import { migrate } from '../../storage/schema';
 import { openReadOnlyDb } from '../db';
 import pino from 'pino';
-import { createSnapshotFile, retainSnapshots, snapshotFilePath, snapshotSkill, sweepSnapshotDir } from './snapshot-skill';
+import { createSnapshotFile, findReusableSnapshot, retainSnapshots, snapshotFilePath, snapshotSkill, sweepSnapshotDir } from './snapshot-skill';
 
 // A file source the build opens through `openSource`, as in production; `writer` is the test's
 // own handle for seeding. `opened` lists every connection handed out, so a test can check each
@@ -115,19 +115,29 @@ test('the raw database is created owner-only while it exists', async () => {
 });
 
 // A pruning step that fails must not turn a published artifact into a failed task.
-test('an old entry that cannot be removed is reported, the rest of retention goes on and the build stands', async () => {
+test('old entries that cannot be removed are each reported, and the build stands', async () => {
   const { openSource, stateDir } = setup();
   const dir = join(stateDir, 'snapshots');
-  mkdirSync(join(dir, 'stuck.db.gz'), { recursive: true });
-  writeFileSync(join(dir, 'old.db.gz'), 'x');
+  mkdirSync(dir, { recursive: true });
   const longAgo = new Date(Date.parse('2026-01-01T00:00:00.000Z'));
-  utimesSync(join(dir, 'stuck.db.gz'), longAgo, longAgo);
-  utimesSync(join(dir, 'old.db.gz'), longAgo, longAgo);
+  for (const name of ['old1.db.gz', 'old2.db.gz']) {
+    writeFileSync(join(dir, name), 'x');
+    utimesSync(join(dir, name), longAgo, longAgo);
+  }
   const errors: unknown[] = [];
-  const built = await createSnapshotFile(openSource, stateDir, 1, undefined, anHourLater, (err) => { errors.push(err); });
+  // The clock is read twice: for builtAt, then just before retention runs. The directory turns
+  // read-only on the second read, so every unlink of retention is refused.
+  const turnsReadOnlyOnSecondRead = [() => {}, () => chmodSync(dir, 0o500)];
+  const readOnlyAtRetention = () => { turnsReadOnlyOnSecondRead.shift()?.(); return anHourLater(); };
+  let built;
+  try {
+    built = await createSnapshotFile(openSource, stateDir, 1, undefined, readOnlyAtRetention, (err) => { errors.push(err); });
+  } finally {
+    chmodSync(dir, 0o700);
+  }
   expect({ errors, left: readdirSync(dir).sort() }).toEqual({
-    errors: [expect.objectContaining({ code: 'EISDIR' })],
-    left: [`${built.id}.db.gz`, `${built.id}.json`, 'stuck.db.gz'].sort(),
+    errors: [expect.objectContaining({ code: 'EACCES' }), expect.objectContaining({ code: 'EACCES' })],
+    left: [`${built.id}.db.gz`, `${built.id}.json`, 'old1.db.gz', 'old2.db.gz'].sort(),
   });
 });
 
@@ -374,6 +384,59 @@ describe('retention removes the metadata with its gzip', () => {
     }
     expect({ removed: retainSnapshots(stateDir, NOW, 3), left: readdirSync(dir).sort() })
       .toEqual({ removed: ['d.db.gz'], left: ['a.db.gz', 'a.json', 'b.db.gz', 'b.json', 'c.db.gz'] });
+  });
+});
+
+describe('directory scans skip entries that are not regular files', () => {
+  const NOW = Date.parse('2026-12-01T12:00:00.000Z');
+  const HOUR = 60 * 60_000;
+
+  test('retention prunes the old gzips although a dangling .db.gz link and a .db.gz directory are present', () => {
+    const { stateDir } = setup();
+    const dir = join(stateDir, 'snapshots');
+    mkdirSync(dir, { recursive: true });
+    symlinkSync(join(dir, 'nowhere'), join(dir, 'dangling.db.gz'));
+    mkdirSync(join(dir, 'folder.db.gz'));
+    for (const [name, hours] of [['a.db.gz', 2], ['b.db.gz', 3], ['c.db.gz', 4], ['d.db.gz', 5]] as [string, number][]) {
+      writeFileSync(join(dir, name), 'x');
+      const at = new Date(NOW - hours * HOUR);
+      utimesSync(join(dir, name), at, at);
+    }
+    expect(retainSnapshots(stateDir, NOW, 3)).toEqual(['d.db.gz']);
+  });
+
+  test('reuse ignores a dangling .db.gz link and answers with the real newest file', async () => {
+    const { openSource, stateDir } = setup();
+    const made = await createSnapshotFile(openSource, stateDir);
+    symlinkSync(join(stateDir, 'snapshots', 'nowhere'), join(stateDir, 'snapshots', 'dangling.db.gz'));
+    expect(findReusableSnapshot(stateDir, Date.now(), 60_000)?.id).toBe(made.id);
+  });
+
+  test('reuse refuses a gzip whose size differs from the stored metadata', async () => {
+    const { openSource, stateDir } = setup();
+    const made = await createSnapshotFile(openSource, stateDir);
+    writeFileSync(made.path, 'truncated');
+    expect(findReusableSnapshot(stateDir, Date.now(), 60_000)).toBeNull();
+  });
+});
+
+describe('a raw database that cannot be removed after the publish', () => {
+  test('the build still answers and reports the failure the way retention failures are reported', async () => {
+    const { openSource, stateDir } = setup();
+    const errors: unknown[] = [];
+    // At the end of the gzip write the raw file is swapped for a non-empty directory, which unlink refuses.
+    const openWrite = (path: string) => {
+      const out = createWriteStream(path, { mode: 0o600 });
+      const raw = path.replace(/\.db\.gz\.tmp$/, '.db');
+      out.once('finish', () => {
+        unlinkSync(raw);
+        mkdirSync(raw);
+        writeFileSync(join(raw, 'keep'), 'x');
+      });
+      return out;
+    };
+    const file = await createSnapshotFile(openSource, stateDir, 3, openWrite, Date.now, (err) => errors.push(err));
+    expect({ id: typeof file.id, errors: errors.length }).toEqual({ id: 'string', errors: 1 });
   });
 });
 

@@ -124,7 +124,7 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
   try {
     // From the bytes just hashed, so the hash describes exactly what is probed. `wx`: a name that
     // exists already is not ours to overwrite, nor to delete.
-    writeFileSync(copyPath, bytes, { flag: 'wx' });
+    writeFileSync(copyPath, bytes, { flag: 'wx', mode: 0o600 });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') removeIfPresent(copyPath);
     throw err;
@@ -226,8 +226,11 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
       stoppedBy: refusedAt !== null ? 'refused' : budgetStopped ? 'budget' : null,
     };
   } finally {
-    db?.close();
-    removeIfPresent(copyPath);
+    try {
+      db?.close();
+    } finally {
+      removeIfPresent(copyPath);
+    }
   }
 }
 

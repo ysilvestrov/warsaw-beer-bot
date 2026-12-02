@@ -139,6 +139,8 @@ const broken: [string, (f: Record<string, unknown>) => string][] = [
   ['an unknown stoppedBy', (f) => JSON.stringify({ ...f, stoppedBy: 'tired' })],
   ['a malformed revision', (f) => JSON.stringify({ ...f, codeRevision: { commit: 'abc', dirty: false } })],
   ['probedAt that is not a string', (f) => JSON.stringify({ ...f, probedAt: 7 })],
+  ['a snapshot digest that is empty', (f) => JSON.stringify({ ...f, snapshotSha256: '' })],
+  ['a snapshot digest in capitals', (f) => JSON.stringify({ ...f, snapshotSha256: 'AB'.repeat(32) })],
 ];
 
 test('control: the three-row form with a good last row is a replay, so each case below fails on its bad row alone', () => {

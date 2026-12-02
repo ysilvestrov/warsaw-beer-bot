@@ -205,17 +205,50 @@ describe('scripts/data-agent-smoke.sh', () => {
     expect(res.calls.filter((c) => c.includes('data-agent.env'))).toEqual(['sudo -u wbb-data-agent cat /etc/wbb-data-agent/data-agent.env']);
   });
 
-  test('parses export prefixes, CRLF, whitespace, quotes and comments in the env file', () => {
+  test('parses CRLF, whitespace, quotes and comments in the env file', () => {
     const r = rig([
       '# a comment: DATA_AGENT_PORT=1',
       '',
-      `  export DATA_AGENT_TOKEN = '${TOKEN}'  \r`,
+      `  DATA_AGENT_TOKEN = '${TOKEN}'  \r`,
       `DATA_AGENT_PUBLIC_URL="${PUBLIC}"\r`,
       'DATA_AGENT_PORT=3111',
     ].join('\n'));
     const res = smoke(r);
     expect(res.code).toBe(0);
     expect(res.calls.filter((c) => c.startsWith('npm data-agent'))).toEqual([`npm data-agent snapshot url=${PUBLIC} token=match`]);
+  });
+
+  test('an `export KEY=` line does not count as KEY: systemd would not read it either', () => {
+    const res = smoke(rig(`export DATA_AGENT_TOKEN=${TOKEN}\nDATA_AGENT_PUBLIC_URL=${PUBLIC}\nDATA_AGENT_PORT=3111\n`));
+    expect(lines(res.stdout)[2]).toBe('FAIL env-file: DATA_AGENT_TOKEN is absent from /etc/wbb-data-agent/data-agent.env');
+  });
+
+  test('takes the database and state directory from the env file when it sets them', () => {
+    const r = rig(`${ENV_TEXT}DATABASE_PATH=/srv/other/bot.db\nDATA_AGENT_STATE_DIR=/srv/agent-state\n`);
+    mkdirSync(join(r.root, 'srv/other'), { recursive: true });
+    writeFileSync(join(r.root, 'srv/other/bot.db'), 'db');
+    chmodSync(join(r.root, 'srv/other/bot.db'), 0o444);
+    mkdirSync(join(r.root, 'srv/agent-state'), { recursive: true });
+    const res = smoke(r, ['--issue', '42']);
+    expect(res.calls.filter((c) => c.includes('bot.db') || c.includes('agent-state'))).toEqual([
+      'sudo -u wbb-data-agent test -r /srv/other/bot.db',
+      'sudo -u wbb-data-agent test -w /srv/other/bot.db',
+      'sudo -u wbb-data-agent test -e /srv/agent-state/search-budget.json',
+      'sudo -u wbb-data-agent test -d /srv/agent-state',
+      'sudo -u wbb-data-agent test -x /srv/agent-state',
+      'sudo -u wbb-data-agent test -e /srv/agent-state/search-budget.json',
+      'sudo -u wbb-data-agent test -d /srv/agent-state',
+      'sudo -u wbb-data-agent test -x /srv/agent-state',
+    ]);
+  });
+
+  test('a budget that could not be checked fails the empty-page check instead of comparing two empty reads', () => {
+    // The state directory does not exist for the service user: test -e and test -d both fail, as when sudo is denied.
+    const r = rig(`${ENV_TEXT}DATA_AGENT_STATE_DIR=/srv/unreachable\n`);
+    const res = smoke(r, ['--issue', '42']);
+    expect(lines(res.stdout).filter((l) => l.includes('adjudicate-empty'))).toEqual([
+      'FAIL adjudicate-empty: cannot read /srv/unreachable/search-budget.json as wbb-data-agent',
+    ]);
   });
 
   test('an absent token is reported as absent, an empty one as empty', () => {

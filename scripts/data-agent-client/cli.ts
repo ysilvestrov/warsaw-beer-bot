@@ -77,7 +77,7 @@ function readFlags(command: string, spec: Record<string, FlagSpec>, rest: string
     if (!name.startsWith('--')) throw new UsageError(`unexpected argument: ${shown(name)}`);
     if (!Object.hasOwn(spec, name)) throw new UsageError(`unknown flag for ${command}: ${shown(name)}`);
     if (flags.has(name)) throw new UsageError(`${name} given more than once`);
-    if (i + 1 >= rest.length) throw new UsageError(`${name} needs a value`);
+    if (i + 1 >= rest.length || rest[i + 1].startsWith('--')) throw new UsageError(`${name} needs a value`);
     flags.set(name, rest[i + 1]);
   }
   for (const [name, { required }] of Object.entries(spec)) {
@@ -139,7 +139,13 @@ export function writeFileAtomic(path: string, data: Buffer): void {
   const fd = openSync(tmp, 'wx', 0o600);
   try {
     try {
-      writeSync(fd, data);
+      // writeSync may take fewer bytes than offered (a full disk): every byte or an error, never a
+      // partial file renamed into place.
+      for (let done = 0; done < data.length;) {
+        const n = writeSync(fd, data, done, data.length - done);
+        if (n === 0) throw new Error(`write to ${tmp} accepted no bytes`);
+        done += n;
+      }
     } finally {
       closeSync(fd);
     }

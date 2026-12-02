@@ -109,11 +109,15 @@ card_skills() {
 
 http_code() { curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$@" 2>/dev/null || true; }
 
-# The budget file as the service user sees it ("" when it does not exist yet). Fails when unreadable.
+# The budget file as the service user sees it ("" when it does not exist yet). Fails when it could not be checked.
 budget_text() {
   if as_service test -e "$R$BUDGET_FILE"; then
     as_service cat "$R$BUDGET_FILE"
+    return
   fi
+  # `test -e` failing means "absent" only when the directory itself was reached: a denied sudo or a
+  # directory the service user cannot traverse is "could not check", never an empty read.
+  as_service test -d "$R$STATE_DIR" && as_service test -x "$R$STATE_DIR"
 }
 
 # Today's (UTC) used.search from budget text ($1; "" = no file yet, which counts 0) into COUNT. Returns 1
@@ -145,8 +149,8 @@ FIRST_BID=""
 # (scripts/data-agent-smoke.test.ts compares the two copies; neither script sources the other).
 # Looks KEY ($1) up in ENV_TEXT, the text of an EnvironmentFile: ENV_FOUND=1 and ENV_VALUE=<value>, or
 # ENV_FOUND=0 and ENV_VALUE="" when no line assigns KEY (absent is not empty). Skips blank lines and
-# `#` comments; strips a trailing CR, surrounding whitespace, an optional `export ` prefix and one
-# pair of matching surrounding quotes; the last assignment wins. Builtins only, and the text arrives
+# `#` comments; strips a trailing CR, surrounding whitespace and one pair of matching surrounding
+# quotes (no `export ` prefix: systemd's EnvironmentFile does not accept it, so `export KEY=…` is not KEY); the last assignment wins. Builtins only, and the text arrives
 # through a pipe from a forked printf: a value (the token) never reaches a command line or a file.
 env_lookup() {
   local key=$1 line name value
@@ -157,9 +161,6 @@ env_lookup() {
     line=${line#"${line%%[![:space:]]*}"}
     line=${line%"${line##*[![:space:]]}"}
     case "$line" in '' | '#'*) continue ;; esac
-    case "$line" in
-      'export '*) line=${line#export }; line=${line#"${line%%[![:space:]]*}"} ;;
-    esac
     case "$line" in *=*) ;; *) continue ;; esac
     name=${line%%=*}
     name=${name%"${name##*[![:space:]]}"}
@@ -202,6 +203,10 @@ check_env_file() {
   env_lookup DATA_AGENT_PUBLIC_URL
   PUBLIC_URL_FOUND=$ENV_FOUND
   PUBLIC_URL=$ENV_VALUE
+  env_lookup DATABASE_PATH
+  if [ "$ENV_FOUND" = 1 ] && [ -n "$ENV_VALUE" ]; then BOT_DB=$ENV_VALUE; fi
+  env_lookup DATA_AGENT_STATE_DIR
+  if [ "$ENV_FOUND" = 1 ] && [ -n "$ENV_VALUE" ]; then STATE_DIR=$ENV_VALUE; BUDGET_FILE=$STATE_DIR/search-budget.json; fi
   env_lookup DATA_AGENT_TOKEN
   TOKEN=$ENV_VALUE
   if [ "$ENV_FOUND" = 0 ]; then REASON="DATA_AGENT_TOKEN is absent from $ENV_FILE"; return 1; fi

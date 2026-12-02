@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pickToken, REFUSAL_EXIT_CODES, writeFileAtomic as writeBytesAtomic } from '../data-agent-client/cli';
 import { remoteSearchFor, type RemoteSearchOptions } from '../data-agent-client/remote-search';
 import type { BeerSearch } from '../../src/sources/untappd/search';
@@ -51,7 +51,7 @@ function readFlags(command: string, spec: FlagSpec, rest: string[]): Map<string,
     if (!name.startsWith('--')) throw new UsageError(`unexpected argument: ${shown(name)}`);
     if (!Object.hasOwn(spec, name)) throw new UsageError(`unknown flag for ${command}: ${shown(name)}`);
     if (flags.has(name)) throw new UsageError(`${name} given more than once`);
-    if (i + 1 >= rest.length) throw new UsageError(`${name} needs a value`);
+    if (i + 1 >= rest.length || rest[i + 1].startsWith('--')) throw new UsageError(`${name} needs a value`);
     if (rest[i + 1].length === 0) throw new UsageError(`${name} must not be empty`);
     flags.set(name, rest[i + 1]);
   }
@@ -59,6 +59,13 @@ function readFlags(command: string, spec: FlagSpec, rest: string[]): Map<string,
     if (required && !flags.has(name)) throw new UsageError(`missing required flag: ${name}`);
   }
   return flags;
+}
+
+/** Where a path really lands: symlinks in the file or in its directory resolved; a path that does not exist keeps its lexical form. */
+function realPathOf(path: string): string {
+  const abs = resolve(path);
+  if (existsSync(abs)) return realpathSync(abs);
+  try { return join(realpathSync(dirname(abs)), basename(abs)); } catch { return abs; }
 }
 
 function positive(flag: string, text: string): number {
@@ -78,7 +85,7 @@ function parseArgs(argv: string[]): Exclude<ReplayArgs, { command: 'usage' }> {
   if (command === 'diff' || command === 'issue-diff') return { command, before: flag('--before'), after: flag('--after') };
   const [snapshot, out] = [flag('--snapshot'), flag('--out')];
   // The atomic write would replace the evidence itself with its own answer.
-  if (resolve(snapshot) === resolve(out)) throw new UsageError('--out must not be the snapshot file');
+  if (realPathOf(snapshot) === realPathOf(out)) throw new UsageError('--out must not be the snapshot file');
   if (command === 'links') return { command, snapshot, out };
   const callsPerRow = flags.has('--calls-per-row') ? positive('--calls-per-row', flag('--calls-per-row')) : DEFAULT_CALLS_PER_ROW;
   return { command: 'issue', snapshot, issue: positive('--issue', flag('--issue')), out, callsPerRow };
@@ -101,6 +108,7 @@ export function writeFileAtomic(path: string, data: string): void {
 
 const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const isAnswer = (v: unknown): v is LinkAnswer => v === null || v === 'drop' || (Number.isSafeInteger(v) && (v as number) > 0);
+const isSha256 = (v: unknown): boolean => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const isRevision = (v: unknown): boolean =>
@@ -110,13 +118,14 @@ function parseReplayFile(path: string, text: string): ReplayFile {
   const notReplay = new Error(`replay: ${path} is not a replay:links file`);
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw notReplay; }
-  if (!isRecord(value) || typeof value.snapshotSha256 !== 'string') throw notReplay;
+  if (!isRecord(value) || !isSha256(value.snapshotSha256)) throw notReplay;
   if (!isCount(value.snapshotSchemaVersion) || !isCount(value.codeSchemaHead)) throw notReplay;
   // Absent is a file from a tree older than revisions; present must be well formed.
   if (Object.hasOwn(value, 'codeRevision') && !isRevision(value.codeRevision)) throw notReplay;
   const { counts, results } = value;
   if (!isRecord(counts) || !['replayed', 'pinned', 'noTapRow', 'emptyRef'].every((k) => isCount(counts[k]))) throw notReplay;
-  if (!isRecord(results) || !Object.values(results).every(isAnswer)) throw notReplay;
+  if (!isRecord(results) || !Object.values(results).every(isAnswer)
+    || !Object.keys(results).every((k) => /^[1-9][0-9]*$/.test(k) && Number.isSafeInteger(Number(k)))) throw notReplay;
   return value as unknown as ReplayFile;
 }
 

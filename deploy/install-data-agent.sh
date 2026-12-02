@@ -39,8 +39,8 @@ cd "$(dirname "$0")/.."
 # (scripts/data-agent-smoke.test.ts compares the two copies; neither script sources the other).
 # Looks KEY ($1) up in ENV_TEXT, the text of an EnvironmentFile: ENV_FOUND=1 and ENV_VALUE=<value>, or
 # ENV_FOUND=0 and ENV_VALUE="" when no line assigns KEY (absent is not empty). Skips blank lines and
-# `#` comments; strips a trailing CR, surrounding whitespace, an optional `export ` prefix and one
-# pair of matching surrounding quotes; the last assignment wins. Builtins only, and the text arrives
+# `#` comments; strips a trailing CR, surrounding whitespace and one pair of matching surrounding
+# quotes (no `export ` prefix: systemd's EnvironmentFile does not accept it, so `export KEY=…` is not KEY); the last assignment wins. Builtins only, and the text arrives
 # through a pipe from a forked printf: a value (the token) never reaches a command line or a file.
 env_lookup() {
   local key=$1 line name value
@@ -51,9 +51,6 @@ env_lookup() {
     line=${line#"${line%%[![:space:]]*}"}
     line=${line%"${line##*[![:space:]]}"}
     case "$line" in '' | '#'*) continue ;; esac
-    case "$line" in
-      'export '*) line=${line#export }; line=${line#"${line%%[![:space:]]*}"} ;;
-    esac
     case "$line" in *=*) ;; *) continue ;; esac
     name=${line%%=*}
     name=${name%"${name##*[![:space:]]}"}
@@ -96,6 +93,11 @@ echo "entry point: $ENTRY exists"
 
 # 2. Its own system user: owns nothing of the bot's, cannot log in.
 if id -u "$SVC_USER" >/dev/null 2>&1; then
+  # The unit says Group=$SVC_USER and the env file is created with -g $SVC_USER.
+  if ! getent group "$SVC_USER" >/dev/null 2>&1; then
+    echo "ERROR: user $SVC_USER exists but no group named $SVC_USER does — create it (groupadd --system $SVC_USER) and make it the user's group (usermod -g $SVC_USER $SVC_USER). Nothing was changed." >&2
+    exit 1
+  fi
   echo "user $SVC_USER: already exists"
 else
   useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$SVC_USER"
@@ -143,6 +145,21 @@ if [ "$env_stat" != "$SVC_USER 600" ]; then
 fi
 # The two keys the example ships empty. Read as root; only key names are ever printed.
 ENV_TEXT=$(cat "$R$ENV_FILE")
+# systemd's EnvironmentFile does not accept `export KEY=...`: such a line would pass a shell-style
+# check and still leave the service without KEY. Only the key name is printed.
+while IFS= read -r line || [ -n "$line" ]; do
+  line=${line#"${line%%[![:space:]]*}"}
+  case "$line" in
+    'export '*=*)
+      line=${line#export }
+      line=${line#"${line%%[![:space:]]*}"}
+      name=${line%%=*}
+      name=${name%"${name##*[![:space:]]}"}
+      echo "ERROR: $ENV_FILE has an 'export $name=...' line; systemd's EnvironmentFile does not accept 'export' — write $name=... instead (the value is not shown)" >&2
+      exit 1
+      ;;
+  esac
+done < <(printf '%s\n' "$ENV_TEXT")
 env_lookup DATA_AGENT_TOKEN
 if [ "$ENV_FOUND" = 0 ]; then
   echo "ERROR: DATA_AGENT_TOKEN is absent from $ENV_FILE — add it (openssl rand -hex 32) with sudoedit $ENV_FILE" >&2
@@ -173,6 +190,10 @@ echo "env file: $ENV_FILE is owned by $SVC_USER, mode 600; DATA_AGENT_TOKEN and 
 
 # 4. The sudoers rule deploy.sh's restart needs.
 if [ -n "$R" ]; then mkdir -p "$R/etc/sudoers.d" "$R/etc/systemd/system"; fi
+if [ -d "$R$SUDOERS" ] && [ ! -L "$R$SUDOERS" ]; then
+  echo "ERROR: $SUDOERS is a directory — remove it, then re-run. Nothing was installed." >&2
+  exit 1
+fi
 if [ -f "$R$SUDOERS" ] && [ ! -L "$R$SUDOERS" ] && cmp -s deploy/sudoers.d/wbb-data-agent "$R$SUDOERS" \
     && [ "$(stat -c '%U %a' "$R$SUDOERS")" = "root 440" ]; then
   echo "sudoers: $SUDOERS already up to date"
@@ -187,7 +208,12 @@ else
 fi
 
 # 5. The unit.
-if [ -f "$R$UNIT_FILE" ] && cmp -s deploy/wbb-data-agent.service "$R$UNIT_FILE"; then
+if [ -d "$R$UNIT_FILE" ] && [ ! -L "$R$UNIT_FILE" ]; then
+  echo "ERROR: $UNIT_FILE is a directory — remove it, then re-run. The unit was not installed." >&2
+  exit 1
+fi
+if [ -f "$R$UNIT_FILE" ] && [ ! -L "$R$UNIT_FILE" ] && cmp -s deploy/wbb-data-agent.service "$R$UNIT_FILE" \
+    && [ "$(stat -c '%U %a' "$R$UNIT_FILE")" = "root 644" ]; then
   echo "unit: $UNIT_FILE already up to date"
 else
   install -m 0644 "${OWNER[@]}" deploy/wbb-data-agent.service "$R$UNIT_FILE"

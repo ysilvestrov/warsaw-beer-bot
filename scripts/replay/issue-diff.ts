@@ -91,7 +91,7 @@ export function parseIssueReplayFile(path: string, text: string): IssueReplayFil
   const notReplay = new Error(`replay: ${path} is not a replay:issue file`);
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw notReplay; }
-  if (!isRecord(value) || typeof value.snapshotSha256 !== 'string' || !isPositive(value.issue)) throw notReplay;
+  if (!isRecord(value) || typeof value.snapshotSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.snapshotSha256) || !isPositive(value.issue)) throw notReplay;
   if (!isCount(value.snapshotSchemaVersion) || !isCount(value.codeSchemaHead) || typeof value.probedAt !== 'string') throw notReplay;
   if (!Number.isFinite(Date.parse(value.probedAt))) throw notReplay;
   // Absent is a file from a tree older than revisions; present must be well formed.

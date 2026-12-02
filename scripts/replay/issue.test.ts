@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSnapshot } from '../../src/data-agent/snapshot';
@@ -432,6 +432,18 @@ test('the scratch copy holds exactly the bytes whose hash the file names', async
   const hashes: string[] = [];
   const replay = asReplay(await f.run(fakeSearch().search, { onScratchCopy: (path) => { hashes.push(sha256(path)); } }));
   expect(hashes).toEqual([replay.snapshotSha256]);
+});
+
+test('the scratch copy is owner-only whatever the umask', async () => {
+  const f = await fixture();
+  const modes: number[] = [];
+  const previous = process.umask(0o022);
+  try {
+    await f.run(fakeSearch().search, { onScratchCopy: (path) => { modes.push(statSync(path).mode & 0o777); } });
+  } finally {
+    process.umask(previous);
+  }
+  expect(modes).toEqual([0o600]);
 });
 
 test('a rescued row carries the bid it was matched to; other verdicts carry null', async () => {

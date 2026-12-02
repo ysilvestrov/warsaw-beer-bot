@@ -39,6 +39,7 @@ test.each([
   [['closeout', '--issue', '7', '--"quoted"', '5'], 'unknown flag for closeout: "--\\"quoted\\""'],
   [['closeout', '--issue', '7', '--issue', '8'], '--issue given more than once'],
   [['snapshot', '--out'], '--out needs a value'],
+  [['snapshot', '--out', '--help'], '--out needs a value'],
   [['snapshot'], 'missing required flag: --out'],
   [['adjudicate', '--limit', '5'], 'missing required flag: --issue'],
   [['closeout', '7'], 'unexpected argument: "7"'],
