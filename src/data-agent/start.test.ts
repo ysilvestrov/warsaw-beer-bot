@@ -38,20 +38,29 @@ async function occupy(port = 0): Promise<{ server: Server; port: number }> {
 const release = (server: Server) => new Promise<void>((resolve) => server.close(() => resolve()));
 
 test('a free port starts the service and health answers', async () => {
-  const agent = await startDataAgent(env(), log, null);
+  const agent = await startDataAgent(env(), log, null, { now: () => 7000 });
   const port = (agent.server.address() as AddressInfo).port;
   const res = await fetch(`http://127.0.0.1:${port}/healthz`);
   const body = await res.json();
   await agent.close();
-  expect({ status: res.status, body }).toEqual({ status: 200, body: { ok: true, revision: null } });
+  expect({ status: res.status, body }).toEqual({ status: 200, body: { ok: true, revision: null, uptimeSeconds: 0 } });
 });
 
 test('the revision it is started with is what /healthz names', async () => {
-  const agent = await startDataAgent(env(), log, 'abcdef0123456789abcdef0123456789abcdef01');
+  const agent = await startDataAgent(env(), log, 'abcdef0123456789abcdef0123456789abcdef01', { now: () => 0 });
   const port = (agent.server.address() as AddressInfo).port;
   const body = await (await fetch(`http://127.0.0.1:${port}/healthz`)).json();
   await agent.close();
-  expect(body).toEqual({ ok: true, revision: 'abcdef0123456789abcdef0123456789abcdef01' });
+  expect(body).toEqual({ ok: true, revision: 'abcdef0123456789abcdef0123456789abcdef01', uptimeSeconds: 0 });
+});
+
+test('the clock handed to startDataAgent is the uptime clock: started at 1000 ms, read at 1 235 000 ms is 1234 s', async () => {
+  const ticks = [1000, 1_235_000];
+  const agent = await startDataAgent(env(), log, null, { now: () => ticks.shift() ?? Number.NaN });
+  const port = (agent.server.address() as AddressInfo).port;
+  const body = await (await fetch(`http://127.0.0.1:${port}/healthz`)).json();
+  await agent.close();
+  expect(body).toEqual({ ok: true, revision: null, uptimeSeconds: 1234 });
 });
 
 test('a port already in use rejects with EADDRINUSE', async () => {

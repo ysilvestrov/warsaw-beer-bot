@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { DEPLOYED_EXIT_CODES, fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic, type DeployedDeps } from './cli';
+import { DEPLOYED_EXIT_CODES, SETTLE_SECONDS, fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic, type DeployedDeps } from './cli';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readServiceRevision, type ClientRefusal, type SkillFile, type SkillResult } from './client';
@@ -17,6 +17,7 @@ const USAGE = [
   '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
   '  npm run -s data-agent -- closeout --issue <n>',
   '  npm run -s data-agent -- deployed --contains <commit>',
+  '    exit 0 deployed and settled, 20 not deployed, 21 not proven, 22 deployed but not settled yet',
 ].join('\n');
 
 test.each([
@@ -86,8 +87,9 @@ test('the reasons map to their exit codes', () => {
   expect(REFUSAL_EXIT_CODES).toEqual({ invalid_input: 10, busy: 11, circuit_open: 12, budget_exhausted: 13, canary_failed: 14, unknown: 15 });
 });
 
-test('deployed has its own two exit codes', () => {
-  expect(DEPLOYED_EXIT_CODES).toEqual({ NOT_DEPLOYED: 20, NOT_PROVEN: 21 });
+test('deployed has its own exit codes and settle window', () => {
+  expect(DEPLOYED_EXIT_CODES).toEqual({ NOT_DEPLOYED: 20, NOT_PROVEN: 21, NOT_SETTLED: 22 });
+  expect(SETTLE_SECONDS).toBe(1200);
 });
 
 const plain = Buffer.from('not really sqlite, but bytes are bytes');
@@ -389,7 +391,7 @@ describe('deployed --contains', () => {
   type Run = DeployedDeps['run'];
 
   /** A recorded `git`: each call is answered from `answers` by its command line. */
-  function rig(health: { revision: string | null } | Error, answers: Record<string, { status: number | null; stdout?: string }>) {
+  function rig(health: { revision: string | null; uptimeSeconds: number | null } | Error, answers: Record<string, { status: number | null; stdout?: string }>) {
     const gitCalls: string[] = [];
     const run: Run = (command, args) => {
       gitCalls.push(`${command} ${args.join(' ')}`);
@@ -408,28 +410,64 @@ describe('deployed --contains', () => {
   const SHALLOW_NO = { 'rev-parse --is-shallow-repository': { status: 0, stdout: 'false\n' } };
   const ANCESTOR = `merge-base --is-ancestor ${FIX} ${SHA}`;
 
-  test('a fix that is an ancestor of the running revision: contains true, exit 0', async () => {
-    const r = rig({ revision: SHA }, { ...SHALLOW_NO, [ANCESTOR]: { status: 0 } });
+  test('a fix that is an ancestor of a revision that has run long enough: contains true, settled true, exit 0', async () => {
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...SHALLOW_NO, [ANCESTOR]: { status: 0 } });
     const outcome = await runCommand(['deployed', '--contains', FIX], r.deps);
     expect({ outcome, git: r.gitCalls }).toEqual({
-      outcome: { exitCode: 0, stdout: `{"revision":"${SHA}","contains":true}`, stderr: [] },
+      outcome: { exitCode: 0, stdout: `{"revision":"${SHA}","contains":true,"settled":true,"uptimeSeconds":5000}`, stderr: [] },
       git: ['git rev-parse --is-shallow-repository', `git ${ANCESTOR}`],
     });
   });
 
+  const contained = (uptimeSeconds: number | null) => {
+    const r = rig({ revision: SHA, uptimeSeconds }, { ...SHALLOW_NO, [ANCESTOR]: { status: 0 } });
+    return runCommand(['deployed', '--contains', FIX], r.deps);
+  };
+
+  test.each([
+    [1199, 'wait 1 s'],
+    [0, 'wait 1200 s'],
+    [600, 'wait 600 s'],
+  ])('deployed but only %i s of uptime: settled false, exit 22, stderr says to %s', async (uptime, wait) => {
+    expect(await contained(uptime)).toEqual({
+      exitCode: 22,
+      stdout: `{"revision":"${SHA}","contains":true,"settled":false,"uptimeSeconds":${uptime}}`,
+      stderr: [`data-agent: the fix is deployed but not settled — ${wait} (a failed deploy is rolled back within this window)`],
+    });
+  });
+
+  test.each([1200, 1201])('%i s of uptime is settled: exit 0', async (uptime) => {
+    expect(await contained(uptime)).toEqual({
+      exitCode: 0, stdout: `{"revision":"${SHA}","contains":true,"settled":true,"uptimeSeconds":${uptime}}`, stderr: [],
+    });
+  });
+
+  test.each([
+    ['missing', null, 'null'],
+    ['fractional', 1500.5, '1500.5'],
+    ['negative', -1, '-1'],
+  ])('contains true with an uptime that is %s: settled null, exit 21, stderr names the cause', async (_label, uptime, printed) => {
+    const out = await contained(uptime);
+    expect(out).toEqual({
+      exitCode: 21,
+      stdout: `{"revision":"${SHA}","contains":true,"settled":null,"uptimeSeconds":null}`,
+      stderr: [`data-agent: the fix is deployed, but /healthz gives no usable uptimeSeconds (${printed}) — the service is older than this check or broken`],
+    });
+  });
+
   test('a fix that is not an ancestor: contains false, exit 20', async () => {
-    const r = rig({ revision: SHA }, { ...SHALLOW_NO, [ANCESTOR]: { status: 1 } });
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...SHALLOW_NO, [ANCESTOR]: { status: 1 } });
     expect(await runCommand(['deployed', '--contains', FIX], r.deps))
-      .toEqual({ exitCode: 20, stdout: `{"revision":"${SHA}","contains":false}`, stderr: [] });
+      .toEqual({ exitCode: 20, stdout: `{"revision":"${SHA}","contains":false,"settled":null,"uptimeSeconds":5000}`, stderr: [] });
   });
 
   const NO_REVISION = {
-    exitCode: 21, stdout: '{"revision":null,"contains":null}',
+    exitCode: 21, stdout: '{"revision":null,"contains":null,"settled":null,"uptimeSeconds":5000}',
     stderr: ['data-agent: the service names no code revision (an older service, a deploy from a dirty tree, or a failed REVISION write)'],
   };
 
   test('an explicit null revision is contains null, exit 21, one explanatory stderr line, and git is never asked', async () => {
-    const r = rig({ revision: null }, {});
+    const r = rig({ revision: null, uptimeSeconds: 5000 }, {});
     expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls })
       .toEqual({ outcome: NO_REVISION, git: [] });
   });
@@ -438,27 +476,30 @@ describe('deployed --contains', () => {
     const server = createServer((_req, res) => { res.end('{"ok":true}'); });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const r = rig({ revision: SHA }, {});
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, {});
     const outcome = await runCommand(['deployed', '--contains', FIX], {
       ...r.deps, deployed: { ...r.deps.deployed, health: () => readServiceRevision(base) },
     });
     await new Promise<void>((resolve) => { server.close(() => resolve()); });
-    expect({ outcome, git: r.gitCalls }).toEqual({ outcome: NO_REVISION, git: [] });
+    expect({ outcome, git: r.gitCalls }).toEqual({
+      outcome: { ...NO_REVISION, stdout: '{"revision":null,"contains":null,"settled":null,"uptimeSeconds":null}' },
+      git: [],
+    });
   });
 
   test('git failing with "unknown revision" (exit 128) is contains null, exit 21, never false', async () => {
-    const r = rig({ revision: SHA }, { ...SHALLOW_NO, [ANCESTOR]: { status: 128 } });
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...SHALLOW_NO, [ANCESTOR]: { status: 128 } });
     expect(await runCommand(['deployed', '--contains', FIX], r.deps)).toEqual({
-      exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`,
+      exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
       stderr: [`data-agent: git could not compare ${FIX} with ${SHA} (exit 128) — is the commit fetched?`],
     });
   });
 
   test('git missing (the first git call has no status) is contains null, exit 21, and says so', async () => {
-    const r = rig({ revision: SHA }, { 'rev-parse --is-shallow-repository': { status: null } });
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { 'rev-parse --is-shallow-repository': { status: null } });
     expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
       outcome: {
-        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`,
+        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
         stderr: ['data-agent: git could not be started — is git installed?'],
       },
       git: ['git rev-parse --is-shallow-repository'],
@@ -466,10 +507,10 @@ describe('deployed --contains', () => {
   });
 
   test('a shallow clone is exit 21 with the fix-it hint, and merge-base is not tried', async () => {
-    const r = rig({ revision: SHA }, { 'rev-parse --is-shallow-repository': { status: 0, stdout: 'true\n' } });
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { 'rev-parse --is-shallow-repository': { status: 0, stdout: 'true\n' } });
     expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
       outcome: {
-        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`,
+        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
         stderr: ['data-agent: shallow clone — run git fetch --unshallow'],
       },
       git: ['git rev-parse --is-shallow-repository'],
@@ -477,10 +518,10 @@ describe('deployed --contains', () => {
   });
 
   test('a failing shallow check is not taken for "not shallow": exit 21, merge-base is not tried', async () => {
-    const r = rig({ revision: SHA }, { 'rev-parse --is-shallow-repository': { status: 128 } });
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { 'rev-parse --is-shallow-repository': { status: 128 } });
     expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
       outcome: {
-        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`,
+        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
         stderr: ['data-agent: git rev-parse failed (exit 128) — is this a git checkout?'],
       },
       git: ['git rev-parse --is-shallow-repository'],
@@ -496,7 +537,7 @@ describe('deployed --contains', () => {
   });
 
   test('a usage error never reads /healthz', async () => {
-    const r = rig({ revision: SHA }, {});
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, {});
     const outcome = await runCommand(['deployed', '--contains', 'main'], r.deps);
     expect({ code: outcome.exitCode, health: r.healthCalls.n }).toEqual({ code: 2, health: 0 });
   });

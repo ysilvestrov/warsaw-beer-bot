@@ -13,6 +13,7 @@ const USAGE = [
   '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
   '  npm run -s data-agent -- closeout --issue <n>',
   '  npm run -s data-agent -- deployed --contains <commit>',
+  '    exit 0 deployed and settled, 20 not deployed, 21 not proven, 22 deployed but not settled yet',
 ].join('\n');
 
 export type CliArgs =
@@ -46,7 +47,17 @@ export const DEPLOYED_EXIT_CODES = {
   NOT_DEPLOYED: 20,
   /** Not proven either way: unknown revision, shallow clone, or a commit this clone does not have. */
   NOT_PROVEN: 21,
+  /** The fix is in the running revision, but the process has not run long enough to rule out a rollback. */
+  NOT_SETTLED: 22,
 } as const;
+
+/**
+ * How long the data-agent process must have run on a revision containing the fix before the deploy
+ * counts as settled. deploy/autodeploy.sh watches a deploy for WINDOW_S=600 s and may roll back code
+ * and database inside it; the rollback itself (deploy.sh of the old commit, which restarts the
+ * data-agent) takes several minutes more, so the threshold is twice the window: 1200 s.
+ */
+export const SETTLE_SECONDS = 1200;
 
 const MAX_BIDS = 50;
 const DIGITS = /^[0-9]+$/;
@@ -250,7 +261,7 @@ export async function fetchSnapshot(
 /** What `deployed` needs beyond a skill call: the public /healthz and a local `git`. */
 export interface DeployedDeps {
   /** The service's /healthz, read without a token. `revision` is null when the service names none. */
-  health: () => Promise<{ revision: string | null }>;
+  health: () => Promise<{ revision: string | null; uptimeSeconds: number | null }>;
   /** Runs `command` with `args` synchronously; `status` is null when it could not be started. */
   run: (command: string, args: string[]) => { status: number | null; stdout: string };
 }
@@ -287,14 +298,19 @@ const GIT_MISSING = 'data-agent: git could not be started — is git installed?'
 const SHALLOW_HINT = 'data-agent: shallow clone — run git fetch --unshallow';
 
 /**
- * Whether the running revision contains `commit`: 0 yes, 20 no, 21 not proven. "Not proven" is
+ * Whether the running revision contains `commit` and has settled: 0 yes, 20 no, 21 not proven, 22 not settled yet. "Not proven" is
  * every way of not knowing — the service names no revision, the clone is shallow (or cannot say),
  * git cannot compare (commit missing locally, ambiguous, git absent). Only git's own exit status 1
  * from `merge-base --is-ancestor` means "not an ancestor"; a failure is never read as "no".
  */
 async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandOutcome> {
-  const { revision } = await deps.health();
-  const line = (contains: boolean | null) => JSON.stringify({ revision, contains });
+  const health = await deps.health();
+  const { revision } = health;
+  // Whole seconds >= 0, or unknown: a fraction or a negative number is the service being broken.
+  const uptime = health.uptimeSeconds !== null && Number.isInteger(health.uptimeSeconds) && health.uptimeSeconds >= 0
+    ? health.uptimeSeconds : null;
+  const line = (contains: boolean | null, settled: boolean | null = null) =>
+    JSON.stringify({ revision, contains, settled, uptimeSeconds: uptime });
   const notProven = (stderr: string[] = []): CommandOutcome =>
     ({ exitCode: DEPLOYED_EXIT_CODES.NOT_PROVEN, stdout: line(null), stderr });
   if (revision === null) {
@@ -310,7 +326,21 @@ async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandO
     return notProven(shallow.stdout.trim() === 'true' ? [SHALLOW_HINT] : []);
   }
   const { status } = deps.run('git', ['merge-base', '--is-ancestor', commit, revision]);
-  if (status === 0) return { exitCode: 0, stdout: line(true), stderr: [] };
+  if (status === 0) {
+    if (uptime === null) {
+      return {
+        exitCode: DEPLOYED_EXIT_CODES.NOT_PROVEN, stdout: line(true),
+        stderr: [`data-agent: the fix is deployed, but /healthz gives no usable uptimeSeconds (${String(health.uptimeSeconds)}) — the service is older than this check or broken`],
+      };
+    }
+    if (uptime < SETTLE_SECONDS) {
+      return {
+        exitCode: DEPLOYED_EXIT_CODES.NOT_SETTLED, stdout: line(true, false),
+        stderr: [`data-agent: the fix is deployed but not settled — wait ${SETTLE_SECONDS - uptime} s (a failed deploy is rolled back within this window)`],
+      };
+    }
+    return { exitCode: 0, stdout: line(true, true), stderr: [] };
+  }
   if (status === 1) return { exitCode: DEPLOYED_EXIT_CODES.NOT_DEPLOYED, stdout: line(false), stderr: [] };
   return notProven([`data-agent: git could not compare ${commit} with ${revision} (exit ${status}) — is the commit fetched?`]);
 }

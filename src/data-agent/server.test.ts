@@ -59,12 +59,14 @@ test('health and the agent card stay public', async () => {
   expect({ health: health.status, card: card.status }).toEqual({ health: 200, card: 200 });
 });
 
-describe('/healthz names the code revision, without a token', () => {
+describe('/healthz names the code revision and the uptime, without a token', () => {
   const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
-  async function healthOf(revision: string | null) {
+  /** `clock` is the monotonic milliseconds each call of `now` returns, in order; the first is the app's start. */
+  async function healthOf(revision: string | null, clock: number[] = [5000, 5000]) {
+    const ticks = [...clock];
     const app = createDataAgentApp({
       token: TOKEN, publicUrl: 'http://127.0.0.1:1', stateDir: mkdtempSync(join(tmpdir(), 'wbb-server-')),
-      log: pino({ level: 'silent' }), skills: [], revision,
+      log: pino({ level: 'silent' }), skills: [], revision, now: () => ticks.shift() ?? Number.NaN,
     });
     const own = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => own.once('listening', resolve));
@@ -74,12 +76,20 @@ describe('/healthz names the code revision, without a token', () => {
     return { status: res.status, body };
   }
 
-  test('a known revision is in the body', async () => {
-    expect(await healthOf(SHA)).toEqual({ status: 200, body: { ok: true, revision: SHA } });
+  test('a known revision is in the body, uptime 0 right at the start', async () => {
+    expect(await healthOf(SHA)).toEqual({ status: 200, body: { ok: true, revision: SHA, uptimeSeconds: 0 } });
   });
 
   test('an unknown revision is an explicit null, not an absent field', async () => {
-    expect(await healthOf(null)).toEqual({ status: 200, body: { ok: true, revision: null } });
+    expect(await healthOf(null)).toEqual({ status: 200, body: { ok: true, revision: null, uptimeSeconds: 0 } });
+  });
+
+  test('uptime is whole seconds since the app was created: 1234.999 s floors to 1234', async () => {
+    expect((await healthOf(null, [5000, 5000 + 1_234_999])).body).toEqual({ ok: true, revision: null, uptimeSeconds: 1234 });
+  });
+
+  test('999 ms after the start is still 0 and 1000 ms is 1', async () => {
+    expect([(await healthOf(null, [0, 999])).body.uptimeSeconds, (await healthOf(null, [0, 1000])).body.uptimeSeconds]).toEqual([0, 1]);
   });
 });
 

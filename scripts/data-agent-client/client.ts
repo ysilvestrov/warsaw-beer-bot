@@ -247,14 +247,20 @@ const REVISION_SHA = /^[0-9a-f]{40}$/;
  * The commit the service says it runs, from its public /healthz: the same guarded fetch as every
  * other request (no redirects, same origin, bounded) and no token, so it works with none set.
  * Anything but a 40-hex string — a null, a missing field from an older service, junk — is `null`:
- * a revision the service did not name is never guessed. An HTTP error or a non-JSON body throws.
+ * a revision the service did not name is never guessed. `uptimeSeconds` is the service's own monotonic
+ * uptime, or null when it is not a number (an older service). An HTTP error or a non-JSON body throws.
  */
-export async function readServiceRevision(baseUrl: string, timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<{ revision: string | null }> {
+export async function readServiceRevision(baseUrl: string, timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<{ revision: string | null; uptimeSeconds: number | null }> {
   const res = await guardedFetch(baseUrl, timeoutMs)(new URL('/healthz', baseUrl).href);
   if (!res.ok) throw new Error(`data-agent: /healthz answered HTTP ${res.status}`);
   const body: unknown = await res.json();
-  const revision = typeof body === 'object' && body !== null ? (body as { revision?: unknown }).revision : undefined;
-  return { revision: typeof revision === 'string' && REVISION_SHA.test(revision) ? revision : null };
+  const fields = typeof body === 'object' && body !== null ? (body as { revision?: unknown; uptimeSeconds?: unknown }) : {};
+  const { revision, uptimeSeconds } = fields;
+  return {
+    revision: typeof revision === 'string' && REVISION_SHA.test(revision) ? revision : null,
+    // Only the type is checked here: whether the number is a usable uptime is the command's rule.
+    uptimeSeconds: typeof uptimeSeconds === 'number' ? uptimeSeconds : null,
+  };
 }
 
 /** One call on a client of its own; for one-shot callers. */

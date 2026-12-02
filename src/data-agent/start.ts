@@ -64,6 +64,8 @@ const realSchedule: Schedule = (fn, ms) => {
 export interface StartSeams {
   openDb?: (path: string) => DB;
   schedule?: Schedule;
+  /** The uptime clock handed to the app (monotonic milliseconds). */
+  now?: () => number;
 }
 
 // Resolves only once the socket is really listening and rejects on a listen error. Express 5's
@@ -121,7 +123,7 @@ export async function startDataAgent(
   ];
   const app = createDataAgentApp({
     token: env.DATA_AGENT_TOKEN, publicUrl: env.DATA_AGENT_PUBLIC_URL,
-    stateDir: env.DATA_AGENT_STATE_DIR, log, skills, revision,
+    stateDir: env.DATA_AGENT_STATE_DIR, log, skills, revision, now: seams.now,
   });
   const server = createServer(app);
   try {

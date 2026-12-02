@@ -62,7 +62,7 @@ Cloudflare на окремому хостнеймі.
 | 2 | З операторського чекауту на тому самому коміті: `sudo bash deploy/install-data-agent.sh`. Перший запуск створює системного користувача `wbb-data-agent` (без дому, `nologin`) і теку `/etc/wbb-data-agent` (root, 0755), потім зупиняється з кодом 1, бо env-файлу ще немає, і друкує, як його створити | `id wbb-data-agent`; `stat -c '%U %a' /etc/wbb-data-agent` → `root 755` |
 | 3 | Створити `/etc/wbb-data-agent/data-agent.env` зі зразка `deploy/data-agent.env.example` (власник `wbb-data-agent`, режим 600) — **саме тут**, не в `/etc/warsaw-beer-bot/`, де `deploy.sh` на кожному деплої переписує власника на користувача бота:<br>`sudo install -m 600 -o wbb-data-agent -g wbb-data-agent deploy/data-agent.env.example /etc/wbb-data-agent/data-agent.env`<br>`sudoedit /etc/wbb-data-agent/data-agent.env` — **обов'язково заповнити** `DATA_AGENT_TOKEN` (`openssl rand -hex 32`) і `DATA_AGENT_PUBLIC_URL` (https, без `/` у кінці): у зразку вони порожні, і без них скрипт встановлення відмовляє (називає ключ, не значення); також три ключі пошуку, скопійовані з `/etc/warsaw-beer-bot/.env` | `stat -c '%U %a' /etc/wbb-data-agent/data-agent.env` → `wbb-data-agent 600` |
 | 4 | Ще раз `sudo bash deploy/install-data-agent.sh`: перевіряє обидва ключі, ставить `/etc/sudoers.d/wbb-data-agent` (через `visudo -cf`, до юніта), юніт, `daemon-reload`, `enable --now` і одразу дивиться `systemctl is-active` (не `active` — рядок `FAIL` з підказкою `systemctl status wbb-data-agent` і код 1). Потім перевірити правило sudoers: `sudo -k; sudo -n -l /usr/bin/systemctl restart wbb-data-agent` | останній рядок перед «next steps» — `systemd: wbb-data-agent is active`; команда `sudo -n -l` друкує шлях команди без запиту пароля |
-| 5 | Дашборд Cloudflare → наявний тунель → Public Hostname: хост із `DATA_AGENT_PUBLIC_URL` → сервіс `http://127.0.0.1:<DATA_AGENT_PORT>` (типово 3100). Перевірити, що жодна політика Cloudflare Access на всю зону не покриває цей хостнейм | `curl -s <DATA_AGENT_PUBLIC_URL>/healthz` → `{"ok":true,"revision":…}` (а не сторінка входу Access); `revision` — sha коміту, з якого `deploy.sh` зібрав `dist/`, або `null` (§8) |
+| 5 | Дашборд Cloudflare → наявний тунель → Public Hostname: хост із `DATA_AGENT_PUBLIC_URL` → сервіс `http://127.0.0.1:<DATA_AGENT_PORT>` (типово 3100). Перевірити, що жодна політика Cloudflare Access на всю зону не покриває цей хостнейм | `curl -s <DATA_AGENT_PUBLIC_URL>/healthz` → `{"ok":true,"revision":…,"uptimeSeconds":…}` (а не сторінка входу Access); `revision` — sha коміту, з якого `deploy.sh` зібрав `dist/`, або `null` (§8); `uptimeSeconds` — скільки цілих секунд працює процес |
 | 6 | Як оператор, з чекауту: `bash scripts/data-agent-smoke.sh` — звичайний запуск **нічого не витрачає**. Потім один раз `bash scripts/data-agent-smoke.sh --with-search` (витрачає один слот `search`). За бажанням `--issue <n>` (`closeout` і порожня сторінка `adjudicate`, нічого не витрачають) і `--with-hydrate` разом із `--with-search` (ще один слот); `--adjudicate` — лише свідомо: витрачає бюджет і лишає файл вердиктів, який треба застосувати або викинути (§7) | останній рядок `all checks passed`, код 0 |
 | 7 | У хмарному середовищі `wbb-agent` додати network secret (Bearer = `DATA_AGENT_TOKEN`) рівно на хост із `DATA_AGENT_PUBLIC_URL` | з хмарної сесії `DATA_AGENT_URL=<DATA_AGENT_PUBLIC_URL> npm run -s data-agent -- closeout --issue <n>` — код 0 і один рядок JSON |
 | 8 | Наступний звичайний деплой | у виводі `deploy.sh` немає рядка `WARNING:` про `wbb-data-agent` |
@@ -99,7 +99,7 @@ not checked here (it would need the bot stopped): the data-agent starting while 
   systemctl is-active wbb-data-agent; curl -s http://127.0.0.1:<DATA_AGENT_PORT>/healthz; sudo systemctl start warsaw-beer-bot
 ```
 
-Очікувано: `active` і `{"ok":true,"revision":…}` при зупиненому боті; потім бот запускається знову.
+Очікувано: `active` і `{"ok":true,"revision":…,"uptimeSeconds":…}` при зупиненому боті; потім бот запускається знову.
 
 Токен ніде, крім env-файлу й network secret, не живе: не комітити, не вставляти в чат чи issue.
 
@@ -218,7 +218,7 @@ npm run -s data-agent -- <команда> …
 | `npm run -s data-agent -- hydrate --bids <n,n,...>` | `{"beers":[[bid, beer \| null], …],"budgetRemaining":{…}}` |
 | `npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]` | відповідь `adjudicate` (нижче) |
 | `npm run -s data-agent -- closeout --issue <n>` | `{"issueNumber":…,"rows":[{"beerId":…,"state":"rescued"\|"inactive"\|"blocked","reason":"…"}],"repairs":[{"orphanBeerId":…,"targetBid":…}],"ready":…,"codeRevision":…}` |
-| `npm run -s data-agent -- deployed --contains <commit>` | `{"revision":"<sha>"\|null,"contains":true\|false\|null}` — код виходу несе відповідь (§5.3) |
+| `npm run -s data-agent -- deployed --contains <commit>` | `{"revision":"<sha>"\|null,"contains":true\|false\|null,"settled":true\|false\|null,"uptimeSeconds":<ціле>\|null}` — усі чотири ключі завжди, у цьому порядку; код виходу несе відповідь (§5.3) |
 
 Подробиці:
 
@@ -238,7 +238,16 @@ npm run -s data-agent -- <команда> …
 - **`deployed --contains <commit>`.** Чи містить код, що зараз працює на сервері, коміт `<commit>`
   (7–40 hex-цифр; ім'я гілки чи опція під `git` не потрапляють). Читає публічний `/healthz` (токен не
   потрібен і не надсилається) і питає локальний `git merge-base --is-ancestor <commit> <revision>`.
-  Відповідь у stdout — один рядок `{"revision":…,"contains":…}`, а код виходу різнить три випадки (§5.3).
+  Відповідь у stdout — один рядок `{"revision":…,"contains":…,"settled":…,"uptimeSeconds":…}`, а код
+  виходу різнить чотири випадки (§5.3). «Устоявся» (`settled`) — це коли код містить коміт **і**
+  процес data-agent працює щонайменше 1200 с (`SETTLE_SECONDS`): автодеплой ще 600 с (`WINDOW_S`) може
+  відкотити код і базу, а сам відкат триває кілька хвилин після вікна, тож поріг — подвійне вікно.
+  Час рахує сервер монотонним годинником від старту процесу (`uptimeSeconds` у `/healthz`); годинник
+  клієнта не бере участі. Код 22 друкує в stderr `data-agent: the fix is deployed but not settled —
+  wait <1200−N> s (a failed deploy is rolled back within this window)`. Якщо `/healthz` не дає цілого
+  `uptimeSeconds` ≥ 0 (старіший сервіс, дробове чи від'ємне), а код містить коміт, — 21, `settled: null`,
+  а stderr каже `data-agent: the fix is deployed, but /healthz gives no usable uptimeSeconds (<значення>)
+  — the service is older than this check or broken`.
   «Не доведено» (21) — це будь-яка нездатність знати: сервіс не назвав ревізії, клон неглибокий,
   `git` не може порівняти (коміту чи ревізії немає локально, `git` не встановлено). Збій `git` ніколи не
   читається як «ні». Для сервісу без ревізії stderr каже `data-agent: the service names no code revision (an older service,
@@ -280,8 +289,9 @@ npm run -s data-agent -- <команда> …
 | 13 | `{"refused":"budget_exhausted"}` | у класу немає слотів (для `adjudicate` — не вистачає на один рядок і дві канарки) |
 | 14 | `{"refused":"canary_failed"}` | канарка `adjudicate` не пройшла: пошук Untappd схоже зламаний; вердиктів немає |
 | 15 | `{"refused":"unknown"}` | сервер відмовив з причиною, якої цей клієнт не знає (сервер новіший) |
-| 20 | `{"revision":"<sha>","contains":false}` | лише `deployed`: працюючий код **не містить** коміт — фікс ще не задеплоєно |
-| 21 | `{"revision":…,"contains":null}` | лише `deployed`: **не доведено** ні так, ні ні (див. вище) |
+| 20 | `{"revision":"<sha>","contains":false,"settled":null,…}` | лише `deployed`: працюючий код **не містить** коміт — фікс ще не задеплоєно |
+| 21 | `{"revision":…,"contains":null\|true,"settled":null,…}` | лише `deployed`: **не доведено** ні так, ні ні, або код є, а придатного `uptimeSeconds` нема (див. вище) |
+| 22 | `{"revision":"<sha>","contains":true,"settled":false,"uptimeSeconds":<N<1200>}` | лише `deployed`: фікс задеплоєно, але ще не устоявся — чекати названі секунди |
 
 ### 5.4 Таблиця рішень
 
@@ -298,7 +308,7 @@ npm run -s data-agent -- <команда> …
 | `tally.already_marked` > 0 | ці рядки мають маркер `unrescued` і не пробувались; новий вердикт по них вимагає явного ре-арму |
 | у відповіді бракує поля, яке тут названо | розбіжність версій: не вважати виконаним; зупинитися й повідомити |
 | `search` 0, порожній `results` | не висновок про відсутність; для `hydrate`: відсутній bid — немає надійного запису, `null` — такого bid немає |
-| закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 21 → не закривати, залишити коментар (причину друкує stderr: `the service names no code revision …`, `shallow clone — run git fetch --unshallow`, `git could not be started — is git installed?`, `git rev-parse failed (exit <n>) — is this a git checkout?` або `git could not compare <commit> with <revision> (exit <n>) — is the commit fetched?`) |
+| закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 22 → чекати названий у stderr час і повторити, не закривати; 21 → не закривати, залишити коментар (причину друкує stderr: `the service names no code revision …`, `shallow clone — run git fetch --unshallow`, `git could not be started — is git installed?`, `git rev-parse failed (exit <n>) — is this a git checkout?` або `git could not compare <commit> with <revision> (exit <n>) — is the commit fetched?`) |
 | `closeout` 0 | закривати issue лише при `ready: true`; після закриття — `closeout` ще раз і опублікувати результат |
 | `closeout` 0, `rows: []` і `ready: true` | не закривати: `inspectOrphanIssue` каже «готово» і для порожнього набору рядків. Перевірити номер issue й мітку `orphan-triage`; коментар і `agent:needs-human` |
 | `adjudicate` 0, `verdictId` не null (стадії 1–2) | одразу передати людині `verdictId` і `probedAt`: вікно застосування — 4 години від `probedAt` (§7). Що застосовано, видно в `closeout`: рядок стає `rescued` або `blocked` з причиною `unrescued replay is not a closeout disposition` |
@@ -328,7 +338,10 @@ npm run -s data-agent -- <команда> …
 (§8). Що байти `dist/` справді відповідають цьому sha, не доведено; `dirty` у файлі, відсутній або
 зіпсований файл дають `null`. Тому `deployed --contains` — умова закриття, а не доказ коду: на `null`
 він відповідає 21. Поки цю зміну не задеплоєно, працюючий сервіс ревізії не має (`/healthz` без поля
-`revision`), і `deployed --contains` відповідає 21. **Щоденний звіт юніта не бачить**: падіння
+`revision`), і `deployed --contains` відповідає 21. **«Устоявся» говорить про процес data-agent, не про бота.** Якщо відкат сам зламався посередині
+(`rollback_failed` в автодеплої), data-agent може лишитись на новому коді й пройти поріг: у цьому стані
+бот зупинений, а власник має алерт автодеплою, але `deployed --contains` цього не розрізняє. Так само
+відкат на коміт, що ще не має кроку перезапуску data-agent, його не перезапускає. **Щоденний звіт юніта не бачить**: падіння
 data-agent видно лише в попередженні деплою й у журналі.
 
 ## 6. Доказ реплею

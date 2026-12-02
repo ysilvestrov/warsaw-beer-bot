@@ -26,6 +26,8 @@ export interface DataAgentDeps {
   log: pino.Logger;
   /** The commit this process's dist/ was built from, or null. Public, like the repository: /healthz names it. */
   revision: DeployedRevision;
+  /** Monotonic milliseconds; `/healthz` reports the whole seconds since the app was created. Test seam: production uses `performance.now`. */
+  now?: () => number;
   /** The whole skill set; start.ts assembles the production list. No request can add one. */
   // `any`: see createSkillRegistry — differently typed skills share no narrower type.
   skills: SkillDef<any>[];
@@ -34,6 +36,8 @@ export interface DataAgentDeps {
 }
 
 export function createDataAgentApp(deps: DataAgentDeps): express.Express {
+  const now = deps.now ?? (() => performance.now());
+  const startedAt = now();
   const registry = createSkillRegistry(deps.skills, { log: deps.log });
 
   const card: AgentCard = {
@@ -125,7 +129,7 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
     }
     next();
   };
-  app.get('/healthz', (_req, res) => { res.json({ ok: true, revision: deps.revision }); });
+  app.get('/healthz', (_req, res) => { res.json({ ok: true, revision: deps.revision, uptimeSeconds: Math.floor((now() - startedAt) / 1000) }); });
   app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: handler }));
   // Everything below this line, known path or not, any method, needs the token: route-param
   // decoding and routing errors must never produce an answer for an unauthenticated caller.

@@ -60,7 +60,7 @@ async function start(opts: {
   const base = `http://127.0.0.1:${port}`;
   const publicUrl = opts.publicUrl ?? base;
   const app = createDataAgentApp({
-    token: TOKEN, publicUrl, stateDir, log: pino({ level: 'silent' }), revision: null,
+    token: TOKEN, publicUrl, stateDir, log: pino({ level: 'silent' }), revision: null, now: () => 0,
     skills: [
       snapshotSkill({ openSource: () => openReadOnlyDb(dbPath), stateDir, publicUrl, openWrite: opts.openWrite }),
       ...(opts.extraSkills ?? []),
@@ -88,7 +88,7 @@ async function foreignOrigin() {
 
 test('health answers without a token', async () => {
   const res = await fetch(`${running.base}/healthz`);
-  expect({ status: res.status, body: await res.json() }).toEqual({ status: 200, body: { ok: true, revision: null } });
+  expect({ status: res.status, body: await res.json() }).toEqual({ status: 200, body: { ok: true, revision: null, uptimeSeconds: 0 } });
 });
 
 describe('readServiceRevision', () => {
@@ -106,14 +106,14 @@ describe('readServiceRevision', () => {
   }
 
   test('reads the revision from the real service, with no authorization header and no token needed', async () => {
-    const agent = await healthz(200, JSON.stringify({ ok: true, revision: SHA }));
+    const agent = await healthz(200, JSON.stringify({ ok: true, revision: SHA, uptimeSeconds: 1234 }));
     const revision = await readServiceRevision(agent.base);
     await closeServer(agent.server);
-    expect({ revision, seen: agent.seen }).toEqual({ revision: { revision: SHA }, seen: [{ path: '/healthz', authorization: undefined }] });
+    expect({ revision, seen: agent.seen }).toEqual({ revision: { revision: SHA, uptimeSeconds: 1234 }, seen: [{ path: '/healthz', authorization: undefined }] });
   });
 
   test('the real service with no revision read at start answers revision null', async () => {
-    expect(await readServiceRevision(running.base)).toEqual({ revision: null });
+    expect(await readServiceRevision(running.base)).toEqual({ revision: null, uptimeSeconds: 0 });
   });
 
   test.each([
@@ -128,7 +128,21 @@ describe('readServiceRevision', () => {
     const agent = await healthz(200, body);
     const revision = await readServiceRevision(agent.base);
     await closeServer(agent.server);
-    expect(revision).toEqual({ revision: null });
+    expect(revision).toEqual({ revision: null, uptimeSeconds: null });
+  });
+
+  test.each([
+    ['a whole number', '{"uptimeSeconds":1200}', 1200],
+    ['a fraction (passed on; the command refuses it)', '{"uptimeSeconds":1.5}', 1.5],
+    ['a negative number (passed on; the command refuses it)', '{"uptimeSeconds":-1}', -1],
+    ['a string', '{"uptimeSeconds":"1200"}', null],
+    ['absent', '{}', null],
+    ['null', '{"uptimeSeconds":null}', null],
+  ])('uptimeSeconds as %s is read as %j', async (_label, body, expected) => {
+    const agent = await healthz(200, body);
+    const read = await readServiceRevision(agent.base);
+    await closeServer(agent.server);
+    expect(read.uptimeSeconds).toBe(expected);
   });
 
   test('an HTTP error status rejects', async () => {
@@ -513,7 +527,7 @@ test('a second snapshot during a build is refused as busy, health answers meanwh
     second, health: { status: health.status, body: await health.json() }, first: done.state, files: done.files.length,
   }).toEqual({
     second: { state: 'TASK_STATE_REJECTED', message: 'refused: busy', refusal: 'busy', data: [], files: [] },
-    health: { status: 200, body: { ok: true, revision: null } },
+    health: { status: 200, body: { ok: true, revision: null, uptimeSeconds: 0 } },
     first: 'TASK_STATE_COMPLETED',
     files: 1,
   });
@@ -574,7 +588,7 @@ test('the production service names the revision it was started with in /healthz 
     DATA_AGENT_STATE_DIR: join(dir, 'state'), DATABASE_PATH: dbPath, LOG_LEVEL: 'info',
     DATA_AGENT_SEARCH_DAILY_LIMIT: 300, DATA_AGENT_SEARCH_PAUSE_MS: 500,
     DATA_AGENT_ADJUDICATE_RESERVE: 90, DATA_AGENT_ADJUDICATE_CALLS_PER_ROW: 8, DATA_AGENT_SNAPSHOT_REUSE_SECONDS: 300,
-  }, pino({ level: 'silent' }), REV);
+  }, pino({ level: 'silent' }), REV, { now: () => 0 });
   const health = await (await fetch(`${base}/healthz`)).json();
   const closeout = await runSkill(base, TOKEN, { skill: 'closeout', issue: 5 }, { pollMs: 20 });
   // An issue with no rows is answered before any gate call, so no network is touched.
@@ -584,7 +598,7 @@ test('the production service names the revision it was started with in /healthz 
     health,
     closeout: (closeout.data[0] as { codeRevision: unknown }).codeRevision,
     adjudicate: (adjudicate.data[0] as { codeRevision: unknown }).codeRevision,
-  }).toEqual({ health: { ok: true, revision: REV }, closeout: REV, adjudicate: REV });
+  }).toEqual({ health: { ok: true, revision: REV, uptimeSeconds: 0 }, closeout: REV, adjudicate: REV });
 });
 
 describe('one SDK client per DataAgentClient', () => {
