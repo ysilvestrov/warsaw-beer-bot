@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic } from './cli';
+import type { RefusalReason } from '../../src/data-agent/skills/refusal';
 import type { SkillFile, SkillResult } from './client';
 
 const USAGE = [
@@ -33,8 +34,10 @@ test.each([
   [['apply', '--out', '/tmp/s.db'], 'unknown command: "apply"'],
   [['constructor'], 'unknown command: "constructor"'],
   [['x'.repeat(50)], `unknown command: "${'x'.repeat(40)}..."`],
-  [['snapshot', '--out', '/tmp/s.db', '--force', '1'], 'unknown flag for snapshot: --force'],
-  [['closeout', '--issue', '7', '--limit', '5'], 'unknown flag for closeout: --limit'],
+  [['snapshot', '--out', '/tmp/s.db', '--force', '1'], 'unknown flag for snapshot: "--force"'],
+  [['closeout', '--issue', '7', '--limit', '5'], 'unknown flag for closeout: "--limit"'],
+  [['closeout', '--issue', '7', `--${'y'.repeat(48)}`, '5'], `unknown flag for closeout: "--${'y'.repeat(38)}..."`],
+  [['closeout', '--issue', '7', '--"quoted"', '5'], 'unknown flag for closeout: "--\\"quoted\\""'],
   [['closeout', '--issue', '7', '--issue', '8'], '--issue given more than once'],
   [['snapshot', '--out'], '--out needs a value'],
   [['snapshot'], 'missing required flag: --out'],
@@ -233,9 +236,8 @@ test('snapshot prints its report and writes the unpacked file', async () => {
   });
 });
 
-test.each([
-  ['invalid_input', 10], ['busy', 11], ['circuit_open', 12], ['budget_exhausted', 13], ['canary_failed', 14],
-] as const)('a %s refusal prints it as JSON and exits %i', async (refusal, exitCode) => {
+// The rows come from the one pin of the table above, not a second copy of it.
+test.each(Object.entries(REFUSAL_EXIT_CODES) as [RefusalReason, number][])('a %s refusal prints it as JSON and exits %i', async (refusal, exitCode) => {
   const c = fakeClient({ state: 'TASK_STATE_REJECTED', message: `refused: ${refusal}`, data: [], files: [], refusal });
   const outcome = await runCommand(['closeout', '--issue', '7'], c.deps);
   expect(outcome).toEqual({ exitCode, stdout: JSON.stringify({ refused: refusal }), stderr: [] });

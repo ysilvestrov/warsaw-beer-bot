@@ -72,7 +72,7 @@ function readFlags(command: string, spec: Record<string, FlagSpec>, rest: string
   for (let i = 0; i < rest.length; i += 2) {
     const name = rest[i];
     if (!name.startsWith('--')) throw new UsageError(`unexpected argument: ${shown(name)}`);
-    if (!Object.hasOwn(spec, name)) throw new UsageError(`unknown flag for ${command}: ${name.slice(0, MAX_SHOWN)}`);
+    if (!Object.hasOwn(spec, name)) throw new UsageError(`unknown flag for ${command}: ${shown(name)}`);
     if (flags.has(name)) throw new UsageError(`${name} given more than once`);
     if (i + 1 >= rest.length) throw new UsageError(`${name} needs a value`);
     flags.set(name, rest[i + 1]);

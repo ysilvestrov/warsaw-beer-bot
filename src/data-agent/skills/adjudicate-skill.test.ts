@@ -5,7 +5,7 @@ import pino from 'pino';
 import { parseVerdictFile } from '../../jobs/adjudicate-apply';
 import { CANARY_QUERY } from '../../jobs/enrich-orphans';
 import type { HydratedBeer, SearchResult } from '../../sources/untappd/search';
-import { recordEnrichFailure, setEnrichFailureReview } from '../../storage/enrich_failures';
+import { markUnrescued, recordEnrichFailure, setEnrichFailureReview } from '../../storage/enrich_failures';
 import { openDb } from '../../storage/db';
 import { setJobState } from '../../storage/job_state';
 import { migrate } from '../../storage/schema';
@@ -172,7 +172,7 @@ test('an empty canary is refused as canary_failed, no row is probed, and nothing
     .toEqual({ outcome: { kind: 'refused', reason: 'canary_failed' }, stored: [], queries: [CANARY_QUERY] });
 });
 
-test('a gate that refuses every lookup after the canary leaves every row inconclusive, never unrescued', async () => {
+test('a gate that refuses every lookup after the canary stores nothing and is not done, never unrescued', async () => {
   const refusing = gateOf({
     search: async (q) => {
       if (q === CANARY_QUERY) return [GUINNESS];
@@ -180,11 +180,20 @@ test('a gate that refuses every lookup after the canary leaves every row inconcl
     },
     hydrateByBid: async () => new Map<number, HydratedBeer | null>(),
   });
-  const outcome = await fixture({ gate: refusing }).dispatch({ issue: 697 });
-  expect(completedData(outcome).tally).toEqual({ rescued: 0, unrescued: 0, inconclusive: 2, already_marked: 0 });
+  const f = fixture({ gate: refusing });
+  const data = completedData(await f.dispatch({ issue: 697 }));
+  // The first lookup was refused: no row was really probed, nothing is stored, nothing is "done".
+  expect({ data, stored: f.stored() }).toEqual({
+    data: {
+      verdictId: null, issue: 697, probedAt: null, tally: { rescued: 0, unrescued: 0, inconclusive: 0, already_marked: 0 },
+      summary: 'no rows probed', rowsTotal: 2, probed: 0, rowsRemaining: 2, nextAfterBeerId: 0,
+      budgetRemaining: { search: 100, adjudicate: 100 },
+    },
+    stored: [],
+  });
 });
 
-test('a lookup refused mid-run, then a passing closing canary: the run is stored, the refused row inconclusive', async () => {
+test('a lookup refused mid-run, then a passing closing canary: the run is stored up to the refused row, which remains', async () => {
   // The first row's search passes; the second row's is refused; the closing canary passes.
   const refusingSecond = gateOf({
     search: async (q) => {
@@ -195,9 +204,15 @@ test('a lookup refused mid-run, then a passing closing canary: the run is stored
     hydrateByBid: async () => new Map<number, HydratedBeer | null>(),
   });
   const f = fixture({ gate: refusingSecond });
-  const outcome = await f.dispatch({ issue: 697 });
-  expect({ tally: completedData(outcome).tally, stored: f.stored().length })
-    .toEqual({ tally: { rescued: 1, unrescued: 0, inconclusive: 1, already_marked: 0 }, stored: 1 });
+  const data = completedData(await f.dispatch({ issue: 697 }));
+  expect({
+    tally: data.tally, ids: f.probedIds(data.verdictId), probed: data.probed, summary: data.summary,
+    remaining: data.rowsRemaining, next: data.nextAfterBeerId, stored: f.stored().length,
+  }).toEqual({
+    tally: { rescued: 1, unrescued: 0, inconclusive: 0, already_marked: 0 }, ids: [f.ids.atak], probed: 1,
+    summary: 'probed 1 rows for issue 697: 1 rescued / 0 unrescued / 0 inconclusive / 0 already marked',
+    remaining: 1, next: f.ids.atak, stored: 1,
+  });
 });
 
 test('the gate\'s own breaker refusing the opening canary is answered as circuit_open, nothing stored', async () => {
@@ -493,23 +508,84 @@ describe('nextAfterBeerId is null only when nothing remains', () => {
   });
 });
 
-test('a lookup never takes the closing canary\'s last slot: the row is inconclusive and the run is stored', async () => {
+test('a lookup never takes the closing canary\'s last slot, and the row it could not finish is not stored', async () => {
   // Daily 3, one call a row: affords one row. The row's ladder has two rungs (one per brewery of the
   // collab), both finding nothing. After the opening canary 2 are left; the first rung takes one;
   // the second would take the last, so it is refused before the gate and the closing canary has it.
-  let row = 0;
-  const f = fixture({ budget: 3, callsPerRow: 1, seed: (w) => { row = addLinkedRow(w, 'Pinta & Hopito', 'Ultra Ciemna Strona Mocy', null, 699); } });
+  // The row was not fully probed: no verdict for it, and the answer is not "done".
+  const f = fixture({ budget: 3, callsPerRow: 1, seed: (w) => { addLinkedRow(w, 'Pinta & Hopito', 'Ultra Ciemna Strona Mocy', null, 699); } });
   const seen: number[] = [];
   f.upstreamState.onQuery = () => { seen.push(f.budget.remaining(NOW).adjudicate); };
   const data = completedData(await f.dispatch({ issue: 699 }));
-  expect({
-    tally: data.tally, ids: f.probedIds(data.verdictId), queries: f.queries, seen,
-    file: JSON.parse(f.budgetFile()), budgetRemaining: data.budgetRemaining, stored: f.stored().length,
-  }).toEqual({
-    tally: { rescued: 0, unrescued: 0, inconclusive: 1, already_marked: 0 }, ids: [row],
+  expect({ data, queries: f.queries, seen, file: JSON.parse(f.budgetFile()), stored: f.stored() }).toEqual({
+    data: {
+      verdictId: null, issue: 699, probedAt: null, tally: { rescued: 0, unrescued: 0, inconclusive: 0, already_marked: 0 },
+      summary: 'no rows probed', rowsTotal: 1, probed: 0, rowsRemaining: 1, nextAfterBeerId: 0,
+      budgetRemaining: { search: 0, adjudicate: 0 },
+    },
     queries: [CANARY_QUERY, 'Pinta Ultra Ciemna Strona Mocy', CANARY_QUERY],
     // Left after each call's slot: one slot was left for the closing canary, and it took it.
     seen: [2, 1, 0],
-    file: { day: '2026-12-01', used: { search: 0, adjudicate: 3 } }, budgetRemaining: { search: 0, adjudicate: 0 }, stored: 1,
+    file: { day: '2026-12-01', used: { search: 0, adjudicate: 3 } }, stored: [],
+  });
+});
+
+describe('a refused lookup truncates the run at its row', () => {
+  // A three-brewery collab: a three-rung ladder, every rung finding nothing.
+  const COLLAB: [string, string] = ['Pinta & Hopito & Stu Mostów', 'Ultra Ciemna Strona Mocy'];
+  const markedRow = (w: Writer, name: string) => {
+    const id = addLinkedRow(w, 'Mad Brew', name, null, 699);
+    expect(markUnrescued(w, id, 699, '2026-11-30T09:00:00Z')).toBe(true);
+    return id;
+  };
+
+  test('refused during the 2nd row: only the 1st is stored, the trailing marked row is dropped too', async () => {
+    // Daily 5, one call a row: affords three. Canary 4 left; row 1 (one rung, matched) 3; row 2's
+    // first two rungs leave 1, so its third is refused; row 3 is marked; the closing canary takes 1.
+    const ids: number[] = [];
+    const f = fixture({
+      budget: 5, callsPerRow: 1,
+      seed: (w) => { ids.push(addLinkedRow(w, 'Pinta', 'Atak Chmielu', 6.1, 699), addLinkedRow(w, ...COLLAB, null, 699), markedRow(w, 'Marked')); },
+    });
+    const data = completedData(await f.dispatch({ issue: 699 }));
+    expect({
+      ids: f.probedIds(data.verdictId), probed: data.probed, tally: data.tally, remaining: data.rowsRemaining,
+      next: data.nextAfterBeerId, queries: f.queries, file: JSON.parse(f.budgetFile()), stored: f.stored().length,
+    }).toEqual({
+      ids: [ids[0]], probed: 1, tally: { rescued: 1, unrescued: 0, inconclusive: 0, already_marked: 0 }, remaining: 2,
+      next: ids[0],
+      queries: [CANARY_QUERY, 'Pinta Atak Chmielu', 'Pinta Ultra Ciemna Strona Mocy', 'Hopito Ultra Ciemna Strona Mocy', CANARY_QUERY],
+      file: { day: '2026-12-01', used: { search: 0, adjudicate: 5 } }, stored: 1,
+    });
+  });
+
+  test('a marked row before the refused one is kept, and the refusal still lands on the right row', async () => {
+    // Row 1 is marked (no lookup); row 2 is the first lookup (one rung, nothing found); row 3 is
+    // the second lookup, refused at its third rung. Lookup index 1 is the third verdict, not the
+    // second. (All three are new beers, so their ids follow this order.)
+    const ids: number[] = [];
+    const f = fixture({
+      budget: 5, callsPerRow: 1,
+      seed: (w) => { ids.push(markedRow(w, 'Marked'), addLinkedRow(w, 'Mad Brew', 'Nobody knows', null, 699), addLinkedRow(w, ...COLLAB, null, 699)); },
+    });
+    const data = completedData(await f.dispatch({ issue: 699 }));
+    expect({
+      verdicts: f.store.load(data.verdictId as string)!.verdicts.map((v) => [v.beer_id, v.verdict]),
+      probed: data.probed, tally: data.tally, remaining: data.rowsRemaining, next: data.nextAfterBeerId,
+    }).toEqual({
+      verdicts: [[ids[0], 'already_marked'], [ids[1], 'unrescued']],
+      probed: 2, tally: { rescued: 0, unrescued: 1, inconclusive: 0, already_marked: 1 }, remaining: 1, next: ids[1],
+    });
+  });
+
+  test('a plain upstream error is not a refusal: those rows stay inconclusive and are stored', async () => {
+    const f = fixture();
+    f.upstreamState.onRowQuery = () => { throw new Error('upstream down'); };
+    const data = completedData(await f.dispatch({ issue: 697 }));
+    expect({
+      ids: f.probedIds(data.verdictId), tally: data.tally, remaining: data.rowsRemaining, next: data.nextAfterBeerId,
+    }).toEqual({
+      ids: [f.ids.atak, f.ids.unknown], tally: { rescued: 0, unrescued: 0, inconclusive: 2, already_marked: 0 }, remaining: 0, next: null,
+    });
   });
 });
