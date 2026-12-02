@@ -87,18 +87,6 @@ sudo systemctl enable warsaw-beer-bot
 # `enable --now` is a no-op on an already-running unit, so a redeploy with new
 # code would leave the old process in memory. Always restart explicitly.
 sudo systemctl restart warsaw-beer-bot
-# Triage fixer: wbb-data-agent (deploy/wbb-data-agent.service) runs this same dist/ as a separate
-# service, installed once by a human with deploy/install-data-agent.sh. It restarts onto the new
-# code here, but it can never fail the bot's deploy: a failed restart is a warning and the exit
-# code stays what it would have been without this step. Not installed yet: nothing to do.
-# `sudo -n`: the only rule is /etc/sudoers.d/wbb-data-agent; never wait on a password prompt here.
-# After a rollback past the commit that ships dist/data-agent/, the unit's ConditionPathExists fails and
-# `systemctl restart` is a successful no-op (the start is skipped, not failed): no warning then.
-if systemctl cat wbb-data-agent.service >/dev/null 2>&1; then
-  if ! sudo -n systemctl restart wbb-data-agent; then
-    echo "WARNING: wbb-data-agent.service did not restart (sudo -n systemctl restart wbb-data-agent failed). The bot's deploy is unaffected; the data-agent may be down or still running the previous code. Check: journalctl -u wbb-data-agent -n 50" >&2
-  fi
-fi
 # #435 — record what is now live, so the autodeploy guard can diff from it.
 # A stale baseline does not just mislead, it BLOCKS autodeploy: every
 # undeployed merge adds paths to the guard's diff until it leaves the
@@ -114,6 +102,21 @@ if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
   "$(dirname "$0")/record-deployed.sh" ''
 else
   "$(dirname "$0")/record-deployed.sh" "$(git rev-parse HEAD)"
+fi
+
+# Triage fixer: wbb-data-agent (deploy/wbb-data-agent.service) runs this same dist/ as a separate
+# service, installed once by a human with deploy/install-data-agent.sh. It restarts onto the new
+# code here — after the baseline is recorded, so its stop timeout does not widen the window in which
+# the bot runs unrecorded code — but it can never fail the bot's deploy: a failed restart is a
+# warning and the exit code stays what it would have been without this step. Not installed: skip.
+# `sudo -n`: the only rule is /etc/sudoers.d/wbb-data-agent; never wait on a password prompt here.
+# A rollback runs an older deploy.sh without this step; the unit's ConditionPathExists is what keeps
+# its own Restart=on-failure from looping once dist/data-agent/index.js is gone (and makes a restart
+# here a successful no-op).
+if systemctl cat wbb-data-agent.service >/dev/null 2>&1; then
+  if ! sudo -n systemctl restart wbb-data-agent; then
+    echo "WARNING: wbb-data-agent.service did not restart (sudo -n systemctl restart wbb-data-agent failed). The bot's deploy is unaffected; the data-agent may be down or still running the previous code. Check: journalctl -u wbb-data-agent -n 50" >&2
+  fi
 fi
 
 # journalctl works without sudo because the operator user is in the

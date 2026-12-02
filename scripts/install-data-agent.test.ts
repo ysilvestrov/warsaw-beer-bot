@@ -1,7 +1,7 @@
 import { makeTempDirectory } from './test-temp';
 import { describe, expect, test } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /**
@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
  */
 const ROOT = resolve(__dirname, '..');
 const SCRIPT = join(ROOT, 'deploy/install-data-agent.sh');
+const GOOD_ENV = `DATA_AGENT_TOKEN=${'t'.repeat(32)}\nDATA_AGENT_PUBLIC_URL=https://agent.example.test\nDATA_AGENT_PORT=3111\n`;
 
 function executable(path: string, body: string): void {
   writeFileSync(path, `#!/usr/bin/env bash\n${body}\n`);
@@ -20,7 +21,7 @@ function executable(path: string, body: string): void {
 
 interface Rig { root: string; bin: string; log: string }
 
-function rig(host: { deployed?: boolean; envFile?: boolean } = {}): Rig {
+function rig(host: { deployed?: boolean; envFile?: boolean; envText?: string } = {}): Rig {
   const root = makeTempDirectory('wbb-install-agent-root-');
   const bin = makeTempDirectory('wbb-install-agent-bin-');
   const log = join(bin, 'calls.log');
@@ -31,7 +32,7 @@ function rig(host: { deployed?: boolean; envFile?: boolean } = {}): Rig {
   }
   if (host.envFile ?? true) {
     mkdirSync(join(root, 'etc/wbb-data-agent'), { recursive: true });
-    writeFileSync(join(root, 'etc/wbb-data-agent/data-agent.env'), 'DATA_AGENT_TOKEN=secret\nDATA_AGENT_PORT=3111\n');
+    writeFileSync(join(root, 'etc/wbb-data-agent/data-agent.env'), host.envText ?? GOOD_ENV);
   }
   executable(join(bin, 'id'), [
     'if [ "$#" -eq 2 ] && [ "$2" = wbb-data-agent ]; then echo "id $*" >> "$CALL_LOG"; exit "$USER_EXISTS_EXIT"; fi',
@@ -40,30 +41,41 @@ function rig(host: { deployed?: boolean; envFile?: boolean } = {}): Rig {
   executable(join(bin, 'useradd'), 'echo "useradd $*" >> "$CALL_LOG"');
   executable(join(bin, 'stat'), [
     '[ -e "${!#}" ] || exit 1',
-    'case "${!#}" in */data-agent.env) echo "$STAT_OUT" ;; *) echo "$DIR_STAT_OUT" ;; esac',
+    'case "${!#}" in',
+    '  */data-agent.env) echo "$STAT_OUT" ;;',
+    '  */sudoers.d/wbb-data-agent) echo "$SUDOERS_STAT_OUT" ;;',
+    '  *) echo "$DIR_STAT_OUT" ;;',
+    'esac',
   ].join('\n'));
   executable(join(bin, 'visudo'), 'echo "visudo $*" >> "$CALL_LOG"\nexit "$VISUDO_EXIT"');
   executable(join(bin, 'systemctl'), [
     'echo "systemctl $*" >> "$CALL_LOG"',
-    'if [ "$1" = is-active ]; then exit "$ACTIVE_EXIT"; fi',
+    // The n-th is-active call exits with the n-th code of ACTIVE_SEQ.
+    'if [ "$1" = is-active ]; then',
+    '  n=$(cat "$CALL_LOG.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$CALL_LOG.n"',
+    '  read -r -a seq <<< "$ACTIVE_SEQ"; exit "${seq[$n]}"',
+    'fi',
   ].join('\n'));
   return { root, bin, log };
 }
 
-function install(r: Rig, stub: { userExists?: boolean; stat?: string; dirStat?: string; visudoExit?: number; active?: boolean } = {}) {
+function install(r: Rig, stub: { userExists?: boolean; stat?: string; dirStat?: string; sudoersStat?: string; visudoExit?: number; activeSeq?: string; asRoot?: boolean } = {}) {
   writeFileSync(r.log, '');
+  writeFileSync(`${r.log}.n`, '0');
   const res = spawnSync('bash', [SCRIPT], {
     encoding: 'utf8',
     env: {
       ...process.env,
       PATH: `${r.bin}:${process.env.PATH ?? ''}`,
-      WBB_HOST_ROOT: r.root,
+      // Without the host root the script is in production mode and must refuse a non-root caller.
+      WBB_HOST_ROOT: stub.asRoot === false ? '' : r.root,
       CALL_LOG: r.log,
       USER_EXISTS_EXIT: stub.userExists ?? true ? '0' : '1',
       STAT_OUT: stub.stat ?? 'wbb-data-agent 600',
       DIR_STAT_OUT: stub.dirStat ?? 'root 755',
+      SUDOERS_STAT_OUT: stub.sudoersStat ?? 'root 440',
       VISUDO_EXIT: String(stub.visudoExit ?? 0),
-      ACTIVE_EXIT: stub.active ? '0' : '3',
+      ACTIVE_SEQ: stub.activeSeq ?? '3 0',
     },
   });
   const calls = readFileSync(r.log, 'utf8').split('\n').filter((l) => l !== '').map((l) => l.replaceAll(r.root, '<R>'));
@@ -142,16 +154,18 @@ describe('deploy/install-data-agent.sh', () => {
       'systemctl daemon-reload',
       'systemctl is-active --quiet wbb-data-agent',
       'systemctl enable --now wbb-data-agent',
+      'systemctl is-active --quiet wbb-data-agent',
     ]);
     expect(res.stdout).toBe([
       'entry point: /opt/warsaw-beer-bot/dist/data-agent/index.js exists',
       'user wbb-data-agent: already exists',
       'env dir: /etc/wbb-data-agent already exists (root, 0755)',
-      'env file: /etc/wbb-data-agent/data-agent.env is owned by wbb-data-agent, mode 600',
+      'env file: /etc/wbb-data-agent/data-agent.env is owned by wbb-data-agent, mode 600; DATA_AGENT_TOKEN and DATA_AGENT_PUBLIC_URL are set',
       'sudoers: installed /etc/sudoers.d/wbb-data-agent',
       'unit: installed /etc/systemd/system/wbb-data-agent.service',
       'systemd: daemon-reload done',
       'systemd: wbb-data-agent enabled and started',
+      'systemd: wbb-data-agent is active',
       NEXT_STEPS,
     ].join('\n'));
     expect({
@@ -172,20 +186,89 @@ describe('deploy/install-data-agent.sh', () => {
   test('a second run finds everything in place and only enables the running unit', () => {
     const r = rig();
     install(r);
-    const res = install(r, { active: true });
+    const res = install(r, { activeSeq: '0 0' });
     expect(res.code).toBe(0);
     expect(res.calls).toEqual([
       'id -u wbb-data-agent',
       'systemctl daemon-reload',
       'systemctl is-active --quiet wbb-data-agent',
       'systemctl enable wbb-data-agent',
+      'systemctl is-active --quiet wbb-data-agent',
     ]);
-    expect(res.stdout.split('\n').slice(4, 8)).toEqual([
+    expect(res.stdout.split('\n').slice(4, 9)).toEqual([
       'sudoers: /etc/sudoers.d/wbb-data-agent already up to date',
       'unit: /etc/systemd/system/wbb-data-agent.service already up to date',
       'systemd: daemon-reload done',
       'systemd: wbb-data-agent was already running; enabled (a changed unit applies on its next restart)',
+      'systemd: wbb-data-agent is active',
     ]);
+  });
+
+  test('a sudoers drop-in with the right content but the wrong owner or mode is installed again', () => {
+    const r = rig();
+    install(r);
+    const res = install(r, { sudoersStat: 'root 644', activeSeq: '0 0' });
+    expect(res.code).toBe(0);
+    expect(res.calls.slice(0, 2)).toEqual(['id -u wbb-data-agent', 'visudo -cf <R>/etc/sudoers.d/.wbb-data-agent.new']);
+    expect(res.stdout.split('\n')[4]).toBe('sudoers: installed /etc/sudoers.d/wbb-data-agent');
+  });
+
+  test('a unit that is not active right after start fails the install with the status hint', () => {
+    const res = install(rig(), { activeSeq: '3 3' });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe('FAIL wbb-data-agent is not active after start — see: systemctl status wbb-data-agent '
+      + 'and journalctl -u wbb-data-agent -n 50\n');
+    expect(res.calls.slice(-2)).toEqual(['systemctl enable --now wbb-data-agent', 'systemctl is-active --quiet wbb-data-agent']);
+  });
+
+  test('refuses to run as a non-root user outside the test root', () => {
+    const res = install(rig(), { asRoot: false });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe('ERROR: run as root: sudo bash deploy/install-data-agent.sh\n');
+    expect(res.calls).toEqual([]);
+  });
+
+  test('refuses an env directory that is a symlink', () => {
+    const r = rig({ envFile: false });
+    mkdirSync(join(r.root, 'elsewhere'));
+    mkdirSync(join(r.root, 'etc'), { recursive: true });
+    symlinkSync(join(r.root, 'elsewhere'), join(r.root, 'etc/wbb-data-agent'));
+    const res = install(r);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe('ERROR: /etc/wbb-data-agent exists and is not a directory (a symlink or something else) — '
+      + 'replace it with a directory. Nothing else was changed.\n');
+    expect(res.calls).toEqual(['id -u wbb-data-agent']);
+  });
+
+  test('refuses an env file that is a symlink', () => {
+    const r = rig({ envFile: false });
+    mkdirSync(join(r.root, 'etc/wbb-data-agent'), { recursive: true });
+    writeFileSync(join(r.root, 'real.env'), GOOD_ENV);
+    symlinkSync(join(r.root, 'real.env'), join(r.root, 'etc/wbb-data-agent/data-agent.env'));
+    const res = install(r);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe('ERROR: /etc/wbb-data-agent/data-agent.env is not a regular file (a symlink or something else) — '
+      + 'replace it with a regular file. Nothing else was changed.\n');
+    expect(res.calls).toEqual(['id -u wbb-data-agent']);
+  });
+
+  test.each([
+    ['an absent token', `DATA_AGENT_PUBLIC_URL=https://a.example\n`,
+      'ERROR: DATA_AGENT_TOKEN is absent from /etc/wbb-data-agent/data-agent.env — add it (openssl rand -hex 32) with sudoedit /etc/wbb-data-agent/data-agent.env\n'],
+    ['a token of 31 characters', `DATA_AGENT_TOKEN=${'s'.repeat(31)}\nDATA_AGENT_PUBLIC_URL=https://a.example\n`,
+      'ERROR: DATA_AGENT_TOKEN in /etc/wbb-data-agent/data-agent.env is shorter than 32 characters — generate one with openssl rand -hex 32 (the value is not shown)\n'],
+    ['an empty URL (as the example ships it)', `DATA_AGENT_TOKEN=${'s'.repeat(32)}\nDATA_AGENT_PUBLIC_URL=\n`,
+      'ERROR: DATA_AGENT_PUBLIC_URL is absent or empty in /etc/wbb-data-agent/data-agent.env — set the tunnel\'s https:// origin with sudoedit /etc/wbb-data-agent/data-agent.env\n'],
+    ['an absent URL', `DATA_AGENT_TOKEN=${'s'.repeat(32)}\n`,
+      'ERROR: DATA_AGENT_PUBLIC_URL is absent or empty in /etc/wbb-data-agent/data-agent.env — set the tunnel\'s https:// origin with sudoedit /etc/wbb-data-agent/data-agent.env\n'],
+    ['an http URL', `DATA_AGENT_TOKEN=${'s'.repeat(32)}\nDATA_AGENT_PUBLIC_URL=http://a.example\n`,
+      'ERROR: DATA_AGENT_PUBLIC_URL in /etc/wbb-data-agent/data-agent.env does not start with https:// (the value is not shown)\n'],
+  ])('refuses %s, naming the key, never the value, and never enables the unit', (_case, envText, message) => {
+    const res = install(rig({ envText }));
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe(message);
+    expect(res.calls).toEqual(['id -u wbb-data-agent']);
+    expect(res.stdout.includes('s'.repeat(31))).toBe(false);
   });
 
   test('a sudoers file visudo rejects never becomes live, and nothing after it runs', () => {

@@ -52,31 +52,38 @@ Cloudflare на окремому хостнеймі.
 Це кроки `[deploy:hold]` для PR, що приносить юніт. Кожен крок має перевірку; не переходь до
 наступного, доки перевірка не пройшла.
 
-Порядок тут обернений відносно звичного «спершу кроки, потім `deploy.sh`»: **спершу деплой**.
-Так правильно, бо новий крок `deploy.sh` мовчки пропускається, поки юніта немає, а скрипт
-встановлення відмовляє, поки на хості немає точки входу `dist/data-agent/index.js`.
+Порядок тут обернений відносно звичного «спершу кроки, потім `deploy.sh`»: **спершу деплой** — новий
+крок `deploy.sh` мовчки пропускається, поки юніта немає, а скрипт встановлення відмовляє, поки на хості
+немає точки входу `dist/data-agent/index.js`.
 
 | № | Крок | Перевірка |
 |---|---|---|
 | 1 | Змерджити PR і **першим ділом** задеплоїти: `bash deploy/deploy.sh` з основного чекауту | `test -f /opt/warsaw-beer-bot/dist/data-agent/index.js && echo ok` |
-| 2 | З операторського чекауту на тому самому коміті: `sudo bash deploy/install-data-agent.sh`. Перший запуск створює системного користувача `wbb-data-agent` (без дому, `nologin`) і теку `/etc/wbb-data-agent` (root, 0755), потім зупиняється з кодом 1 і друкує, як створити env-файл | `id wbb-data-agent`; `stat -c '%U %a' /etc/wbb-data-agent` → `root 755` |
-| 3 | Створити env-файл **саме тут**, не в `/etc/warsaw-beer-bot/` (`deploy.sh` на кожному деплої переписує власника всього там на користувача бота):<br>`sudo install -m 600 -o wbb-data-agent -g wbb-data-agent deploy/data-agent.env.example /etc/wbb-data-agent/data-agent.env`<br>`sudoedit /etc/wbb-data-agent/data-agent.env` — **обов'язково заповнити** `DATA_AGENT_TOKEN` (`openssl rand -hex 32`) і `DATA_AGENT_PUBLIC_URL` (https, без `/` у кінці): у зразку вони порожні, і без них сервіс не стартує (цикл рестартів до `start-limit-hit`); також три ключі пошуку, скопійовані з `/etc/warsaw-beer-bot/.env` | `stat -c '%U %a' /etc/wbb-data-agent/data-agent.env` → `wbb-data-agent 600` |
-| 4 | Ще раз `sudo bash deploy/install-data-agent.sh`: ставить `/etc/sudoers.d/wbb-data-agent` (через `visudo -cf`, до юніта), юніт, `daemon-reload`, `enable --now` | `systemctl is-active wbb-data-agent` → `active`; `curl -s http://127.0.0.1:3100/healthz` → `{"ok":true}` (порт — твій `DATA_AGENT_PORT`); правило sudoers: `sudo -k; sudo -n -l /usr/bin/systemctl restart wbb-data-agent` друкує команду без запиту пароля |
-| 5 | Дашборд Cloudflare → наявний тунель → Public Hostname: хост із `DATA_AGENT_PUBLIC_URL` → сервіс `http://127.0.0.1:<DATA_AGENT_PORT>` (типово 3100). Переконатися, що жодна політика Cloudflare Access на всю зону не перехоплює цей хост | `curl -s <DATA_AGENT_PUBLIC_URL>/healthz` → `{"ok":true}` (а не сторінка входу Access) |
-| 6 | Як оператор, з чекауту: `bash scripts/data-agent-smoke.sh --issue <n>` (за бажанням `--with-hydrate`; `--adjudicate` — лише свідомо: витрачає бюджет і лишає файл вердиктів, який треба застосувати або викинути, §7). Звичайний запуск витрачає один слот `search` (перевірка `search-budget`), `--with-hydrate` — ще один | останній рядок `all checks passed`, код 0 |
-| 7 | У вікно обслуговування — єдиний випадок, якого smoke-тест не пробує (він друкує команди): зупинити бота, перезапустити data-agent, перевірити, що він `active` і `/healthz` відповідає, запустити бота | `systemctl is-active wbb-data-agent` → `active` при зупиненому боті |
-| 8 | У хмарному середовищі `wbb-agent` додати network secret (Bearer `DATA_AGENT_TOKEN`) рівно на хост із `DATA_AGENT_PUBLIC_URL` | з хмарної сесії `DATA_AGENT_URL=<DATA_AGENT_PUBLIC_URL> npm run -s data-agent -- closeout --issue <n>` — код 0 і один рядок JSON |
-| 9 | Наступний звичайний деплой | у виводі `deploy.sh` немає рядка `WARNING: wbb-data-agent.service did not restart …` |
+| 2 | З операторського чекауту на тому самому коміті: `sudo bash deploy/install-data-agent.sh`. Перший запуск створює системного користувача `wbb-data-agent` (без дому, `nologin`) і теку `/etc/wbb-data-agent` (root, 0755), потім зупиняється з кодом 1, бо env-файлу ще немає, і друкує, як його створити | `id wbb-data-agent`; `stat -c '%U %a' /etc/wbb-data-agent` → `root 755` |
+| 3 | Створити `/etc/wbb-data-agent/data-agent.env` зі зразка `deploy/data-agent.env.example` (власник `wbb-data-agent`, режим 600) — **саме тут**, не в `/etc/warsaw-beer-bot/`, де `deploy.sh` на кожному деплої переписує власника на користувача бота:<br>`sudo install -m 600 -o wbb-data-agent -g wbb-data-agent deploy/data-agent.env.example /etc/wbb-data-agent/data-agent.env`<br>`sudoedit /etc/wbb-data-agent/data-agent.env` — **обов'язково заповнити** `DATA_AGENT_TOKEN` (`openssl rand -hex 32`) і `DATA_AGENT_PUBLIC_URL` (https, без `/` у кінці): у зразку вони порожні, і без них скрипт встановлення відмовляє (називає ключ, не значення); також три ключі пошуку, скопійовані з `/etc/warsaw-beer-bot/.env` | `stat -c '%U %a' /etc/wbb-data-agent/data-agent.env` → `wbb-data-agent 600` |
+| 4 | Ще раз `sudo bash deploy/install-data-agent.sh`: перевіряє обидва ключі, ставить `/etc/sudoers.d/wbb-data-agent` (через `visudo -cf`, до юніта), юніт, `daemon-reload`, `enable --now` і одразу дивиться `systemctl is-active` (не `active` — рядок `FAIL` з підказкою `systemctl status wbb-data-agent` і код 1). Потім перевірити правило sudoers: `sudo -k; sudo -n -l /usr/bin/systemctl restart wbb-data-agent` | останній рядок перед «next steps» — `systemd: wbb-data-agent is active`; команда `sudo -n -l` друкує шлях команди без запиту пароля |
+| 5 | Дашборд Cloudflare → наявний тунель → Public Hostname: хост із `DATA_AGENT_PUBLIC_URL` → сервіс `http://127.0.0.1:<DATA_AGENT_PORT>` (типово 3100). Перевірити, що жодна політика Cloudflare Access на всю зону не покриває цей хостнейм | `curl -s <DATA_AGENT_PUBLIC_URL>/healthz` → `{"ok":true}` (а не сторінка входу Access) |
+| 6 | Як оператор, з чекауту: `bash scripts/data-agent-smoke.sh` — звичайний запуск **нічого не витрачає**. Потім один раз `bash scripts/data-agent-smoke.sh --with-search` (витрачає один слот `search`). За бажанням `--issue <n>` (`closeout` і порожня сторінка `adjudicate`, нічого не витрачають) і `--with-hydrate` разом із `--with-search` (ще один слот); `--adjudicate` — лише свідомо: витрачає бюджет і лишає файл вердиктів, який треба застосувати або викинути (§7) | останній рядок `all checks passed`, код 0 |
+| 7 | У хмарному середовищі `wbb-agent` додати network secret (Bearer = `DATA_AGENT_TOKEN`) рівно на хост із `DATA_AGENT_PUBLIC_URL` | з хмарної сесії `DATA_AGENT_URL=<DATA_AGENT_PUBLIC_URL> npm run -s data-agent -- closeout --issue <n>` — код 0 і один рядок JSON |
+| 8 | Наступний звичайний деплой | у виводі `deploy.sh` немає рядка `WARNING:` про `wbb-data-agent` |
 
-Що перевіряє smoke-тест (`ok`/`FAIL`/`skip` по рядку на перевірку; падіння однієї не зупиняє
-решту): юніт активний; рівно один процес data-agent (`pgrep`, будь-який користувач); env-файл
-читається від імені сервісу; `/healthz`; 401 без токена; картка агента називає рівно
-`adjudicate,closeout,search,snapshot`; користувач сервісу читає `bot.db`, але не має права запису
-(`test -w`, не запис); публічна адреса — https і відповідає; зліпок через CLI; у зліпку є `beers`
-і немає `checkins`; `replay:links` відтворює більше нуля лінків; один `search` збільшує сьогоднішній
-`used.search` рівно на 1; з `--issue` — `closeout` і порожня сторінка `adjudicate`, яка не змінює
-файл бюджету. Тимчасові файли лишаються в теці, яку він називає наприкінці; він нічого не
-видаляє, не запускає й не зупиняє юнітів і не друкує токен.
+Що перевіряє smoke-тест (по рядку на перевірку: `ok`, `FAIL <назва>: <причина>` або
+`skip <назва> (<як увімкнути>)` — `skip` не є ні `ok`, ні `FAIL` і на код виходу не впливає; падіння
+однієї перевірки не зупиняє решту): юніт активний (при `FAIL` — підказка `systemctl status
+wbb-data-agent` і умова `ConditionPathExists`); рівно один процес data-agent (`pgrep`, будь-який
+користувач); env-файл читається від імені сервісу (`sudo -u wbb-data-agent cat`, токен не
+друкується), ключ, якого немає, звіт називає відсутнім, а не порожнім; `/healthz`; 401 без токена;
+картка агента називає рівно `adjudicate,closeout,search,snapshot`; користувач сервісу читає `bot.db`,
+але не має права запису (`test -w`, не запис); публічна адреса — https і відповідає; зліпок через CLI;
+у зліпку є `beers` і немає `checkins`; `replay:links` відтворює більше нуля лінків. З `--with-search`
+— один `search` збільшує сьогоднішній `used.search` рівно на 1 (кожне число з файлу бюджету спершу
+перевіряється як десяткове, інакше `budget file is not in the expected shape`); з `--with-hydrate` —
+`hydrate` знайденого bid; з `--issue` — `closeout` і порожня сторінка `adjudicate`, яка не змінює файл
+бюджету. Тимчасові файли лишаються в теці, яку він називає наприкінці; він нічого не видаляє, не
+запускає й не зупиняє юнітів і не друкує токен.
+
+Старт data-agent при зупиненому боті smoke-тест не пробує (він не зупиняє бота) — лише друкує команди
+для вікна обслуговування; див. «Перевірити на хості» в §9.
 
 Токен ніде, крім env-файлу й network secret, не живе: не комітити, не вставляти в чат чи issue.
 
@@ -474,19 +481,24 @@ wbb-data-agent`, лише якщо юніт встановлено (`systemctl c
   рахується, і тоді перевірка падає, навіть якщо він нешкідливий.
 - **`sudoers`** називає оператора `ysi`, як і сусідні файли; інший оператор — правка файлу.
 
-**Перевірити на хості** (жоден тест цього не покриває):
+**Перевірити на хості** (жоден тест цього не покриває). Чотири невідомі, які видно лише на хості:
 
-- що юніт стартує під `ProtectSystem=strict`/`ReadOnlyPaths` і читає `bot.db`, `-wal`, `-shm` та
-  `/opt/warsaw-beer-bot`; що всередині свого простору імен він не може писати в `bot.db` (перевірка
-  smoke `test -w` дивиться лише права файлу ззовні юніта);
-- старт data-agent при зупиненому боті (крок 7 §2): що не-власник відкриває живу WAL-БД лише на
-  читання, поки бот працює, перевірено; але читач без права запису в теку може не відкрити її,
-  коли бот уже зробив checkpoint і прибрав `-wal`/`-shm`; і яку помилку (`EROFS` чи `EACCES`) дає
-  `-shm` усередині простору імен юніта;
-- що на новий хостнейм не діє політика Cloudflare Access;
+1. старт data-agent при зупиненому боті, коли бот уже зробив checkpoint і прибрав `-wal`/`-shm`:
+   читач без права запису в теку може не відкрити БД;
+2. доступ лише на читання до WAL-БД усередині простору імен юніта (`ProtectSystem=strict`,
+   `ReadOnlyPaths`): яку помилку дає `-shm` там (`EROFS` чи `EACCES`) і чи читається БД узагалі;
+3. що `sudo -n systemctl restart wbb-data-agent` збігається з правилом через `secure_path`
+   (`/usr/bin/systemctl`) — крок 4 §2 перевіряє це `sudo -n -l`;
+4. що на новий хостнейм не діє політика Cloudflare Access (крок 5 §2).
+
+Решта, що теж перевіряється лише наживо:
+
+- що юніт читає `/opt/warsaw-beer-bot`, і що всередині свого простору імен він не може писати в
+  `bot.db` (перевірка smoke `test -w` дивиться лише права файлу ззовні юніта); що не-власник
+  відкриває живу WAL-БД лише на читання, поки бот працює, перевірено поза юнітом;
 - рестарт бота, поки data-agent працює (буває на кожному деплої, не скриптовано);
 - прапорці `useradd` на цьому дистрибутиві; `visudo -cf` і перейменування в справжньому
-  `/etc/sudoers.d`; що `sudo -n systemctl restart wbb-data-agent` справді збігається з правилом;
+  `/etc/sudoers.d`;
 - усе, що smoke-тест робить наживо: тунель, CLI проти публічної адреси, `sqlite3` на зліпку, файл
   бюджету, режим файлу вердиктів;
 - що `npm run adjudicate -- --apply` з `/opt/warsaw-beer-bot` від користувача бота приймає

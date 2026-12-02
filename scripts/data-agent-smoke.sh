@@ -3,11 +3,11 @@
 #
 # Run from the operator's checkout, as the operator (it calls sudo itself, per step):
 #
-#   bash scripts/data-agent-smoke.sh [--issue <n>] [--with-hydrate] [--adjudicate]
+#   bash scripts/data-agent-smoke.sh [--with-search [--with-hydrate]] [--issue <n>] [--adjudicate]
 #
-# One line per check: `ok   <name>` or `FAIL <name>: <reason>` (`skip <name>: ...` for an optional
-# check not asked for). Exit 0 only when every check that ran passed; a failing check never stops
-# the ones after it.
+# One line per check: `ok   <name>` or `FAIL <name>: <reason>`; an optional check not asked for prints
+# `skip <name> (<how to enable>)`, which is neither ok nor FAIL. Exit 0 only when no check failed; a
+# failing check never stops the ones after it.
 #
 # What it never does: start, stop or restart any unit, start a second instance of the service, write
 # to the bot's database (read-only checks only; the write check is `test -w`, not a write), print the
@@ -15,21 +15,24 @@
 # CLI through the environment, never through a command line), or delete anything: its temporary
 # files stay in the mktemp directory it names at the end.
 #
-# Spending: `search` (and `hydrate` with --with-hydrate) take one search slot each from today's
-# budget. --issue <n> adds `closeout` and an empty-page `adjudicate` (spends nothing, which it
-# checks). Only --adjudicate (needs --issue) runs a real `adjudicate` page: it spends budget and
+# Spending: a plain run spends NOTHING. --with-search runs one `search` (one search slot from today's
+# budget) and checks the budget moved by exactly 1; --with-hydrate (needs --with-search) hydrates the
+# bid it found (one more slot). --issue <n> adds `closeout` and an empty-page `adjudicate` (spends
+# nothing, which it checks). Only --adjudicate (needs --issue) runs a real `adjudicate` page: it spends budget and
 # leaves a verdict file that a human must then apply or discard.
 #
 # WBB_HOST_ROOT is for tests only: every host file path is taken under it.
 set -euo pipefail
 
 usage() {
-  echo "usage: bash scripts/data-agent-smoke.sh [--issue <n>] [--with-hydrate] [--adjudicate]" >&2
+  echo "usage: bash scripts/data-agent-smoke.sh [--with-search [--with-hydrate]] [--issue <n>] [--adjudicate]" >&2
+  echo "  --with-search: one search (spends one search slot); --with-hydrate needs it (one more slot)" >&2
   echo "  --adjudicate needs --issue: it runs one real adjudicate page (spends budget, leaves a verdict file)" >&2
   exit 2
 }
 
 ISSUE=""
+WITH_SEARCH=0
 WITH_HYDRATE=0
 ADJUDICATE=0
 while [ "$#" -gt 0 ]; do
@@ -40,12 +43,14 @@ while [ "$#" -gt 0 ]; do
       ISSUE=$2
       shift 2
       ;;
+    --with-search) WITH_SEARCH=1; shift ;;
     --with-hydrate) WITH_HYDRATE=1; shift ;;
     --adjudicate) ADJUDICATE=1; shift ;;
     *) usage ;;
   esac
 done
 if [ "$ADJUDICATE" -eq 1 ] && [ -z "$ISSUE" ]; then usage; fi
+if [ "$WITH_HYDRATE" -eq 1 ] && [ "$WITH_SEARCH" -eq 0 ]; then usage; fi
 
 cd "$(dirname "$0")/.."
 
@@ -73,7 +78,7 @@ check() {
   fi
 }
 
-skip() { printf 'skip %s: %s\n' "$1" "$2"; }
+skip() { printf 'skip %s (%s)\n' "$1" "$2"; }
 
 as_service() { sudo -u "$SVC_USER" "$@"; }
 
@@ -111,37 +116,64 @@ budget_text() {
   fi
 }
 
-# Today's (UTC) used.search from budget text on stdin; a missing file or an older day counts 0.
-used_search() {
-  node -e '
-    const t = require("fs").readFileSync(0, "utf8");
-    if (t === "") { process.stdout.write("0"); process.exit(0); }
-    const s = JSON.parse(t);
-    process.stdout.write(String(s.day === new Date().toISOString().slice(0, 10) ? s.used.search : 0));'
+# Today's (UTC) used.search from budget text ($1; "" = no file yet, which counts 0) into COUNT. Returns 1
+# unless the value read is a plain decimal: it is checked before any arithmetic, never evaluated.
+budget_count() {
+  local out raw today
+  COUNT=""
+  if [ -z "$1" ]; then COUNT=0; return 0; fi
+  out=$(printf '%s' "$1" | node -e '
+    const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const today = s !== null && s.day === new Date().toISOString().slice(0, 10) ? 1 : 0;
+    process.stdout.write(String(JSON.stringify(s?.used?.search)) + "\n" + today);' 2>/dev/null) || return 1
+  raw=${out%%$'\n'*}
+  today=${out#*$'\n'}
+  case "$raw" in '' | *[!0-9]*) return 1 ;; esac
+  if [ "$today" = 1 ]; then COUNT=$raw; else COUNT=0; fi
 }
 
 ENV_TEXT=""
 PORT=3100
 PUBLIC_URL=""
 TOKEN=""
+PUBLIC_URL_FOUND=0
+COUNT=""
 SNAPSHOT=""
 FIRST_BID=""
 
-# The value of KEY in ENV_TEXT, one level of quotes removed (builtins only: the token never leaves bash).
-env_value() {
-  local line value=""
-  while IFS= read -r line; do
+# BEGIN env_lookup — byte-identical in deploy/install-data-agent.sh and scripts/data-agent-smoke.sh
+# (scripts/data-agent-smoke.test.ts compares the two copies; neither script sources the other).
+# Looks KEY ($1) up in ENV_TEXT, the text of an EnvironmentFile: ENV_FOUND=1 and ENV_VALUE=<value>, or
+# ENV_FOUND=0 and ENV_VALUE="" when no line assigns KEY (absent is not empty). Skips blank lines and
+# `#` comments; strips a trailing CR, surrounding whitespace, an optional `export ` prefix and one
+# pair of matching surrounding quotes; the last assignment wins. Builtins only, and the text arrives
+# through a pipe from a forked printf: a value (the token) never reaches a command line or a file.
+env_lookup() {
+  local key=$1 line name value
+  ENV_FOUND=0
+  ENV_VALUE=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    case "$line" in '' | '#'*) continue ;; esac
     case "$line" in
-      "$1="*) value=${line#"$1="} ;;
+      'export '*) line=${line#export }; line=${line#"${line%%[![:space:]]*}"} ;;
     esac
-  # A pipe from a forked builtin printf, not a here-string (which bash may back with a temp file).
+    case "$line" in *=*) ;; *) continue ;; esac
+    name=${line%%=*}
+    name=${name%"${name##*[![:space:]]}"}
+    if [ "$name" != "$key" ]; then continue; fi
+    value=${line#*=}
+    value=${value#"${value%%[![:space:]]*}"}
+    case "$value" in
+      \"*\" | \'*\') value=${value:1:${#value}-2} ;;
+    esac
+    ENV_FOUND=1
+    ENV_VALUE=$value
   done < <(printf '%s\n' "$ENV_TEXT")
-  case "$value" in
-    \"*\") value=${value#\"}; value=${value%\"} ;;
-    \'*\') value=${value#\'}; value=${value%\'} ;;
-  esac
-  printf '%s' "$value"
 }
+# END env_lookup
 
 check_unit_active() {
   systemctl is-active --quiet "$UNIT" && return 0
@@ -162,11 +194,17 @@ check_env_file() {
     REASON="sudo -u $SVC_USER cannot read $ENV_FILE (it must be owned by $SVC_USER, mode 600)"
     return 1
   fi
-  local port
-  port=$(env_value DATA_AGENT_PORT)
-  PORT=${port:-3100}
-  PUBLIC_URL=$(env_value DATA_AGENT_PUBLIC_URL)
-  TOKEN=$(env_value DATA_AGENT_TOKEN)
+  env_lookup DATA_AGENT_PORT
+  if [ "$ENV_FOUND" = 1 ]; then PORT=$ENV_VALUE; fi
+  case "$PORT" in
+    '' | *[!0-9]*) REASON="DATA_AGENT_PORT in $ENV_FILE is not a port number"; PORT=3100; return 1 ;;
+  esac
+  env_lookup DATA_AGENT_PUBLIC_URL
+  PUBLIC_URL_FOUND=$ENV_FOUND
+  PUBLIC_URL=$ENV_VALUE
+  env_lookup DATA_AGENT_TOKEN
+  TOKEN=$ENV_VALUE
+  if [ "$ENV_FOUND" = 0 ]; then REASON="DATA_AGENT_TOKEN is absent from $ENV_FILE"; return 1; fi
   if [ -z "$TOKEN" ]; then REASON="DATA_AGENT_TOKEN is empty in $ENV_FILE"; return 1; fi
   return 0
 }
@@ -213,6 +251,7 @@ check_bot_db_read_only() {
 }
 
 check_public_url() {
+  if [ "$PUBLIC_URL_FOUND" = 0 ]; then REASON="DATA_AGENT_PUBLIC_URL is absent from $ENV_FILE"; return 1; fi
   case "$PUBLIC_URL" in
     https://*) ;;
     *) REASON="DATA_AGENT_PUBLIC_URL is '${PUBLIC_URL}', expected an https:// origin"; return 1 ;;
@@ -268,8 +307,10 @@ check_search_budget() {
   fi
   FIRST_BID=$(json_field results.0.bid < "$WORK/search.out" 2>/dev/null || true)
   if ! after=$(budget_text); then REASON="cannot read $BUDGET_FILE as $SVC_USER after the search"; return 1; fi
-  b=$(printf '%s' "$before" | used_search)
-  a=$(printf '%s' "$after" | used_search)
+  if ! budget_count "$before"; then REASON="budget file is not in the expected shape"; return 1; fi
+  b=$COUNT
+  if ! budget_count "$after"; then REASON="budget file is not in the expected shape"; return 1; fi
+  a=$COUNT
   [ "$a" = $((b + 1)) ] && return 0
   REASON="used.search went $b -> $a, expected +1 (if this ran across UTC midnight, run it again)"
   return 1
@@ -333,20 +374,20 @@ check public-url check_public_url
 check snapshot check_snapshot
 check snapshot-tables check_snapshot_tables
 check replay-links check_replay_links
-check search-budget check_search_budget
-if [ "$WITH_HYDRATE" -eq 1 ]; then check hydrate check_hydrate; else skip hydrate "pass --with-hydrate (spends one search slot)"; fi
+if [ "$WITH_SEARCH" -eq 1 ]; then check search-budget check_search_budget; else skip search-budget "run with --with-search; spends one search slot"; fi
+if [ "$WITH_HYDRATE" -eq 1 ]; then check hydrate check_hydrate; else skip hydrate "run with --with-search --with-hydrate; spends one more search slot"; fi
 if [ -n "$ISSUE" ]; then
   check closeout check_closeout
   check adjudicate-empty check_adjudicate_empty
 else
-  skip closeout "pass --issue <n>"
-  skip adjudicate-empty "pass --issue <n>"
+  skip closeout "run with --issue <n>"
+  skip adjudicate-empty "run with --issue <n>; spends nothing"
 fi
 if [ "$ADJUDICATE" -eq 1 ]; then
   echo "note: --adjudicate runs one real adjudicate page for issue #$ISSUE: it SPENDS search budget and leaves a verdict file a human must apply or discard"
   check adjudicate check_adjudicate
 else
-  skip adjudicate "pass --adjudicate with --issue <n> (spends budget, leaves a verdict file)"
+  skip adjudicate "run with --adjudicate --issue <n>; spends budget, leaves a verdict file"
 fi
 
 echo "not checked here (it would need the bot stopped): the data-agent starting while the bot is stopped."

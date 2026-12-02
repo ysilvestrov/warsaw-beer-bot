@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
  * `sudo` and `systemctl` append to one ordered log, so the order of the two restarts is visible.
  */
 const REPO_ROOT = resolve(__dirname, '../..');
+const SHA = 'a'.repeat(40);
 
 function executable(path: string, body: string): void {
   writeFileSync(path, `#!/usr/bin/env bash\n${body}\n`);
@@ -21,7 +22,7 @@ interface Rig { source: string; state: string; log: string; bin: string }
 function rig(): Rig {
   const source = makeTempDirectory('wbb-agent-deploy-src-');
   cpSync(join(REPO_ROOT, 'deploy'), join(source, 'deploy'), { recursive: true });
-  executable(join(source, 'deploy/record-deployed.sh'), 'exit 0');
+  executable(join(source, 'deploy/record-deployed.sh'), 'echo "record-deployed $*" >> "$CALL_LOG"');
   const bin = makeTempDirectory('wbb-agent-deploy-bin-');
   const log = join(bin, 'calls.log');
   writeFileSync(log, '');
@@ -33,7 +34,7 @@ function rig(): Rig {
     'esac',
   ].join('\n'));
   executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_CAT_EXIT"');
-  executable(join(bin, 'git'), 'case "$1" in rev-parse) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; esac');
+  executable(join(bin, 'git'), `case "$1" in rev-parse) echo ${SHA} ;; esac`);
   executable(join(bin, 'journalctl'), 'exit 0');
   return { source, state: makeTempDirectory('wbb-agent-deploy-state-'), log, bin };
 }
@@ -64,12 +65,13 @@ const WARNING = 'WARNING: wbb-data-agent.service did not restart (sudo -n system
   + 'Check: journalctl -u wbb-data-agent -n 50\n';
 
 describe('deploy.sh and wbb-data-agent', () => {
-  it('restarts the data-agent once, right after the bot, when its unit is installed', () => {
+  it('restarts the data-agent once, after the bot and after the deployed baseline is recorded', () => {
     const res = deploy(rig(), { unitInstalled: true });
     expect(res.code).toBe(0);
     expect(res.stderr).toBe('');
     expect(fromBotRestart(res.calls)).toEqual([
       'sudo systemctl restart warsaw-beer-bot',
+      `record-deployed ${SHA}`,
       'systemctl cat wbb-data-agent.service',
       'sudo -n systemctl restart wbb-data-agent',
     ]);
@@ -81,6 +83,7 @@ describe('deploy.sh and wbb-data-agent', () => {
     expect(res.stderr).toBe('');
     expect(fromBotRestart(res.calls)).toEqual([
       'sudo systemctl restart warsaw-beer-bot',
+      `record-deployed ${SHA}`,
       'systemctl cat wbb-data-agent.service',
     ]);
   });
@@ -89,6 +92,12 @@ describe('deploy.sh and wbb-data-agent', () => {
     const res = deploy(rig(), { unitInstalled: true, agentRestartExit: 1 });
     expect(res.code).toBe(0);
     expect(res.stderr).toBe(WARNING);
+    expect(fromBotRestart(res.calls)).toEqual([
+      'sudo systemctl restart warsaw-beer-bot',
+      `record-deployed ${SHA}`,
+      'systemctl cat wbb-data-agent.service',
+      'sudo -n systemctl restart wbb-data-agent',
+    ]);
   });
 
   it('a failed bot restart still fails the deploy with its own code, before the data-agent is looked at', () => {

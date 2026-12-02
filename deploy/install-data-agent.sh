@@ -11,13 +11,16 @@
 #   2. creates the system user and group wbb-data-agent (no home, no login shell) if missing;
 #   3. creates /etc/wbb-data-agent (root, 0755) if missing, refusing one with another owner or mode — not
 #      /etc/warsaw-beer-bot, which deploy.sh re-owns to the bot's user on every deploy; then checks
-#      /etc/wbb-data-agent/data-agent.env: a regular file, owner wbb-data-agent, mode 600.
-#      Missing: prints how to create it from deploy/data-agent.env.example and exits 1 — this
-#      script never writes secrets;
+#      /etc/wbb-data-agent/data-agent.env: a regular file, owner wbb-data-agent, mode 600, with a
+#      DATA_AGENT_TOKEN of at least 32 characters and an https:// DATA_AGENT_PUBLIC_URL (the example
+#      ships both empty and the service would crash-loop; values are never printed). Missing: prints
+#      how to create it from deploy/data-agent.env.example and exits 1 — this script never writes secrets;
 #   4. installs /etc/sudoers.d/wbb-data-agent (checked with `visudo -cf` under a name sudo ignores,
-#      then renamed into place) — before the unit, so deploy.sh never meets the unit without its rule;
+#      then renamed into place; also when the content matches but owner/mode is not root 0440) — before
+#      the unit, so deploy.sh never meets the unit without its rule;
 #   5. installs /etc/systemd/system/wbb-data-agent.service;
-#   6. systemctl daemon-reload; systemctl enable --now wbb-data-agent;
+#   6. systemctl daemon-reload; systemctl enable --now wbb-data-agent; then one `systemctl is-active`:
+#      not active -> FAIL line with the `systemctl status` hint, exit 1;
 #   7. prints the next steps (tunnel hostname, then scripts/data-agent-smoke.sh).
 # Deletes nothing. Never starts a second instance: enable --now on the one unit.
 #
@@ -31,6 +34,41 @@ if [ "$(id -u)" != 0 ] && [ -z "$R" ]; then
 fi
 
 cd "$(dirname "$0")/.."
+
+# BEGIN env_lookup — byte-identical in deploy/install-data-agent.sh and scripts/data-agent-smoke.sh
+# (scripts/data-agent-smoke.test.ts compares the two copies; neither script sources the other).
+# Looks KEY ($1) up in ENV_TEXT, the text of an EnvironmentFile: ENV_FOUND=1 and ENV_VALUE=<value>, or
+# ENV_FOUND=0 and ENV_VALUE="" when no line assigns KEY (absent is not empty). Skips blank lines and
+# `#` comments; strips a trailing CR, surrounding whitespace, an optional `export ` prefix and one
+# pair of matching surrounding quotes; the last assignment wins. Builtins only, and the text arrives
+# through a pipe from a forked printf: a value (the token) never reaches a command line or a file.
+env_lookup() {
+  local key=$1 line name value
+  ENV_FOUND=0
+  ENV_VALUE=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    case "$line" in '' | '#'*) continue ;; esac
+    case "$line" in
+      'export '*) line=${line#export }; line=${line#"${line%%[![:space:]]*}"} ;;
+    esac
+    case "$line" in *=*) ;; *) continue ;; esac
+    name=${line%%=*}
+    name=${name%"${name##*[![:space:]]}"}
+    if [ "$name" != "$key" ]; then continue; fi
+    value=${line#*=}
+    value=${value#"${value%%[![:space:]]*}"}
+    case "$value" in
+      \"*\" | \'*\') value=${value:1:${#value}-2} ;;
+    esac
+    ENV_FOUND=1
+    ENV_VALUE=$value
+  done < <(printf '%s\n' "$ENV_TEXT")
+}
+# END env_lookup
+
 
 SVC_USER=wbb-data-agent
 UNIT=wbb-data-agent
@@ -103,11 +141,40 @@ if [ "$env_stat" != "$SVC_USER 600" ]; then
   echo "  sudo chown $SVC_USER:$SVC_USER $ENV_FILE && sudo chmod 600 $ENV_FILE" >&2
   exit 1
 fi
-echo "env file: $ENV_FILE is owned by $SVC_USER, mode 600"
+# The two keys the example ships empty. Read as root; only key names are ever printed.
+ENV_TEXT=$(cat "$R$ENV_FILE")
+env_lookup DATA_AGENT_TOKEN
+if [ "$ENV_FOUND" = 0 ]; then
+  echo "ERROR: DATA_AGENT_TOKEN is absent from $ENV_FILE — add it (openssl rand -hex 32) with sudoedit $ENV_FILE" >&2
+  exit 1
+fi
+if [ "${#ENV_VALUE}" -lt 32 ]; then
+  echo "ERROR: DATA_AGENT_TOKEN in $ENV_FILE is shorter than 32 characters — generate one with openssl rand -hex 32 (the value is not shown)" >&2
+  exit 1
+fi
+env_lookup DATA_AGENT_PUBLIC_URL
+if [ "$ENV_FOUND" = 0 ] || [ -z "$ENV_VALUE" ]; then
+  echo "ERROR: DATA_AGENT_PUBLIC_URL is absent or empty in $ENV_FILE — set the tunnel's https:// origin with sudoedit $ENV_FILE" >&2
+  exit 1
+fi
+case "$ENV_VALUE" in
+  https://*) ;;
+  *)
+    echo "ERROR: DATA_AGENT_PUBLIC_URL in $ENV_FILE does not start with https:// (the value is not shown)" >&2
+    exit 1
+    ;;
+esac
+env_lookup DATA_AGENT_PORT
+port=3100
+if [ "$ENV_FOUND" = 1 ]; then port=$ENV_VALUE; fi
+ENV_TEXT=""
+ENV_VALUE=""
+echo "env file: $ENV_FILE is owned by $SVC_USER, mode 600; DATA_AGENT_TOKEN and DATA_AGENT_PUBLIC_URL are set"
 
 # 4. The sudoers rule deploy.sh's restart needs.
 if [ -n "$R" ]; then mkdir -p "$R/etc/sudoers.d" "$R/etc/systemd/system"; fi
-if [ -f "$R$SUDOERS" ] && cmp -s deploy/sudoers.d/wbb-data-agent "$R$SUDOERS"; then
+if [ -f "$R$SUDOERS" ] && [ ! -L "$R$SUDOERS" ] && cmp -s deploy/sudoers.d/wbb-data-agent "$R$SUDOERS" \
+    && [ "$(stat -c '%U %a' "$R$SUDOERS")" = "root 440" ]; then
   echo "sudoers: $SUDOERS already up to date"
 else
   install -m 0440 "${OWNER[@]}" deploy/sudoers.d/wbb-data-agent "$R$SUDOERS_NEW"
@@ -138,10 +205,17 @@ else
   systemctl enable --now "$UNIT"
   echo "systemd: $UNIT enabled and started"
 fi
+# One look, no wait loop: systemctl has no is-active --wait (--wait waits for a unit to STOP), and for a
+# Type=simple unit start returns once the process is spawned. A crash a moment later shows up in the
+# smoke test's unit-active check, not here.
+if systemctl is-active --quiet "$UNIT"; then
+  echo "systemd: $UNIT is active"
+else
+  echo "FAIL $UNIT is not active after start — see: systemctl status $UNIT and journalctl -u $UNIT -n 50" >&2
+  exit 1
+fi
 
 # 7. What the human does next.
-port=$(sed -n 's/^DATA_AGENT_PORT=//p' "$R$ENV_FILE" | tail -n 1)
-port=${port:-3100}
 cat <<EOF
 
 == next steps ==
