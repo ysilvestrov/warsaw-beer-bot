@@ -52,7 +52,7 @@ From detent 0.5.0 a replay also takes the following.
 - `--record <file>` appends one JSON line per API call and per run, with the usage the provider reported. Scores and spend are then read from the file, not from a terminal.
 - `--find-only --save-findings <file>`, then `--verify-from <file>`, judges saved findings. It is the only way to compare judges without find's variance.
 - `AI_REVIEW_OPENROUTER_ONLY` and `AI_REVIEW_VERIFY_OPENROUTER_ONLY`, or `prReview.openrouterOnly` `{find, verify}` in `detent.json`, pin the host per stage (precondition 2). With another provider they exit 2.
-- `AI_REVIEW_FIND_MAX_TOKENS` and `AI_REVIEW_FIND_REASONING` tune find for a model that spends its limit on reasoning. They work in a replay only: a real review keeps 8,000.
+- `AI_REVIEW_FIND_MAX_TOKENS` and `AI_REVIEW_FIND_REASONING` tune find for a model that spends its limit on reasoning. They work in a replay only. From detent 0.5.2 find in a real review and in a replay gets 32,000 by default (`prReview.findMaxTokens`; 8,000 before), and the judge keeps 8,000. Records made before 0.5.2 ran at 8,000 unless their label says otherwise, so set `AI_REVIEW_FIND_MAX_TOKENS=8000` to compare with them.
 - `AI_REVIEW_CACHE=on` keeps the paid cache writes that are off by default on direct OpenAI for `gpt-5.6-sol`, `gpt-6.1-terra`, `gpt-6.1-sol` and, from detent 0.5.1, `gpt-6.2-sol`. Spend measured with and without them is not the same number.
 
 A whole pass against a spend ceiling is `scripts/eval/funnel.mjs` in detent, and `scripts/eval/summary.mjs` prints its tables.
