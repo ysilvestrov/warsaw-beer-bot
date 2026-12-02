@@ -6,6 +6,9 @@ export type DeployedRevision = string | null;
 
 export const REVISION_FILE = 'REVISION';
 
+/** The compiled entry is dist/data-agent/index.js; deploy.sh writes REVISION one level up, in dist/. */
+export const distDirOf = (entryDir: string): string => join(entryDir, '..');
+
 const SHA = /^[0-9a-f]{40}$/;
 
 /**

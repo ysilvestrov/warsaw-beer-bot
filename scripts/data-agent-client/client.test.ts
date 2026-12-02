@@ -150,7 +150,7 @@ describe('readServiceRevision', () => {
     const redirecting = createHttpServer((_req, res) => { res.statusCode = 302; res.setHeader('location', `${target.base}/healthz`); res.end(); });
     await new Promise<void>((resolve) => redirecting.listen(0, '127.0.0.1', resolve));
     const outcome = readServiceRevision(`http://127.0.0.1:${(redirecting.address() as AddressInfo).port}`);
-    await expect(outcome).rejects.toThrow();
+    await expect(outcome).rejects.toMatchObject({ name: 'TypeError', message: 'fetch failed', cause: { message: 'unexpected redirect' } });
     await closeServer(redirecting);
     await closeServer(target.server);
     expect(target.seen).toEqual([]);

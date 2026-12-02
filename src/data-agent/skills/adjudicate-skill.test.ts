@@ -160,9 +160,9 @@ test.each([
   const storedRun = completedData(await fixture({ codeRevision }).dispatch({ issue: 697 }));
   const emptyIssue = completedData(await fixture({ codeRevision }).dispatch({ issue: 698 }));
   const nothingProbed = completedData(await fixture({ codeRevision, gate: refusingGate }).dispatch({ issue: 697 }));
-  expect([storedRun, emptyIssue, nothingProbed].map((d) => ({ verdictId: d.verdictId === null ? null : 'stored', codeRevision: d.codeRevision })))
+  expect([storedRun, emptyIssue, nothingProbed].map((d) => ({ verdictId: d.verdictId, codeRevision: d.codeRevision })))
     .toEqual([
-      { verdictId: 'stored', codeRevision },
+      { verdictId: expect.stringMatching(UUID_RE), codeRevision },
       { verdictId: null, codeRevision },
       { verdictId: null, codeRevision },
     ]);

@@ -84,10 +84,8 @@ test('the reasons map to their exit codes', () => {
   expect(REFUSAL_EXIT_CODES).toEqual({ invalid_input: 10, busy: 11, circuit_open: 12, budget_exhausted: 13, canary_failed: 14, unknown: 15 });
 });
 
-test('deployed has its own exit codes, apart from the refusal table', () => {
-  expect({ ...DEPLOYED_EXIT_CODES, refusalCodes: Object.values(REFUSAL_EXIT_CODES) }).toEqual({
-    NOT_DEPLOYED: 20, NOT_PROVEN: 21, refusalCodes: [10, 11, 12, 13, 14, 15],
-  });
+test('deployed has its own two exit codes', () => {
+  expect(DEPLOYED_EXIT_CODES).toEqual({ NOT_DEPLOYED: 20, NOT_PROVEN: 21 });
 });
 
 const plain = Buffer.from('not really sqlite, but bytes are bytes');
@@ -433,13 +431,18 @@ describe('deployed --contains', () => {
 
   test('git failing with "unknown revision" (exit 128) is contains null, exit 21, never false', async () => {
     const r = rig({ revision: SHA }, { ...SHALLOW_NO, [ANCESTOR]: { status: 128 } });
-    expect(await runCommand(['deployed', '--contains', FIX], r.deps))
-      .toEqual({ exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`, stderr: [] });
+    expect(await runCommand(['deployed', '--contains', FIX], r.deps)).toEqual({
+      exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`,
+      stderr: [`data-agent: git could not compare ${FIX} with ${SHA} (exit 128) — is the commit fetched?`],
+    });
   });
 
   test('git that could not be started (no status) is contains null, exit 21', async () => {
     const r = rig({ revision: SHA }, { ...SHALLOW_NO, [ANCESTOR]: { status: null } });
-    expect((await runCommand(['deployed', '--contains', FIX], r.deps)).exitCode).toBe(21);
+    expect(await runCommand(['deployed', '--contains', FIX], r.deps)).toEqual({
+      exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`,
+      stderr: [`data-agent: git could not compare ${FIX} with ${SHA} (exit null) — is the commit fetched?`],
+    });
   });
 
   test('a shallow clone is exit 21 with the fix-it hint, and merge-base is not tried', async () => {
@@ -455,8 +458,10 @@ describe('deployed --contains', () => {
 
   test('a failing shallow check is not taken for "not shallow": exit 21, merge-base is not tried', async () => {
     const r = rig({ revision: SHA }, { 'rev-parse --is-shallow-repository': { status: 128 } });
-    expect({ code: (await runCommand(['deployed', '--contains', FIX], r.deps)).exitCode, git: r.gitCalls })
-      .toEqual({ code: 21, git: ['git rev-parse --is-shallow-repository'] });
+    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
+      outcome: { exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`, stderr: [] },
+      git: ['git rev-parse --is-shallow-repository'],
+    });
   });
 
   test('a /healthz that cannot be read is a runtime failure: exit 1, nothing on stdout, git not asked', async () => {

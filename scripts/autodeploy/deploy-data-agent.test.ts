@@ -1,8 +1,9 @@
 import { makeTempDirectory } from '../test-temp';
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { readDeployedRevision } from '../../src/data-agent/revision';
 
 /**
  * deploy.sh restarts wbb-data-agent after the bot when its unit is installed, and a failure of
@@ -17,7 +18,7 @@ function executable(path: string, body: string): void {
   chmodSync(path, 0o755);
 }
 
-interface Rig { source: string; state: string; log: string; bin: string }
+interface Rig { source: string; state: string; log: string; bin: string; revisionCmd: string }
 
 function rig(): Rig {
   const source = makeTempDirectory('wbb-agent-deploy-src-');
@@ -30,14 +31,14 @@ function rig(): Rig {
     'echo "sudo $*" >> "$CALL_LOG"',
     'case "$*" in',
     '  "systemctl restart warsaw-beer-bot") exit "$BOT_RESTART_EXIT" ;;',
-    '  "-u warsaw-beer-bot bash -lc printf"*) exit "$REVISION_WRITE_EXIT" ;;',
+    '  "-u warsaw-beer-bot bash -lc printf"*) printf "%s" "$5" > "$REVISION_CMD_FILE"; exit "$REVISION_WRITE_EXIT" ;;',
     '  "-n systemctl restart wbb-data-agent") exit "$AGENT_RESTART_EXIT" ;;',
     'esac',
   ].join('\n'));
   executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_CAT_EXIT"');
   executable(join(bin, 'git'), `case "$1" in rev-parse) echo ${SHA} ;; status) printf '%s' "$GIT_STATUS" ;; esac`);
   executable(join(bin, 'journalctl'), 'exit 0');
-  return { source, state: makeTempDirectory('wbb-agent-deploy-state-'), log, bin };
+  return { source, state: makeTempDirectory('wbb-agent-deploy-state-'), log, bin, revisionCmd: join(bin, 'revision-cmd.txt') };
 }
 
 function deploy(r: Rig, stub: {
@@ -51,6 +52,7 @@ function deploy(r: Rig, stub: {
       PATH: `${r.bin}:${process.env.PATH ?? ''}`,
       XDG_STATE_HOME: r.state,
       CALL_LOG: r.log,
+      REVISION_CMD_FILE: r.revisionCmd,
       UNIT_CAT_EXIT: stub.unitInstalled ? '0' : '1',
       BOT_RESTART_EXIT: String(stub.botRestartExit ?? 0),
       AGENT_RESTART_EXIT: String(stub.agentRestartExit ?? 0),
@@ -126,6 +128,22 @@ const keySteps = (calls: string[]) => calls.filter((c) => c === BUILD || c.start
   || c === 'sudo systemctl restart warsaw-beer-bot' || c.startsWith('record-deployed') || c === 'sudo -n systemctl restart wbb-data-agent');
 
 describe('deploy.sh writes dist/REVISION', () => {
+  // The inner command deploy.sh hands to `bash -lc`, run for real (bash -c, no sudo) against a
+  // temp directory standing in for /opt/warsaw-beer-bot, and read back by the service's own reader.
+  it.each([
+    ['a clean tree', false, SHA],
+    ['a dirty tree', true, null],
+  ])('the command written for %s leaves a file the service reads as %j', (_label, dirtyTree, expected) => {
+    const r = rig();
+    deploy(r, { unitInstalled: true, dirtyTree });
+    const app = makeTempDirectory('wbb-agent-deploy-app-');
+    mkdirSync(join(app, 'dist'));
+    const inner = readFileSync(r.revisionCmd, 'utf8').replaceAll('/opt/warsaw-beer-bot', app);
+    const ran = spawnSync('bash', ['-c', inner], { encoding: 'utf8' });
+    expect({ status: ran.status, stderr: ran.stderr, revision: readDeployedRevision(join(app, 'dist')), files: readdirSync(join(app, 'dist')) })
+      .toEqual({ status: 0, stderr: '', revision: expected, files: ['REVISION'] });
+  });
+
   it('writes the HEAD sha after the build, before the bot restarts, and the data-agent restarts last', () => {
     const res = deploy(rig(), { unitInstalled: true });
     expect(res.code).toBe(0);

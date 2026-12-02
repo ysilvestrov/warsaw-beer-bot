@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readDeployedRevision, REVISION_FILE } from './revision';
+import { distDirOf, readDeployedRevision, REVISION_FILE } from './revision';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 
@@ -47,4 +47,8 @@ test('a file written by deploy.sh on the real file system gives its sha', () => 
   mkdirSync(join(dist, 'data-agent'));
   writeFileSync(join(dist, REVISION_FILE), `${SHA}\n`);
   expect(readDeployedRevision(dist)).toBe(SHA);
+});
+
+test('the entry directory dist/data-agent maps to dist, where deploy.sh writes REVISION', () => {
+  expect(distDirOf('/x/dist/data-agent')).toBe('/x/dist');
 });
