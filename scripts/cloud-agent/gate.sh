@@ -11,25 +11,33 @@
 #
 # As root (the cloud session) the suite is red for reasons that are not the code: deploy scripts
 # refuse root, and root's global git config differs. So as root this script makes an independent
-# copy in a fresh directory under the gate user's home, hands it to that user and runs itself there.
+# copy in a fresh directory, hands it to the gate user and runs itself there. The copy lives under
+# /opt/wbb-gate, a directory only root can write (setup.sh creates it root:root 0755): root later
+# runs `rsync --delete` and `chown -R` through the copy's path, and a path inside a directory the
+# gate user can write could be re-pointed by that user between the check and the use. Only the one
+# fresh leaf `mktemp -d /opt/wbb-gate/gate.XXXXXX` is handed to the gate user.
 # Tests read git state (HEAD, objects), so the copy is a real repository: `git clone --no-hardlinks .`
 # (works from an ordinary checkout, a LINKED worktree whose .git is only a pointer file, and a shallow
 # clone), then the working tree is laid over it with rsync (uncommitted edits and untracked files are
 # tested; `--delete` also drops files deleted in the working tree; .git and node_modules are excluded:
-# `npm ci` rebuilds the latter). That `--delete` only ever touches the fresh `mktemp -d` directory this
-# run created, and is refused unless that directory is absolute and inside the gate user's home.
+# `npm ci` rebuilds the latter; /.env, /.env.* and /tmp are excluded too: secrets and scratch never
+# reach the user that runs dependency scripts). That `--delete` only ever touches the fresh `mktemp -d`
+# directory this run created, and is refused unless that directory is absolute and inside /opt/wbb-gate.
 # The script deletes nothing else: the copy stays (also after a failed copy), and `gate ran in <dir>`
-# goes to stderr. Every failure before the re-run (no gate user, no home, not a git work tree, mktemp,
-# clone, rsync or chown failing) is exit 3 with `GATE: FAIL preflight`.
+# goes to stderr. Every failure before the re-run (no gate user, no home, /opt/wbb-gate missing or not
+# root's, not a git work tree, mktemp, clone, rsync or chown failing) is exit 3 with `GATE: FAIL
+# preflight`. If the re-run ends without a `GATE:` line as its last stdout line (the user switch itself
+# failed), the parent prints `GATE: FAIL preflight` and exits non-zero. The child's stdout is streamed live.
 #
 # Refuses (exit 3) when `node -v` is not v24.x or `python3 -V` is below 3.12: it never skips a gate.
 #
 # Test seams (the environment variables below are read once, here; nothing is ever sourced):
-#   WBB_GATE_USER, WBB_GATE_HOME, WBB_GATE_NODE_DIR, WBB_GATE_PYTHON_DIR
+#   WBB_GATE_USER, WBB_GATE_HOME, WBB_GATE_DIR, WBB_GATE_NODE_DIR, WBB_GATE_PYTHON_DIR
 set -euo pipefail
 
 GATE_USER="${WBB_GATE_USER:-wbbagent}"
 GATE_HOME="${WBB_GATE_HOME:-/home/$GATE_USER}"
+GATE_BASE="${WBB_GATE_DIR:-/opt/wbb-gate}"
 NODE_DIR="${WBB_GATE_NODE_DIR:-/opt/node24/bin}"
 PYTHON_DIR="${WBB_GATE_PYTHON_DIR:-/opt/wbb-python}"
 
@@ -65,21 +73,35 @@ export PATH
 if [ "$(id -u)" = 0 ]; then
   id "$GATE_USER" > /dev/null 2>&1 || refuse "user $GATE_USER does not exist (run scripts/cloud-agent/setup.sh)"
   [ -d "$GATE_HOME" ] || refuse "the home of $GATE_USER, $GATE_HOME, is missing or not a directory"
+  [ -d "$GATE_BASE" ] && [ ! -L "$GATE_BASE" ] && [ "$(stat -c %u "$GATE_BASE" 2>/dev/null)" = 0 ] \
+    || refuse "$GATE_BASE is missing, not a directory or not owned by root (run scripts/cloud-agent/setup.sh)"
   git rev-parse --is-inside-work-tree > /dev/null 2>&1 || refuse "$PWD is not a git work tree, so there is nothing to clone"
-  dir=$(mktemp -d "$GATE_HOME/gate.XXXXXX") || refuse "mktemp could not create a directory under $GATE_HOME"
+  dir=$(mktemp -d "$GATE_BASE/gate.XXXXXX") || refuse "mktemp could not create a directory under $GATE_BASE"
   # The rsync below uses --delete: it must only ever run on the directory created just above.
   case "$dir" in
-    "$GATE_HOME"/?*) ;;
-    *) refuse "the copy directory '$dir' is not inside $GATE_HOME; not copying" ;;
+    "$GATE_BASE"/?*) ;;
+    *) refuse "the copy directory '$dir' is not inside $GATE_BASE; not copying" ;;
   esac
   case "$dir" in /*) ;; *) refuse "the copy directory '$dir' is not an absolute path; not copying" ;; esac
   git clone -q --no-hardlinks . "$dir" || refuse "git clone into $dir failed (the partial copy is left there)"
-  rsync -a --delete --exclude=/.git --exclude=/node_modules ./ "$dir"/ || refuse "rsync into $dir failed (the partial copy is left there)"
+  rsync -a --delete --exclude=/.git --exclude=/node_modules --exclude=/.env --exclude='/.env.*' --exclude=/tmp ./ "$dir"/ || refuse "rsync into $dir failed (the partial copy is left there)"
   chown -R "$GATE_USER": "$dir" || refuse "chown of $dir to $GATE_USER failed"
-  rc=0
   cd "$dir"
-  runuser -u "$GATE_USER" -- env "HOME=$GATE_HOME" "PATH=$PATH" bash scripts/cloud-agent/gate.sh ${ARGS[@]+"${ARGS[@]}"} || rc=$?
+  # The child's stdout goes to the caller live and to a root-owned file next to the copy, whose last
+  # line must be the child's `GATE:` marker.
+  out="$dir.out"
+  set +e
+  runuser -u "$GATE_USER" -- env "HOME=$GATE_HOME" "PATH=$PATH" bash scripts/cloud-agent/gate.sh ${ARGS[@]+"${ARGS[@]}"} | tee "$out"
+  rc=${PIPESTATUS[0]}
+  set -e
   echo "gate ran in $dir" >&2
+  case "$(tail -n 1 "$out" 2>/dev/null)" in
+    "GATE: "*) ;;
+    *)
+      echo "GATE: FAIL preflight"
+      [ "$rc" -ne 0 ] || rc=3
+      ;;
+  esac
   exit "$rc"
 fi
 

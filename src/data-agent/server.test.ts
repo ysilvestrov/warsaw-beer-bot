@@ -73,15 +73,19 @@ describe('/healthz names the code revision and the uptime, without a token', () 
     const res = await fetch(`http://127.0.0.1:${(own.address() as AddressInfo).port}/healthz`);
     const body = await res.json();
     await new Promise<void>((resolve) => { own.close(() => resolve()); });
-    return { status: res.status, body };
+    return { status: res.status, body, cacheControl: res.headers.get('cache-control') };
   }
 
   test('a known revision is in the body, uptime 0 right at the start', async () => {
-    expect(await healthOf(SHA)).toEqual({ status: 200, body: { ok: true, revision: SHA, uptimeSeconds: 0 } });
+    expect(await healthOf(SHA)).toEqual({ status: 200, body: { ok: true, revision: SHA, uptimeSeconds: 0 }, cacheControl: 'no-store' });
+  });
+
+  test('the answer is marked no-store, so no proxy replays a settled answer after a restart', async () => {
+    expect((await healthOf(SHA)).cacheControl).toBe('no-store');
   });
 
   test('an unknown revision is an explicit null, not an absent field', async () => {
-    expect(await healthOf(null)).toEqual({ status: 200, body: { ok: true, revision: null, uptimeSeconds: 0 } });
+    expect(await healthOf(null)).toEqual({ status: 200, body: { ok: true, revision: null, uptimeSeconds: 0 }, cacheControl: 'no-store' });
   });
 
   test('uptime is whole seconds since the app was created: 1234.999 s floors to 1234', async () => {

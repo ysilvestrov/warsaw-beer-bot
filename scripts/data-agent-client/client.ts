@@ -248,13 +248,17 @@ const REVISION_SHA = /^[0-9a-f]{40}$/;
  * other request (no redirects, same origin, bounded) and no token, so it works with none set.
  * Anything but a 40-hex string — a null, a missing field from an older service, junk — is `null`:
  * a revision the service did not name is never guessed. `uptimeSeconds` is the service's own monotonic
- * uptime, or null when it is not a number (an older service). An HTTP error or a non-JSON body throws.
+ * uptime, or null when it is not a number (an older service). A body without `ok: true` gives `problem`, the stderr line saying so. An HTTP error or a non-JSON body throws.
  */
-export async function readServiceRevision(baseUrl: string, timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<{ revision: string | null; uptimeSeconds: number | null }> {
+export async function readServiceRevision(baseUrl: string, timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<{ revision: string | null; uptimeSeconds: number | null; problem?: string }> {
   const res = await guardedFetch(baseUrl, timeoutMs)(new URL('/healthz', baseUrl).href);
   if (!res.ok) throw new Error(`data-agent: /healthz answered HTTP ${res.status}`);
   const body: unknown = await res.json();
-  const fields = typeof body === 'object' && body !== null ? (body as { revision?: unknown; uptimeSeconds?: unknown }) : {};
+  const fields = typeof body === 'object' && body !== null ? (body as { ok?: unknown; revision?: unknown; uptimeSeconds?: unknown }) : {};
+  // A service that does not say it is healthy names no revision, whatever else the body holds.
+  if (fields.ok !== true) {
+    return { revision: null, uptimeSeconds: null, problem: 'data-agent: /healthz did not answer ok:true' };
+  }
   const { revision, uptimeSeconds } = fields;
   return {
     revision: typeof revision === 'string' && REVISION_SHA.test(revision) ? revision : null,

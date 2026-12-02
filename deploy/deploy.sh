@@ -71,6 +71,15 @@ sudo install -d -o warsaw-beer-bot -g warsaw-beer-bot -m 750 "$HOMEDIR"
 # setup, must be owned by warsaw-beer-bot so refresh-cookie.sh can edit them.
 sudo chown -R warsaw-beer-bot:warsaw-beer-bot "$ENVDIR"
 
+# What rsync is about to ship is the tree as it stands NOW. The revision stamp and the autodeploy
+# baseline below must not judge a tree restored while `npm ci` ran, so the state is captured here
+# as well. `--untracked-files=normal` overrides status.showUntrackedFiles=no in the operator's
+# config: an untracked file inside the rsync payload is part of what gets built.
+PRE_RSYNC_DIRTY=0
+if ! PRE_RSYNC_STATUS=$(git status --porcelain --untracked-files=normal 2>/dev/null) || [ -n "$PRE_RSYNC_STATUS" ]; then
+  PRE_RSYNC_DIRTY=1
+fi
+
 sudo rsync -a --delete --delete-excluded \
   --filter='merge deploy/rsync-filter' \
   ./ "$APP"/
@@ -88,9 +97,14 @@ sudo -u warsaw-beer-bot bash -lc "cd $APP && npm ci && npm run build && npm prun
 # --delete-excluded removes dist/ (and so any older REVISION) on every deploy by every version of
 # this script: a rollback past this step leaves no file, which reads as "unknown", never a stale sha.
 # A dirty tree corresponds to no commit, so it records the word `dirty` (read as unknown); a failing
-# `git status` counts as dirty. The value is a sha or `dirty`, so it needs no quoting beyond the pair
+# `git status` counts as dirty, and so does a tree that was dirty when rsync copied it (see above).
+# The value is a sha or `dirty`, so it needs no quoting beyond the pair
 # below. A failed write is a warning: it must never fail the bot's deploy.
-if ! TREE_STATUS=$(git status --porcelain 2>/dev/null) || [ -n "$TREE_STATUS" ]; then
+TREE_DIRTY=$PRE_RSYNC_DIRTY
+if ! TREE_STATUS=$(git status --porcelain --untracked-files=normal 2>/dev/null) || [ -n "$TREE_STATUS" ]; then
+  TREE_DIRTY=1
+fi
+if [ "$TREE_DIRTY" -ne 0 ]; then
   REVISION_VALUE=dirty
 else
   REVISION_VALUE=$TARGET_SHA
@@ -114,7 +128,7 @@ sudo systemctl restart warsaw-beer-bot
 # at all. Recording HEAD in that case would be a lie the guard then trusts, so
 # the baseline is CLEARED instead and autodeploy refuses until a human reseeds
 # it. Fail closed.
-if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+if [ "$TREE_DIRTY" -ne 0 ] || [ -n "$(git status --porcelain 2>/dev/null)" ]; then
   echo "WARNING: working tree is dirty — clearing the autodeploy baseline"
   "$(dirname "$0")/record-deployed.sh" ''
 else

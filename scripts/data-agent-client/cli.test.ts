@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { DEPLOYED_EXIT_CODES, SETTLE_SECONDS, fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic, type DeployedDeps } from './cli';
+import { DEPLOYED_EXIT_CODES, DEPLOYED_GIT_TIMEOUT_MS, runLocal, SETTLE_SECONDS, fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic, type DeployedDeps } from './cli';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readServiceRevision, type ClientRefusal, type SkillFile, type SkillResult } from './client';
@@ -16,7 +16,7 @@ const USAGE = [
   '  npm run -s data-agent -- hydrate --bids <n,n,...>',
   '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
   '  npm run -s data-agent -- closeout --issue <n>',
-  '  npm run -s data-agent -- deployed --contains <commit>',
+  '  npm run -s data-agent -- deployed --contains <commit>   (the full 40-digit lowercase sha)',
   '    exit 0 deployed and settled, 20 not deployed, 21 not proven, 22 deployed but not settled yet',
 ].join('\n');
 
@@ -27,8 +27,7 @@ test.each([
   [['adjudicate', '--issue', '42'], { command: 'adjudicate', issue: 42 }],
   [['adjudicate', '--after-beer-id', '0', '--limit', '200', '--issue', '42'], { command: 'adjudicate', issue: 42, limit: 200, afterBeerId: 0 }],
   [['closeout', '--issue', '7'], { command: 'closeout', issue: 7 }],
-  [['deployed', '--contains', 'abcdef0'], { command: 'deployed', contains: 'abcdef0' }],
-  [['deployed', '--contains', 'ABCDEF0123456789abcdef0123456789abcdef01'], { command: 'deployed', contains: 'ABCDEF0123456789abcdef0123456789abcdef01' }],
+  [['deployed', '--contains', 'abcdef0123456789abcdef0123456789abcdef01'], { command: 'deployed', contains: 'abcdef0123456789abcdef0123456789abcdef01' }],
   [['search', '--query', '-- Experimental IPA'], { command: 'search', query: '-- Experimental IPA' }],
   [['search', '--query', '--5 IPA'], { command: 'search', query: '--5 IPA' }],
   [['hydrate', '--bids', Array.from({ length: 50 }, (_, i) => i + 1).join(',')], { command: 'hydrate', bids: Array.from({ length: 50 }, (_, i) => i + 1) }],
@@ -52,12 +51,15 @@ test.each([
   [['adjudicate', '--limit', '5'], 'missing required flag: --issue'],
   [['closeout', '7'], 'unexpected argument: "7"'],
   [['deployed'], 'missing required flag: --contains'],
-  [['deployed', '--contains', 'abcdef'], '--contains must be a commit sha of 7 to 40 hex digits: "abcdef"'],
-  [['deployed', '--contains', `${'a'.repeat(41)}`], `--contains must be a commit sha of 7 to 40 hex digits: "${'a'.repeat(40)}..."`],
-  [['deployed', '--contains', 'main'], '--contains must be a commit sha of 7 to 40 hex digits: "main"'],
-  [['deployed', '--contains', 'abcdefg'], '--contains must be a commit sha of 7 to 40 hex digits: "abcdefg"'],
-  [['deployed', '--contains', 'HEAD~1'], '--contains must be a commit sha of 7 to 40 hex digits: "HEAD~1"'],
-  [['deployed', '--contains', ''], '--contains must be a commit sha of 7 to 40 hex digits: ""'],
+  [['deployed', '--contains', 'abcdef'], '--contains must be a full 40-digit lowercase hex commit sha: "abcdef"'],
+  [['deployed', '--contains', 'abcdef0'], '--contains must be a full 40-digit lowercase hex commit sha: "abcdef0"'],
+  [['deployed', '--contains', 'ABCDEF0123456789abcdef0123456789abcdef01'], '--contains must be a full 40-digit lowercase hex commit sha: "ABCDEF0123456789abcdef0123456789abcdef01"'],
+  [['deployed', '--contains', 'abcdef0123456789abcdef0123456789abcdef0'], '--contains must be a full 40-digit lowercase hex commit sha: "abcdef0123456789abcdef0123456789abcdef0"'],
+  [['deployed', '--contains', `${'a'.repeat(41)}`], `--contains must be a full 40-digit lowercase hex commit sha: "${'a'.repeat(40)}..."`],
+  [['deployed', '--contains', 'main'], '--contains must be a full 40-digit lowercase hex commit sha: "main"'],
+  [['deployed', '--contains', 'abcdefg'], '--contains must be a full 40-digit lowercase hex commit sha: "abcdefg"'],
+  [['deployed', '--contains', 'HEAD~1'], '--contains must be a full 40-digit lowercase hex commit sha: "HEAD~1"'],
+  [['deployed', '--contains', ''], '--contains must be a full 40-digit lowercase hex commit sha: ""'],
   [['deployed', '--contains', 'abcdef0', '--issue', '1'], 'unknown flag for deployed: "--issue"'],
   [['closeout', '--issue', '0'], '--issue must be a positive integer: "0"'],
   [['closeout', '--issue', '-3'], '--issue must be a positive integer: "-3"'],
@@ -387,16 +389,16 @@ test('a data part that does not serialise is exit 1, not a printed undefined', a
 
 describe('deployed --contains', () => {
   const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
-  const FIX = '1234567abcdef';
+  const FIX = '1234567abcdef1234567abcdef1234567abcdef0';
   type Run = DeployedDeps['run'];
 
   /** A recorded `git`: each call is answered from `answers` by its command line. */
-  function rig(health: { revision: string | null; uptimeSeconds: number | null } | Error, answers: Record<string, { status: number | null; stdout?: string }>) {
+  function rig(health: { revision: string | null; uptimeSeconds: number | null; problem?: string } | Error, answers: Record<string, { status: number | null; stdout?: string; timedOut?: boolean }>) {
     const gitCalls: string[] = [];
     const run: Run = (command, args) => {
       gitCalls.push(`${command} ${args.join(' ')}`);
-      const a = answers[args.join(' ')];
-      return { status: a.status, stdout: a.stdout ?? '' };
+      const a = answers[args.join(' ').replace(/^--no-replace-objects /, '')];
+      return { status: a.status, stdout: a.stdout ?? '', timedOut: a.timedOut };
     };
     const healthCalls = { n: 0 };
     const deployed: DeployedDeps = {
@@ -415,7 +417,7 @@ describe('deployed --contains', () => {
     const outcome = await runCommand(['deployed', '--contains', FIX], r.deps);
     expect({ outcome, git: r.gitCalls }).toEqual({
       outcome: { exitCode: 0, stdout: `{"revision":"${SHA}","contains":true,"settled":true,"uptimeSeconds":5000}`, stderr: [] },
-      git: ['git rev-parse --is-shallow-repository', `git ${ANCESTOR}`],
+      git: ['git --no-replace-objects rev-parse --is-shallow-repository', `git --no-replace-objects ${ANCESTOR}`],
     });
   });
 
@@ -502,7 +504,7 @@ describe('deployed --contains', () => {
         exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
         stderr: ['data-agent: git could not be started — is git installed?'],
       },
-      git: ['git rev-parse --is-shallow-repository'],
+      git: ['git --no-replace-objects rev-parse --is-shallow-repository'],
     });
   });
 
@@ -513,7 +515,7 @@ describe('deployed --contains', () => {
         exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
         stderr: ['data-agent: shallow clone — run git fetch --unshallow'],
       },
-      git: ['git rev-parse --is-shallow-repository'],
+      git: ['git --no-replace-objects rev-parse --is-shallow-repository'],
     });
   });
 
@@ -524,7 +526,7 @@ describe('deployed --contains', () => {
         exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
         stderr: ['data-agent: git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits'],
       },
-      git: ['git rev-parse --is-shallow-repository'],
+      git: ['git --no-replace-objects rev-parse --is-shallow-repository'],
     });
   });
 
@@ -535,7 +537,7 @@ describe('deployed --contains', () => {
         exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
         stderr: ['data-agent: git rev-parse failed (exit 128) — is this a git checkout?'],
       },
-      git: ['git rev-parse --is-shallow-repository'],
+      git: ['git --no-replace-objects rev-parse --is-shallow-repository'],
     });
   });
 
@@ -551,5 +553,53 @@ describe('deployed --contains', () => {
     const r = rig({ revision: SHA, uptimeSeconds: 5000 }, {});
     const outcome = await runCommand(['deployed', '--contains', 'main'], r.deps);
     expect({ code: outcome.exitCode, health: r.healthCalls.n }).toEqual({ code: 2, health: 0 });
+  });
+
+  test('a git that timed out on the shallow check is exit 21 saying it timed out, not "not installed"', async () => {
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { 'rev-parse --is-shallow-repository': { status: null, timedOut: true } });
+    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
+      outcome: {
+        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
+        stderr: ['data-agent: git timed out after 60 s — cannot compare commits'],
+      },
+      git: ['git --no-replace-objects rev-parse --is-shallow-repository'],
+    });
+  });
+
+  test('a merge-base that timed out is exit 21 saying it timed out, never "no"', async () => {
+    const r = rig({ revision: SHA, uptimeSeconds: 5000 }, { ...SHALLOW_NO, [ANCESTOR]: { status: null, timedOut: true } });
+    expect(await runCommand(['deployed', '--contains', FIX], r.deps)).toEqual({
+      exitCode: 21, stdout: `{"revision":"${SHA}","contains":null,"settled":null,"uptimeSeconds":5000}`,
+      stderr: ['data-agent: git timed out after 60 s — cannot compare commits'],
+    });
+  });
+
+  test('a /healthz that did not answer ok:true is exit 21 with that line, and git is never asked', async () => {
+    const r = rig({ revision: null, uptimeSeconds: null, problem: 'data-agent: /healthz did not answer ok:true' }, {});
+    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
+      outcome: {
+        exitCode: 21, stdout: '{"revision":null,"contains":null,"settled":null,"uptimeSeconds":null}',
+        stderr: ['data-agent: /healthz did not answer ok:true'],
+      },
+      git: [],
+    });
+  });
+});
+
+describe('runLocal', () => {
+  test('the git calls of deployed get a 60 s deadline', () => {
+    expect(DEPLOYED_GIT_TIMEOUT_MS).toBe(60_000);
+  });
+
+  test('a command that outlives the deadline has no status and is marked timed out', () => {
+    expect(runLocal('sleep', ['5'], 100)).toEqual({ status: null, stdout: '', timedOut: true });
+  });
+
+  test('a command that finishes in time returns its status and stdout, not timed out', () => {
+    expect(runLocal('echo', ['hi'], 5000)).toEqual({ status: 0, stdout: 'hi\n', timedOut: false });
+  });
+
+  test('a command that cannot be started has no status and is not marked timed out', () => {
+    expect(runLocal('wbb-no-such-binary', [], 5000)).toEqual({ status: null, stdout: '', timedOut: false });
   });
 });

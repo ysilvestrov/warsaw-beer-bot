@@ -36,13 +36,22 @@ function rig(): Rig {
     'esac',
   ].join('\n'));
   executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_CAT_EXIT"');
-  executable(join(bin, 'git'), `case "$1" in rev-parse) echo ${SHA} ;; status) printf '%s' "$GIT_STATUS" ;; esac`);
+  // `status` answers GIT_STATUS_FIRST on its first call (the capture before rsync) and GIT_STATUS on every later one.
+  executable(join(bin, 'git'), [
+    `case "$1" in rev-parse) echo ${SHA} ;;`,
+    '  status)',
+    '    echo "git $*" >> "$STATUS_COUNT_FILE.log"',
+    '    n=$(cat "$STATUS_COUNT_FILE" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STATUS_COUNT_FILE"',
+    '    [ "$GIT_STATUS_EXIT" = 0 ] || [ "$n" -ne "$GIT_STATUS_FAIL_ON" ] || exit 1',
+    "    if [ \"$n\" -eq 1 ]; then printf '%s' \"$GIT_STATUS_FIRST\"; else printf '%s' \"$GIT_STATUS\"; fi ;;",
+    'esac',
+  ].join('\n'));
   executable(join(bin, 'journalctl'), 'exit 0');
   return { source, state: makeTempDirectory('wbb-agent-deploy-state-'), log, bin, revisionCmd: join(bin, 'revision-cmd.txt') };
 }
 
 function deploy(r: Rig, stub: {
-  unitInstalled: boolean; botRestartExit?: number; agentRestartExit?: number; dirtyTree?: boolean; revisionWriteExit?: number;
+  unitInstalled: boolean; botRestartExit?: number; agentRestartExit?: number; dirtyTree?: boolean; dirtyBeforeRsync?: boolean; statusFailsOnCall?: number; revisionWriteExit?: number;
 }) {
   const res = spawnSync('bash', ['deploy/deploy.sh'], {
     cwd: r.source,
@@ -57,6 +66,10 @@ function deploy(r: Rig, stub: {
       BOT_RESTART_EXIT: String(stub.botRestartExit ?? 0),
       AGENT_RESTART_EXIT: String(stub.agentRestartExit ?? 0),
       GIT_STATUS: stub.dirtyTree ? ' M src/index.ts' : '',
+      GIT_STATUS_FIRST: stub.dirtyBeforeRsync || stub.dirtyTree ? ' M src/index.ts' : '',
+      STATUS_COUNT_FILE: join(r.bin, 'status-count'),
+      GIT_STATUS_EXIT: stub.statusFailsOnCall === undefined ? '0' : '1',
+      GIT_STATUS_FAIL_ON: String(stub.statusFailsOnCall ?? 0),
       REVISION_WRITE_EXIT: String(stub.revisionWriteExit ?? 0),
     },
   });
@@ -165,6 +178,32 @@ describe('deploy.sh writes dist/REVISION', () => {
       'sudo systemctl restart warsaw-beer-bot',
       'record-deployed ',
       'sudo -n systemctl restart wbb-data-agent',
+    ]);
+  });
+
+  it('a tree that was dirty when rsync copied it is stamped dirty even if it is clean again at the stamp, and the baseline is cleared', () => {
+    const res = deploy(rig(), { unitInstalled: true, dirtyBeforeRsync: true });
+    expect(keySteps(res.calls)).toEqual([
+      BUILD,
+      revisionWrite('dirty'),
+      'sudo systemctl restart warsaw-beer-bot',
+      'record-deployed ',
+      'sudo -n systemctl restart wbb-data-agent',
+    ]);
+  });
+
+  it.each([[1], [2]])('a git status that fails on call %i is stamped dirty', (call) => {
+    const res = deploy(rig(), { unitInstalled: true, statusFailsOnCall: call });
+    expect(res.calls.filter((c) => c === revisionWrite('dirty'))).toEqual([revisionWrite('dirty')]);
+  });
+
+  it('the two stamp captures ask for untracked files explicitly; the baseline check after the restart keeps its own form', () => {
+    const r = rig();
+    deploy(r, { unitInstalled: true });
+    expect(readFileSync(join(r.bin, 'status-count.log'), 'utf8').split('\n').filter((l) => l !== '')).toEqual([
+      'git status --porcelain --untracked-files=normal',
+      'git status --porcelain --untracked-files=normal',
+      'git status --porcelain',
     ]);
   });
 

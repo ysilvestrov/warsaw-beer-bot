@@ -12,7 +12,7 @@ const USAGE = [
   '  npm run -s data-agent -- hydrate --bids <n,n,...>',
   '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
   '  npm run -s data-agent -- closeout --issue <n>',
-  '  npm run -s data-agent -- deployed --contains <commit>',
+  '  npm run -s data-agent -- deployed --contains <commit>   (the full 40-digit lowercase sha)',
   '    exit 0 deployed and settled, 20 not deployed, 21 not proven, 22 deployed but not settled yet',
 ].join('\n');
 
@@ -69,8 +69,9 @@ class UsageError extends Error {}
 
 const MAX_SHOWN = 40;
 const shown = (text: string): string => JSON.stringify(text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text);
-const COMMIT_RULE = '--contains must be a commit sha of 7 to 40 hex digits';
-const COMMIT = /^[0-9a-fA-F]{7,40}$/;
+// The full id as the GitHub API gives it (`merge_commit_sha`): an abbreviation can be read by git as a ref name.
+const COMMIT_RULE = '--contains must be a full 40-digit lowercase hex commit sha';
+const COMMIT = /^[0-9a-f]{40}$/;
 const BIDS_RULE = '--bids must be 1 to 50 comma-separated positive integers without repeats';
 
 /** A plain decimal integer of at least `min`, or null. */
@@ -263,9 +264,18 @@ export async function fetchSnapshot(
 /** What `deployed` needs beyond a skill call: the public /healthz and a local `git`. */
 export interface DeployedDeps {
   /** The service's /healthz, read without a token. `revision` is null when the service names none. */
-  health: () => Promise<{ revision: string | null; uptimeSeconds: number | null }>;
+  health: () => Promise<{ revision: string | null; uptimeSeconds: number | null; problem?: string }>;
   /** Runs `command` with `args` synchronously; `status` is null when it could not be started. */
-  run: (command: string, args: string[]) => { status: number | null; stdout: string };
+  run: (command: string, args: string[]) => { status: number | null; stdout: string; timedOut?: boolean };
+}
+
+/** The longest any git call of `deployed` may take: a stalled lazy fetch must not hang the caller. */
+export const DEPLOYED_GIT_TIMEOUT_MS = 60_000;
+
+/** Runs a local command with a deadline; `timedOut` is true when the deadline killed it. */
+export function runLocal(command: string, args: string[], timeoutMs: number): { status: number | null; stdout: string; timedOut: boolean } {
+  const res = spawnSync(command, args, { encoding: 'utf8', timeout: timeoutMs });
+  return { status: res.status, stdout: res.stdout ?? '', timedOut: (res.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' };
 }
 
 export interface CommandDeps {
@@ -297,6 +307,9 @@ const payloadFor = (args: Exclude<CliArgs, { command: 'usage' | 'deployed' }>): 
 };
 
 const GIT_MISSING = 'data-agent: git could not be started — is git installed?';
+const GIT_TIMEOUT = `data-agent: git timed out after ${DEPLOYED_GIT_TIMEOUT_MS / 1000} s — cannot compare commits`;
+// Replacement refs would let a local `git replace` rewrite the history the proof reads.
+const GIT_SAFE = ['--no-replace-objects'];
 const SHALLOW_HINT = 'data-agent: shallow clone — run git fetch --unshallow';
 
 /**
@@ -315,12 +328,13 @@ async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandO
     JSON.stringify({ revision, contains, settled, uptimeSeconds: uptime });
   const notProven = (stderr: string[] = []): CommandOutcome =>
     ({ exitCode: DEPLOYED_EXIT_CODES.NOT_PROVEN, stdout: line(null), stderr });
+  if (health.problem !== undefined) return notProven([health.problem]);
   if (revision === null) {
     return notProven(['data-agent: the service names no code revision (an older service, a deploy from a dirty tree, or a failed REVISION write)']);
   }
-  const shallow = deps.run('git', ['rev-parse', '--is-shallow-repository']);
+  const shallow = deps.run('git', [...GIT_SAFE, 'rev-parse', '--is-shallow-repository']);
   // The first git call is where a missing git shows up, so the "not installed" line belongs here.
-  if (shallow.status === null) return notProven([GIT_MISSING]);
+  if (shallow.status === null) return notProven([shallow.timedOut === true ? GIT_TIMEOUT : GIT_MISSING]);
   if (shallow.status !== 0) {
     return notProven([`data-agent: git rev-parse failed (exit ${shallow.status}) — is this a git checkout?`]);
   }
@@ -328,7 +342,8 @@ async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandO
   if (shallow.stdout.trim() !== 'false') {
     return notProven(['data-agent: git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits']);
   }
-  const { status } = deps.run('git', ['merge-base', '--is-ancestor', commit, revision]);
+  const ancestry = deps.run('git', [...GIT_SAFE, 'merge-base', '--is-ancestor', commit, revision]);
+  const { status } = ancestry;
   if (status === 0) {
     if (uptime === null) {
       return {
@@ -345,6 +360,7 @@ async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandO
     return { exitCode: 0, stdout: line(true, true), stderr: [] };
   }
   if (status === 1) return { exitCode: DEPLOYED_EXIT_CODES.NOT_DEPLOYED, stdout: line(false), stderr: [] };
+  if (ancestry.timedOut === true) return notProven([GIT_TIMEOUT]);
   return notProven([`data-agent: git could not compare ${commit} with ${revision} (exit ${status}) — is the commit fetched?`]);
 }
 
@@ -400,10 +416,7 @@ async function main(argv: string[]): Promise<number> {
     // /healthz is public: `deployed` works with no DATA_AGENT_TOKEN, and never sends one.
     deployed: {
       health: () => readServiceRevision(baseUrl),
-      run: (command, commandArgs) => {
-        const res = spawnSync(command, commandArgs, { encoding: 'utf8' });
-        return { status: res.status, stdout: res.stdout ?? '' };
-      },
+      run: (command, commandArgs) => runLocal(command, commandArgs, DEPLOYED_GIT_TIMEOUT_MS),
     },
   });
   if (outcome.stdout !== null) console.log(outcome.stdout);

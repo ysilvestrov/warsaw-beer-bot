@@ -132,7 +132,7 @@ export function createDataAgentApp(deps: DataAgentDeps): express.Express {
     }
     next();
   };
-  app.get('/healthz', (_req, res) => { res.json({ ok: true, revision: deps.revision, uptimeSeconds: Math.floor((now() - startedAt) / 1000) }); });
+  app.get('/healthz', (_req, res) => { res.set('Cache-Control', 'no-store'); res.json({ ok: true, revision: deps.revision, uptimeSeconds: Math.floor((now() - startedAt) / 1000) }); });
   app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: handler }));
   // Everything below this line, known path or not, any method, needs the token: route-param
   // decoding and routing errors must never produce an answer for an unauthenticated caller.

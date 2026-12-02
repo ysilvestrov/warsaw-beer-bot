@@ -122,8 +122,6 @@ describe('readServiceRevision', () => {
     ['a 39-character string', JSON.stringify({ ok: true, revision: SHA.slice(0, 39) })],
     ['an upper-case sha', JSON.stringify({ ok: true, revision: SHA.toUpperCase() })],
     ['a number', '{"ok":true,"revision":12}'],
-    ['a body that is not an object', '"abc"'],
-    ['a null body', 'null'],
   ])('%s is revision null, never a guess', async (_label, body) => {
     const agent = await healthz(200, body);
     const revision = await readServiceRevision(agent.base);
@@ -132,12 +130,25 @@ describe('readServiceRevision', () => {
   });
 
   test.each([
-    ['a whole number', '{"uptimeSeconds":1200}', 1200],
-    ['a fraction (passed on; the command refuses it)', '{"uptimeSeconds":1.5}', 1.5],
-    ['a negative number (passed on; the command refuses it)', '{"uptimeSeconds":-1}', -1],
-    ['a string', '{"uptimeSeconds":"1200"}', null],
-    ['absent', '{}', null],
-    ['null', '{"uptimeSeconds":null}', null],
+    ['a body that is not an object', '"abc"'],
+    ['a null body', 'null'],
+    ['ok:false with an otherwise perfect body', JSON.stringify({ ok: false, revision: SHA, uptimeSeconds: 1200 })],
+    ['no ok field with an otherwise perfect body', JSON.stringify({ revision: SHA, uptimeSeconds: 1200 })],
+    ['ok as the string "true"', JSON.stringify({ ok: 'true', revision: SHA, uptimeSeconds: 1200 })],
+  ])('%s is no revision with the ok:true line', async (_label, body) => {
+    const agent = await healthz(200, body);
+    const revision = await readServiceRevision(agent.base);
+    await closeServer(agent.server);
+    expect(revision).toEqual({ revision: null, uptimeSeconds: null, problem: 'data-agent: /healthz did not answer ok:true' });
+  });
+
+  test.each([
+    ['a whole number', '{"ok":true,"uptimeSeconds":1200}', 1200],
+    ['a fraction (passed on; the command refuses it)', '{"ok":true,"uptimeSeconds":1.5}', 1.5],
+    ['a negative number (passed on; the command refuses it)', '{"ok":true,"uptimeSeconds":-1}', -1],
+    ['a string', '{"ok":true,"uptimeSeconds":"1200"}', null],
+    ['absent', '{"ok":true}', null],
+    ['null', '{"ok":true,"uptimeSeconds":null}', null],
   ])('uptimeSeconds as %s is read as %j', async (_label, body, expected) => {
     const agent = await healthz(200, body);
     const read = await readServiceRevision(agent.base);

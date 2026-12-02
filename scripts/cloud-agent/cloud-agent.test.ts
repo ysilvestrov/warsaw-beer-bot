@@ -1,7 +1,7 @@
 import { makeTempDirectory } from '../test-temp';
 import { describe, expect, test } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /**
@@ -27,12 +27,13 @@ function gitOut(cwd: string, ...args: string[]): string {
   return spawnSync('git', args, { cwd, encoding: 'utf8' }).stdout.trim();
 }
 
-interface GateRig { repo: string; bin: string; home: string; log: string; nodeDir: string; pyDir: string }
+interface GateRig { repo: string; bin: string; home: string; base: string; log: string; nodeDir: string; pyDir: string }
 
 function gateRig(): GateRig {
   const repo = makeTempDirectory('wbb-gate-repo-');
   const bin = makeTempDirectory('wbb-gate-bin-');
   const home = makeTempDirectory('wbb-gate-home-');
+  const base = makeTempDirectory('wbb-gate-base-');
   const log = join(bin, 'calls.log');
   writeFileSync(log, '');
   mkdirSync(join(repo, 'scripts/cloud-agent'), { recursive: true });
@@ -57,11 +58,13 @@ function gateRig(): GateRig {
   executable(join(bin, 'mktemp'), '[ "$MKTEMP_EXIT" = 0 ] || exit "$MKTEMP_EXIT"\n[ -z "${MKTEMP_OUT:-}" ] || { echo "$MKTEMP_OUT"; exit 0; }\n/usr/bin/mktemp "$@"');
   executable(join(bin, 'rsync'), 'echo "rsync $*" >> "$RSYNC_LOG"\n/usr/bin/rsync "$@"\nrc=$?\n[ "$RSYNC_EXIT" = 0 ] || exit "$RSYNC_EXIT"\nexit "$rc"');
   executable(join(bin, 'git'), 'if [ "$1" = clone ] && [ "$CLONE_EXIT" != 0 ]; then exit "$CLONE_EXIT"; fi\nexec /usr/bin/git "$@"');
-  executable(join(bin, 'runuser'), 'echo "runuser $* (cwd $PWD)" >> "$CALL_LOG"\ngit rev-parse HEAD > "$HEAD_LOG" 2>&1\necho "GATE: PASS"\nexit "$RUNUSER_EXIT"');
-  return { repo, bin, home, log, nodeDir: join(bin, 'no-node'), pyDir: join(bin, 'no-python') };
+  // The ownership check reads `stat -c %u`: STAT_UID stands in for the owner of the gate directory.
+  executable(join(bin, 'stat'), '[ -z "${STAT_UID:-}" ] || { echo "$STAT_UID"; exit 0; }\nexec /usr/bin/stat "$@"');
+  executable(join(bin, 'runuser'), 'echo "runuser $* (cwd $PWD)" >> "$CALL_LOG"\ngit rev-parse HEAD > "$HEAD_LOG" 2>&1\n[ "$RUNUSER_SILENT" != 1 ] || exit "$RUNUSER_EXIT"\necho "GATE: PASS"\nexit "$RUNUSER_EXIT"');
+  return { repo, bin, home, base, log, nodeDir: join(bin, 'no-node'), pyDir: join(bin, 'no-python') };
 }
 
-interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number; idUserExit?: number; mktempExit?: number; rsyncExit?: number; chownExit?: number; home?: string; cloneExit?: number; mktempOut?: string; cwd?: string }
+interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number; idUserExit?: number; mktempExit?: number; rsyncExit?: number; chownExit?: number; home?: string; cloneExit?: number; mktempOut?: string; cwd?: string; base?: string; statUid?: string; runuserSilent?: boolean }
 
 function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
   const where = stub.cwd ?? r.repo;
@@ -74,6 +77,9 @@ function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
       WBB_GATE_NODE_DIR: r.nodeDir,
       WBB_GATE_PYTHON_DIR: r.pyDir,
       WBB_GATE_HOME: stub.home ?? r.home,
+      WBB_GATE_DIR: stub.base ?? r.base,
+      STAT_UID: stub.statUid ?? '0',
+      RUNUSER_SILENT: stub.runuserSilent ? '1' : '0',
       CALL_LOG: r.log,
       PATH_LOG: join(r.bin, 'path.log'),
       NODE_V: stub.nodeV ?? 'v24.11.1',
@@ -94,6 +100,9 @@ function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
   const calls = readFileSync(r.log, 'utf8').split('\n').filter((l) => l !== '');
   return { code: res.status, stdout: res.stdout, stderr: res.stderr, calls };
 }
+
+/** The one fresh copy directory the root gate made under the gate directory (its `.out` log sits beside it). */
+const copyOf = (r: GateRig) => join(r.base, readdirSync(r.base).filter((n) => !n.endsWith('.out'))[0]);
 
 const lastLine = (text: string) => text.split('\n').slice(0, -1).at(-1);
 
@@ -168,9 +177,8 @@ describe('scripts/cloud-agent/gate.sh', () => {
     mkdirSync(join(r.repo, 'node_modules/pkg'), { recursive: true });
     writeFileSync(join(r.repo, 'node_modules/pkg/index.js'), 'dep\n');
     const res = gate(r, ['--only', 'build'], { uid: '0', runuserExit: 0 });
-    const dirs = readdirSync(r.home);
-    expect(dirs).toHaveLength(1);
-    const dir = join(r.home, dirs[0]);
+    expect(readdirSync(r.base).filter((n) => !n.endsWith('.out'))).toHaveLength(1);
+    const dir = copyOf(r);
     expect(res.code).toBe(0);
     expect(res.calls).toEqual([
       `chown -R wbbagent: ${dir}`,
@@ -192,7 +200,7 @@ describe('scripts/cloud-agent/gate.sh', () => {
     git(r.repo, 'worktree', 'add', '-q', '--detach', wt);
     expect(lstatSync(join(wt, '.git')).isFile()).toBe(true);
     const res = gate(r, [], { uid: '0', cwd: wt });
-    const dir = join(r.home, readdirSync(r.home)[0]);
+    const dir = copyOf(r);
     expect(res.code).toBe(0);
     expect(lstatSync(join(dir, '.git')).isDirectory()).toBe(true);
     expect(gitOut(dir, 'rev-parse', 'HEAD')).toBe(gitOut(wt, 'rev-parse', 'HEAD'));
@@ -219,7 +227,7 @@ describe('scripts/cloud-agent/gate.sh', () => {
     expect(res.stderr).toBe('gate: refusing to run: user wbbagent does not exist (run scripts/cloud-agent/setup.sh)\n');
     expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
     expect(res.calls).toEqual([]);
-    expect(readdirSync(r.home)).toEqual([]);
+    expect(readdirSync(r.base)).toEqual([]);
   });
 
   test('as root a gate-user home that is missing is exit 3 naming the path', () => {
@@ -236,7 +244,7 @@ describe('scripts/cloud-agent/gate.sh', () => {
     const r = gateRig();
     const res = gate(r, [], { uid: '0', mktempExit: 1 });
     expect(res.code).toBe(3);
-    expect(res.stderr).toBe(`gate: refusing to run: mktemp could not create a directory under ${r.home}\n`);
+    expect(res.stderr).toBe(`gate: refusing to run: mktemp could not create a directory under ${r.base}\n`);
     expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
     expect(res.calls).toEqual([]);
   });
@@ -244,7 +252,7 @@ describe('scripts/cloud-agent/gate.sh', () => {
   test('as root a failing rsync is exit 3, names the partial copy it leaves, and does not chown or re-run', () => {
     const r = gateRig();
     const res = gate(r, [], { uid: '0', rsyncExit: 23 });
-    const dir = join(r.home, readdirSync(r.home)[0]);
+    const dir = copyOf(r);
     expect(res.code).toBe(3);
     expect(res.stderr).toBe(`gate: refusing to run: rsync into ${dir} failed (the partial copy is left there)\n`);
     expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
@@ -254,7 +262,7 @@ describe('scripts/cloud-agent/gate.sh', () => {
   test('as root a failing git clone is exit 3 naming the directory, with no rsync, chown or re-run', () => {
     const r = gateRig();
     const res = gate(r, [], { uid: '0', cloneExit: 128 });
-    const dir = join(r.home, readdirSync(r.home)[0]);
+    const dir = copyOf(r);
     expect(res.code).toBe(3);
     expect(res.stderr).toBe(`gate: refusing to run: git clone into ${dir} failed (the partial copy is left there)\n`);
     expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
@@ -271,7 +279,7 @@ describe('scripts/cloud-agent/gate.sh', () => {
     expect(res.code).toBe(3);
     expect(res.stderr).toBe(`gate: refusing to run: ${plain} is not a git work tree, so there is nothing to clone\n`);
     expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
-    expect(readdirSync(r.home)).toEqual([]);
+    expect(readdirSync(r.base)).toEqual([]);
   });
 
   test.each([['/tmp/elsewhere'], ['relative-dir']])('as root a copy directory %s outside the gate home is refused before any --delete rsync', (out) => {
@@ -279,31 +287,112 @@ describe('scripts/cloud-agent/gate.sh', () => {
     const res = gate(r, [], { uid: '0', mktempOut: out });
     expect(res.code).toBe(3);
     expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
-    expect(res.stderr).toBe(`gate: refusing to run: the copy directory '${out}' is not inside ${r.home}; not copying\n`);
+    expect(res.stderr).toBe(`gate: refusing to run: the copy directory '${out}' is not inside ${r.base}; not copying\n`);
     expect(existsSync(join(r.bin, 'rsync.log'))).toBe(false);
   });
 
   test('as root a failing chown is exit 3 and the gate does not run', () => {
     const r = gateRig();
     const res = gate(r, [], { uid: '0', chownExit: 1 });
-    const dir = join(r.home, readdirSync(r.home)[0]);
+    const dir = copyOf(r);
     expect(res.code).toBe(3);
     expect(res.stderr).toBe(`gate: refusing to run: chown of ${dir} to wbbagent failed\n`);
     expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
     expect(res.calls).toEqual([`chown -R wbbagent: ${dir}`]);
   });
 
+  test('as root the copy lives under the gate directory, not in the gate user\'s home, and only the leaf is handed over', () => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0' });
+    const dir = copyOf(r);
+    expect({ code: res.code, parent: join(dir, '..'), homeEntries: readdirSync(r.home), chown: res.calls[0] })
+      .toEqual({ code: 0, parent: r.base, homeEntries: [], chown: `chown -R wbbagent: ${dir}` });
+  });
+
+  test('as root neither .env, .env.*, nor tmp/ of the checkout reaches the copy, and the rsync names those exclusions', () => {
+    const r = gateRig();
+    writeFileSync(join(r.repo, '.env'), 'SECRET=1\n');
+    writeFileSync(join(r.repo, '.env.production'), 'SECRET=2\n');
+    mkdirSync(join(r.repo, 'tmp'));
+    writeFileSync(join(r.repo, 'tmp/scratch.txt'), 'scratch\n');
+    writeFileSync(join(r.repo, 'src/kept.ts'), 'kept\n');
+    const res = gate(r, [], { uid: '0' });
+    const dir = copyOf(r);
+    expect({
+      code: res.code,
+      present: [existsSync(join(dir, '.env')), existsSync(join(dir, '.env.production')), existsSync(join(dir, 'tmp')), existsSync(join(dir, 'src/kept.ts'))],
+      rsync: readFileSync(join(r.bin, 'rsync.log'), 'utf8'),
+    }).toEqual({
+      code: 0,
+      present: [false, false, false, true],
+      rsync: `rsync -a --delete --exclude=/.git --exclude=/node_modules --exclude=/.env --exclude=/.env.* --exclude=/tmp ./ ${dir}/\n`,
+    });
+  });
+
+  test.each([
+    ['missing', undefined],
+    ['a file', 'file'],
+  ])('as root a gate directory that is %s is exit 3 saying to run setup.sh, nothing copied', (_label, kind) => {
+    const r = gateRig();
+    const base = join(r.home, 'wbb-gate-absent');
+    if (kind === 'file') writeFileSync(base, 'x');
+    const res = gate(r, [], { uid: '0', base });
+    expect({ code: res.code, stderr: res.stderr, last: lastLine(res.stdout), calls: res.calls }).toEqual({
+      code: 3,
+      stderr: `gate: refusing to run: ${base} is missing, not a directory or not owned by root (run scripts/cloud-agent/setup.sh)\n`,
+      last: 'GATE: FAIL preflight',
+      calls: [],
+    });
+  });
+
+  test('as root a gate directory owned by someone else is exit 3, nothing copied', () => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', statUid: '1001' });
+    expect({ code: res.code, stderr: res.stderr, last: lastLine(res.stdout), entries: readdirSync(r.base) }).toEqual({
+      code: 3,
+      stderr: `gate: refusing to run: ${r.base} is missing, not a directory or not owned by root (run scripts/cloud-agent/setup.sh)\n`,
+      last: 'GATE: FAIL preflight',
+      entries: [],
+    });
+  });
+
+  test('as root a gate directory that is a symlink is refused', () => {
+    const r = gateRig();
+    const link = join(r.home, 'link-to-base');
+    symlinkSync(r.base, link);
+    const res = gate(r, [], { uid: '0', base: link });
+    expect({ code: res.code, last: lastLine(res.stdout), entries: readdirSync(r.base) }).toEqual({ code: 3, last: 'GATE: FAIL preflight', entries: [] });
+  });
+
+  test('as root a re-run that fails without printing GATE: gets GATE: FAIL preflight as the last stdout line and keeps its exit code', () => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', runuserSilent: true, runuserExit: 126 });
+    expect({ code: res.code, stdout: res.stdout }).toEqual({ code: 126, stdout: 'GATE: FAIL preflight\n' });
+  });
+
+  test('as root a silent re-run that exits 0 is still a failure: GATE: FAIL preflight and exit 3', () => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', runuserSilent: true, runuserExit: 0 });
+    expect({ code: res.code, stdout: res.stdout }).toEqual({ code: 3, stdout: 'GATE: FAIL preflight\n' });
+  });
+
+  test('as root the child\'s own GATE: line is passed through once and not doubled by the parent', () => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', runuserExit: 7 });
+    expect(res.stdout).toBe('GATE: PASS\n');
+  });
+
   test('not as root it runs in place and never copies or switches user', () => {
     const r = gateRig();
     const res = gate(r, ['--only', 'test']);
     expect(res.calls).toEqual(['npm ci', 'npm test']);
-    expect(readdirSync(r.home)).toEqual([]);
+    expect(readdirSync(r.base)).toEqual([]);
   });
 });
 
 interface SetupRig { root: string; bin: string; log: string }
 
-function setupRig(opts: { python?: string[]; node24?: boolean; nodeV?: string; logMkdir?: boolean } = {}): SetupRig {
+function setupRig(opts: { python?: string[]; node24?: boolean; nodeV?: string; npm?: boolean; logMkdir?: boolean } = {}): SetupRig {
   const root = makeTempDirectory('wbb-setup-root-');
   const bin = makeTempDirectory('wbb-setup-bin-');
   const log = join(bin, 'calls.log');
@@ -313,6 +402,7 @@ function setupRig(opts: { python?: string[]; node24?: boolean; nodeV?: string; l
   if (opts.node24 ?? true) {
     mkdirSync(join(root, 'opt/node24/bin'), { recursive: true });
     executable(join(root, 'opt/node24/bin/node'), `echo ${opts.nodeV ?? 'v24.11.1'}`);
+    if (opts.npm ?? true) executable(join(root, 'opt/node24/bin/npm'), 'true');
   }
   executable(join(bin, 'apt-get'), 'echo "apt-get $*" >> "$CALL_LOG"');
   executable(join(bin, 'curl'), [
@@ -324,15 +414,19 @@ function setupRig(opts: { python?: string[]; node24?: boolean; nodeV?: string; l
   executable(join(bin, 'sha256sum'), 'echo "sha256sum $*" >> "$CALL_LOG"\n# Read the pipe to its end: a stub that exits early makes the upstream printf die of SIGPIPE under pipefail.\ncat > /dev/null\nexit "${SHA_EXIT:-1}"');
   // Opt-in: a logging mkdir that still creates the directory, so the call's exact arguments are visible.
   if (opts.logMkdir) executable(join(bin, 'mkdir'), 'echo "mkdir $*" >> "$CALL_LOG"\nexec /bin/mkdir "$@"');
-  executable(join(bin, 'useradd'), 'echo "useradd $*" >> "$CALL_LOG"\ntouch "$WBB_HOST_ROOT/.user-created"');
+  executable(join(bin, 'useradd'), 'echo "useradd $*" >> "$CALL_LOG"\ntouch "$WBB_HOST_ROOT/.user-created"\nmkdir -p "$WBB_HOST_ROOT/home/wbbagent"');
   executable(join(bin, 'id'), '[ -e "$WBB_HOST_ROOT/.user-created" ]');
+  executable(join(bin, 'getent'), 'echo "wbbagent:x:1001:1001::${AGENT_HOME:-/home/wbbagent}:/bin/bash"');
+  executable(join(bin, 'uname'), 'echo "${UNAME_M:-x86_64}"');
+  // Not logged under the apt/useradd calls' order by accident: chown is a call the script makes on purpose, so it is pinned.
+  executable(join(bin, 'chown'), 'echo "chown $*" >> "$CALL_LOG"');
   return { root, bin, log };
 }
 
-function setup(r: SetupRig, curlOk = false, shaExit = 1) {
+function setup(r: SetupRig, curlOk = false, shaExit = 1, extraEnv: Record<string, string> = {}) {
   const res = spawnSync('bash', [SETUP], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${r.bin}:${process.env.PATH ?? ''}`, WBB_HOST_ROOT: r.root, CALL_LOG: r.log, CURL_OK: curlOk ? '1' : '0', SHA_EXIT: String(shaExit), TMPDIR: r.bin },
+    env: { ...process.env, PATH: `${r.bin}:${process.env.PATH ?? ''}`, WBB_HOST_ROOT: r.root, CALL_LOG: r.log, CURL_OK: curlOk ? '1' : '0', SHA_EXIT: String(shaExit), TMPDIR: r.bin, ...extraEnv },
   });
   const calls = readFileSync(r.log, 'utf8').split('\n').filter((l) => l !== '');
   return { code: res.status, stdout: res.stdout, stderr: res.stderr, calls };
@@ -363,6 +457,7 @@ describe('scripts/cloud-agent/setup.sh', () => {
       'apt-get update',
       'apt-get install -y sqlite3 rsync xz-utils',
       'useradd --create-home --shell /bin/bash wbbagent',
+      `chown root:root ${r.root}/opt/wbb-gate`,
     ]);
     expect(readlinkSync(join(r.root, 'opt/wbb-python/python3'))).toBe('/usr/bin/python3.13');
   });
@@ -382,8 +477,10 @@ describe('scripts/cloud-agent/setup.sh', () => {
       'apt-get update',
       'apt-get install -y sqlite3 rsync xz-utils',
       'useradd --create-home --shell /bin/bash wbbagent',
+      `chown root:root ${r.root}/opt/wbb-gate`,
       'apt-get update',
       'apt-get install -y sqlite3 rsync xz-utils',
+      `chown root:root ${r.root}/opt/wbb-gate`,
     ]);
     expect(readlinkSync(join(r.root, 'opt/wbb-python/python3'))).toBe('/usr/bin/python3.13');
   });
@@ -421,8 +518,66 @@ describe('scripts/cloud-agent/setup.sh node 24', () => {
   test('an existing /opt/node24/bin/node that is not v24 is refused, nothing installed or extracted', () => {
     const res = setup(setupRig({ nodeV: 'v22.5.0' }), true);
     expect(res.code).toBe(1);
-    expect(res.stderr).toBe('setup: /opt/node24/bin/node exists but does not report v24.x; refusing to extract over it\n');
+    expect(res.stderr).toBe('setup: /opt/node24/bin/node exists but is not a complete Node 24 (v24.x with an executable bin/npm); refusing to extract over it\n');
     expect(res.calls).toEqual([]);
+  });
+
+  test('a node that reports v24 but has no executable npm is a half-extracted install: refused, nothing installed or extracted', () => {
+    const res = setup(setupRig({ npm: false }), true);
+    expect({ code: res.code, stderr: res.stderr, calls: res.calls }).toEqual({
+      code: 1,
+      stderr: 'setup: /opt/node24/bin/node exists but is not a complete Node 24 (v24.x with an executable bin/npm); refusing to extract over it\n',
+      calls: [],
+    });
+  });
+});
+
+describe('scripts/cloud-agent/setup.sh machine and account checks', () => {
+  test.each([['aarch64'], ['armv7l']])('on %s it refuses before any download or install', (arch) => {
+    const res = setup(setupRig({ node24: false }), true, 0, { UNAME_M: arch });
+    expect({ code: res.code, stderr: res.stderr, calls: res.calls }).toEqual({
+      code: 1,
+      stderr: `setup: this machine is ${arch}, not x86_64; the Node 24 archive this script installs is linux-x64\n`,
+      calls: [],
+    });
+  });
+
+  test('creates /opt/wbb-gate as a root-owned 0755 directory', () => {
+    const r = setupRig();
+    setup(r);
+    expect(lstatSync(join(r.root, 'opt/wbb-gate')).mode & 0o7777).toBe(0o755);
+    expect(lstatSync(join(r.root, 'opt/wbb-gate')).isDirectory()).toBe(true);
+  });
+
+  test('an existing wbbagent whose home directory does not exist is refused with that path, and /opt/wbb-gate is not made', () => {
+    const r = setupRig();
+    writeFileSync(join(r.root, '.user-created'), '');
+    const res = setup(r, false, 1, { AGENT_HOME: '/srv/wbbagent-home' });
+    expect({ code: res.code, stderr: res.stderr, gate: existsSync(join(r.root, 'opt/wbb-gate')) }).toEqual({
+      code: 1,
+      stderr: "setup: user wbbagent exists but its home directory '/srv/wbbagent-home' is missing or not a directory\n",
+      gate: false,
+    });
+  });
+
+  test('an existing wbbagent whose home is a file, not a directory, is refused', () => {
+    const r = setupRig();
+    writeFileSync(join(r.root, '.user-created'), '');
+    mkdirSync(join(r.root, 'srv'));
+    writeFileSync(join(r.root, 'srv/home-file'), 'x');
+    const res = setup(r, false, 1, { AGENT_HOME: '/srv/home-file' });
+    expect({ code: res.code, stderr: res.stderr }).toEqual({
+      code: 1,
+      stderr: "setup: user wbbagent exists but its home directory '/srv/home-file' is missing or not a directory\n",
+    });
+  });
+
+  test('an existing wbbagent with a real home passes and no useradd runs', () => {
+    const r = setupRig();
+    writeFileSync(join(r.root, '.user-created'), '');
+    mkdirSync(join(r.root, 'home/wbbagent'), { recursive: true });
+    const res = setup(r);
+    expect({ code: res.code, useradd: res.calls.filter((c) => c.startsWith('useradd')) }).toEqual({ code: 0, useradd: [] });
   });
 });
 

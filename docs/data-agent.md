@@ -236,8 +236,11 @@ npm run -s data-agent -- <команда> …
 - **`closeout`.** Звіт `inspectOrphanIssue` без змін: стан кожного рядка й `ready`, плюс `codeRevision`
   (як в `adjudicate`). Лише читає, GitHub не викликає.
 - **`deployed --contains <commit>`.** Чи містить код, що зараз працює на сервері, коміт `<commit>`
-  (7–40 hex-цифр; ім'я гілки чи опція під `git` не потрапляють). Читає публічний `/healthz` (токен не
-  потрібен і не надсилається) і питає локальний `git merge-base --is-ancestor <commit> <revision>`.
+  (повний 40-значний hex у нижньому регістрі, як `merge_commit_sha` з GitHub API; скорочення, ім'я гілки
+  чи опція до `git` не потрапляють: інакше код виходу 2). Читає публічний `/healthz` (токен не
+  потрібен і не надсилається; відповідь без `ok: true` — це код 21 з рядком `/healthz did not answer ok:true`) і питає
+  локальний `git --no-replace-objects merge-base --is-ancestor <commit> <revision>` (кожен виклик `git` має
+  ліміт 60 с; вичерпаний — код 21 з рядком `git timed out after 60 s`).
   Відповідь у stdout — один рядок `{"revision":…,"contains":…,"settled":…,"uptimeSeconds":…}`, а код
   виходу різнить чотири випадки (§5.3). «Устоявся» (`settled`) — це коли код містить коміт **і**
   процес data-agent працює щонайменше 1200 с (`SETTLE_SECONDS`): автодеплой ще 600 с (`WINDOW_S`) може
@@ -311,7 +314,7 @@ npm run -s data-agent -- <команда> …
 | `tally.already_marked` > 0 | ці рядки мають маркер `unrescued` і не пробувались; новий вердикт по них вимагає явного ре-арму |
 | у відповіді бракує поля, яке тут названо | розбіжність версій: не вважати виконаним; зупинитися й повідомити |
 | `search` 0, порожній `results` | не висновок про відсутність; для `hydrate`: відсутній bid — немає надійного запису, `null` — такого bid немає |
-| закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 22 → чекати названий у stderr час і повторити, не закривати; 21 → не закривати, залишити коментар (причину друкує stderr: `the service names no code revision …`, `shallow clone — run git fetch --unshallow`, `git could not be started — is git installed?`, `git rev-parse failed (exit <n>) — is this a git checkout?`, `git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits`, `git could not compare <commit> with <revision> (exit <n>) — is the commit fetched?` або, коли код уже містить коміт, `the fix is deployed, but /healthz gives no usable uptimeSeconds (<значення>) — the service is older than this check or broken`) |
+| закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 22 → чекати названий у stderr час і повторити, не закривати; 21 → не закривати, залишити коментар (причину друкує stderr: `the service names no code revision …`, `shallow clone — run git fetch --unshallow`, `git could not be started — is git installed?`, `git rev-parse failed (exit <n>) — is this a git checkout?`, `git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits`, `git timed out after 60 s — cannot compare commits`, `/healthz did not answer ok:true`, `git could not compare <commit> with <revision> (exit <n>) — is the commit fetched?` або, коли код уже містить коміт, `the fix is deployed, but /healthz gives no usable uptimeSeconds (<значення>) — the service is older than this check or broken`) |
 | `closeout` 0 | закривати issue лише при `ready: true`; після закриття — `closeout` ще раз і опублікувати результат |
 | `closeout` 0, `rows: []` і `ready: true` | не закривати: `inspectOrphanIssue` каже «готово» і для порожнього набору рядків. Перевірити номер issue й мітку `orphan-triage`; коментар і `agent:needs-human` |
 | `adjudicate` 0, `verdictId` не null (стадії 1–2) | одразу передати людині `verdictId` і `probedAt`: вікно застосування — 4 години від `probedAt` (§7). Що застосовано, видно в `closeout`: рядок стає `rescued` або `blocked` з причиною `unrescued replay is not a closeout disposition` |
@@ -556,8 +559,8 @@ wbb-data-agent` після усунення причини. На SIGTERM сер�
 
 **Ревізія.** Після збірки (`npm run build`), до рестарту бота `deploy/deploy.sh` пише в
 `/opt/warsaw-beer-bot/dist/REVISION` sha коміту, з якого зібрано `dist/` (тимчасовий файл і `mv`,
-від імені користувача бота). Брудне дерево (або `git status` зі збоєм) записує слово `dirty`.
-Сервіс читає файл один раз при старті й показує в `/healthz` (`revision`) та в `codeRevision`
+від імені користувача бота). Брудне дерево записує слово `dirty`: дерево судять за станом, який ішов у rsync (`git status --porcelain --untracked-files=normal` перед rsync) і за станом у момент запису; брудним вважається, якщо брудний будь-який із двох знімків або `git status` зазнав збою. Той самий висновок очищає базу автодеплою.
+Сервіс читає файл один раз при старті й показує в `/healthz` (`revision`; відповідь іде з `Cache-Control: no-store`) та в `codeRevision`
 відповідей `adjudicate` і `closeout`; відсутній, порожній, `dirty` чи не 40-hex файл — `null`. Невдалий
 запис — `WARNING: could not write …/dist/REVISION` у stderr, деплой не падає. Кожен деплой стирає
 `dist/` разом зі старим `REVISION` (`--delete-excluded`), тож відкат за цей крок лишає «невідомо», а
@@ -580,9 +583,9 @@ wbb-data-agent`, лише якщо юніт встановлено (`systemctl c
 **Хмарний гейт** (`scripts/cloud-agent/`; на хості бота не запускається: `setup.sh` відмовляє, якщо є
 `/etc/wbb-data-agent` чи `/opt/warsaw-beer-bot`). `bash scripts/cloud-agent/gate.sh [--only
 test|typecheck|build]`; останній рядок stdout — `GATE: PASS` або `GATE: FAIL <ci|test|typecheck|build|preflight>`.
-Прогін триває 5–8 хвилин — запускати у фоні. Від root обгортка робить незалежну копію в новій теці під домом користувача `wbbagent` (`git clone`, потім
-поверх нього робоче дерево через `rsync --delete`, тож зміни без коміту, нові й видалені файли
-враховано; працює й зі зв'язаного worktree; `--delete` торкається лише щойно створеної теки; решту нічого не видаляє): кожен такий прогін лишає копію з
+Прогін триває 5–8 хвилин — запускати у фоні. Від root обгортка робить незалежну копію в новій теці `/opt/wbb-gate/gate.XXXXXX` (`/opt/wbb-gate` — тека root:root 0755, її створює `setup.sh`; без неї або з іншим власником обгортка відмовляє; користувачеві `wbbagent` віддається лише цей щойно створений лист, а `HOME` гейта лишається його домом) (`git clone`, потім
+поверх нього робоче дерево через `rsync --delete`, без `/.env`, `/.env.*` і `/tmp`, тож зміни без коміту, нові й видалені файли
+враховано; якщо перезапуск від `wbbagent` скінчився без рядка `GATE:`, обгортка сама друкує `GATE: FAIL preflight`; працює й зі зв'язаного worktree; `--delete` торкається лише щойно створеної теки; решту нічого не видаляє): кожен такий прогін лишає копію з
 `node_modules` (~250 МБ). У хмарній пісочниці її ніхто не прибирає: вона зникає разом із сесією. Клон у хмарі неглибокий: `git fetch --unshallow`
 потрібен і для `deployed --contains`, і для `detent cross-review`.
 
