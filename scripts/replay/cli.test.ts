@@ -426,7 +426,7 @@ async function issueSnapshot(): Promise<{ snapshotPath: string; dir: string }> {
   return { snapshotPath, dir };
 }
 
-test('issue-diff prints one JSON line: revisions first, then the paired comparison', async () => {
+test('issue-diff prints one JSON line: the issue, the revisions, then the paired comparison', async () => {
   const paths = twoFiles(
     issueSample(),
     issueSample({ ...onC2, rows: [
@@ -437,7 +437,7 @@ test('issue-diff prints one JSON line: revisions first, then the paired comparis
   );
   expect(await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 0,
-    stdout: '{"before":"1111111","after":"2222222","dirty":false,"issue":697,"paired":2,"rescuedBefore":1,"rescuedAfter":1,"newlyRescued":[1],"lostRescue":[2],"notPaired":2,"inconclusive":{"before":0,"after":0}}',
+    stdout: '{"issue":697,"before":"1111111","after":"2222222","dirty":false,"paired":2,"rescuedBefore":1,"rescuedAfter":1,"newlyRescued":[1],"lostRescue":[2],"rescuedAfterInconclusive":[],"inconclusiveAfterRescued":[],"notPaired":2,"inconclusive":{"before":0,"after":0}}',
     stderr: [],
   });
 });
@@ -472,4 +472,37 @@ test('issue-diff of a replay:links file exits 1: it is not an issue replay', asy
   expect(await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 1, stdout: null, stderr: [`Error: replay: ${paths.after} is not a replay:issue file`],
   });
+});
+
+test.each([
+  ['a budget stop before the first row', 'budget'],
+  ['a refusal during the first row', 'refused'],
+] as const)('issue after %s writes the file, exits 0 and says it proves nothing', async (_name, stoppedBy) => {
+  const out = join(scratch(), 'issue.json');
+  const empty = issueSample({ rows: [], counts: { rowsTotal: 4, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 4, marked: 1 }, stoppedBy });
+  const outcome = await runCli(issueArgv('s.db', out), deps({ issueReplay: async () => empty }));
+  expect([outcome.exitCode, outcome.stderr, readFileSync(out, 'utf8')])
+    .toEqual([0, ['replay: no row was probed — this result proves nothing'], formatIssueReplay(empty)]);
+});
+
+test('issue of an issue with no probe-able rows: no search at all, the honest zero is written, it proves nothing', async () => {
+  const { snapshotPath, dir } = await issueSnapshot();
+  const queries: string[] = [];
+  const out = join(dir, 'issue.json');
+  const issueReplay = issueReplayFromEnv({ DATA_AGENT_URL: 'https://agent.example' }, () => ({
+    search: async (q) => { queries.push(q); return []; },
+  }), { codeRevision: { commit: C1, dirty: false }, sleep: async () => {}, now: () => new Date('2026-12-02T10:00:00.000Z') });
+  const outcome = await runCli(['issue', '--snapshot', snapshotPath, '--issue', '999', '--out', out], deps({ issueReplay }));
+  const file = JSON.parse(readFileSync(out, 'utf8')) as IssueReplay;
+  expect({ exitCode: outcome.exitCode, stderr: outcome.stderr, rows: file.rows, counts: file.counts, stoppedBy: file.stoppedBy, queries }).toEqual({
+    exitCode: 0, stderr: ['replay: no row was probed — this result proves nothing'], rows: [],
+    counts: { rowsTotal: 0, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 0, marked: 0 },
+    stoppedBy: null, queries: [],
+  });
+});
+
+test('issue refused with the client\'s unknown reason exits 15 and prints it', async () => {
+  const out = join(scratch(), 'issue.json');
+  const outcome = await runCli(issueArgv('s.db', out), deps({ issueReplay: async () => ({ refused: 'unknown' }) }));
+  expect([outcome, existsSync(out)]).toEqual([{ exitCode: 15, stdout: '{"refused":"unknown"}', stderr: [] }, false]);
 });

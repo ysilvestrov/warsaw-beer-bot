@@ -8,10 +8,14 @@ export interface IssueDiff {
   paired: number;
   rescuedBefore: number;
   rescuedAfter: number;
-  /** Paired rows rescued after and not before, ascending. */
+  /** Paired rows unrescued before and rescued after, ascending. */
   newlyRescued: number[];
-  /** Paired rows rescued before and not after, ascending. */
+  /** Paired rows rescued before and unrescued after, ascending. */
   lostRescue: number[];
+  /** Paired rows inconclusive before and rescued after: not proof of a rescue by the fix. */
+  rescuedAfterInconclusive: number[];
+  /** Paired rows rescued before and inconclusive after: not proof of a lost rescue. */
+  inconclusiveAfterRescued: number[];
   /** Rows probed in exactly one of the two files. */
   notPaired: number;
   inconclusive: { before: number; after: number };
@@ -32,7 +36,8 @@ export function diffIssueReplays(before: IssueReplayFile, after: IssueReplayFile
   }
   const afterById = new Map(after.rows.map((r) => [r.beerId, r.verdict]));
   const diff: IssueDiff = {
-    paired: 0, rescuedBefore: 0, rescuedAfter: 0, newlyRescued: [], lostRescue: [], notPaired: 0,
+    paired: 0, rescuedBefore: 0, rescuedAfter: 0, newlyRescued: [], lostRescue: [],
+    rescuedAfterInconclusive: [], inconclusiveAfterRescued: [], notPaired: 0,
     inconclusive: { before: 0, after: 0 },
   };
   for (const row of [...before.rows].sort((x, y) => x.beerId - y.beerId)) {
@@ -44,8 +49,11 @@ export function diffIssueReplays(before: IssueReplayFile, after: IssueReplayFile
     if (now === 'rescued') diff.rescuedAfter++;
     if (then === 'inconclusive') diff.inconclusive.before++;
     if (now === 'inconclusive') diff.inconclusive.after++;
-    if (now === 'rescued' && then !== 'rescued') diff.newlyRescued.push(row.beerId);
-    if (then === 'rescued' && now !== 'rescued') diff.lostRescue.push(row.beerId);
+    // Only a definite verdict on both sides is a transition; an inconclusive side is listed apart.
+    if (then === 'unrescued' && now === 'rescued') diff.newlyRescued.push(row.beerId);
+    if (then === 'rescued' && now === 'unrescued') diff.lostRescue.push(row.beerId);
+    if (then === 'inconclusive' && now === 'rescued') diff.rescuedAfterInconclusive.push(row.beerId);
+    if (then === 'rescued' && now === 'inconclusive') diff.inconclusiveAfterRescued.push(row.beerId);
   }
   diff.notPaired = before.rows.length + after.rows.length - 2 * diff.paired;
   return diff;

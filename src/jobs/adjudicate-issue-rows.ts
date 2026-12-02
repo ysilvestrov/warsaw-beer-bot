@@ -106,6 +106,18 @@ export function countIssueRows(db: DB, issueNumber: number, afterBeerId?: number
   return (db.prepare(`SELECT COUNT(*) AS n ${sql}`).get(...params) as { n: number }).n;
 }
 
+/**
+ * The rows the probe would take (no cursor), ascending by beer id, each with whether it carries an
+ * `unrescued` marker. Lies on the same filter as the probe and `countIssueRows`. Only reads.
+ */
+export function listIssueRowMarkers(db: DB, issueNumber: number): { beerId: number; marked: boolean }[] {
+  const { sql, params } = issueRowsFilter(issueNumber, undefined);
+  const rows = db
+    .prepare(`SELECT b.id AS beerId, ef.unrescued_at IS NOT NULL AS marked ${sql} ORDER BY b.id`)
+    .all(...params) as { beerId: number; marked: number }[];
+  return rows.map((r) => ({ beerId: r.beerId, marked: r.marked === 1 }));
+}
+
 // #576: a throwing canary must read as a FAILED canary, not as a crash. A rotated key raises
 // an auth error rather than returning 200+empty, and that is precisely the case the canary
 // exists for — letting it escape would turn "we write nothing" into an unhandled rejection.

@@ -1,13 +1,16 @@
 import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, copyFileSync, readFileSync, unlinkSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pino from 'pino';
-import { parseRefusal, type RefusalReason } from '../../src/data-agent/skills/refusal';
+import { parseRefusal, REFUSAL_PREFIX } from '../../src/data-agent/skills/refusal';
 import { lookupBeer } from '../../src/domain/untappd-lookup';
-import { countIssueRows, probeIssueRows, tallyVerdicts, type Verdict } from '../../src/jobs/adjudicate-issue-rows';
+import {
+  countIssueRows, listIssueRowMarkers, probeIssueRows, tallyVerdicts, type Verdict,
+} from '../../src/jobs/adjudicate-issue-rows';
 import { CANARY_QUERY } from '../../src/jobs/enrich-orphans';
 import type { BeerSearch } from '../../src/sources/untappd/search';
+import type { ClientRefusal } from '../data-agent-client/client';
 import { codeSchemaHead } from './links';
 import { readCodeRevision, type CodeRevision } from './revision';
 
@@ -30,7 +33,7 @@ export interface IssueReplay {
   stoppedBy: null | 'budget' | 'refused';
 }
 
-export type IssueReplayOutcome = IssueReplay | { refused: RefusalReason } | { canaryFailed: true };
+export type IssueReplayOutcome = IssueReplay | { refused: ClientRefusal } | { canaryFailed: true };
 
 export interface IssueReplayDeps {
   snapshotPath: string;
@@ -47,6 +50,8 @@ export interface IssueReplayDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Defaults to the revision of the checkout this runs from. */
   codeRevision?: CodeRevision;
+  /** Test seam: called with the scratch copy's path right after it is written, before it is opened. */
+  onScratchCopy?: (path: string) => void;
 }
 
 // The text remote-search.ts throws for a refused remote search: everything after `data-agent: search `
@@ -54,9 +59,8 @@ export interface IssueReplayDeps {
 const REFUSED_PREFIX = 'data-agent: search refused: ';
 const refusalText = (err: unknown): string | null =>
   err instanceof Error && err.message.startsWith(REFUSED_PREFIX) ? err.message.slice(REFUSED_PREFIX.length) : null;
-
-const MAX_SHOWN = 40;
-const shown = (text: string): string => JSON.stringify(text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text);
+// A reason this build does not know is the client's `unknown` (the client maps the same way).
+const refusalOf = (text: string): ClientRefusal => parseRefusal(`${REFUSAL_PREFIX}${text}`) ?? 'unknown';
 
 const SQLITE_MAGIC = Buffer.from('SQLite format 3\0', 'latin1');
 
@@ -71,21 +75,6 @@ function checkSnapshotHeader(path: string, bytes: Buffer): void {
   if (bytes[18] !== 1 || bytes[19] !== 1) {
     throw new Error(`replay: ${path} is in WAL mode — a snapshot is a single-file database`);
   }
-}
-
-// The beer ids of the issue's rows that carry an `unrescued` marker. The row filter is the probe's
-// own (issueRowsFilter in src/jobs/adjudicate-issue-rows.ts, not exported): issue, not retired,
-// beer not yet linked. A test pins that retired and linked rows are left out.
-function markedRows(db: InstanceType<typeof Database>, issue: number): Set<number> {
-  const rows = db.prepare(
-    `SELECT ef.beer_id AS id
-       FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id
-      WHERE ef.issue_number = ?
-        AND ef.retired_at IS NULL
-        AND b.untappd_id IS NULL
-        AND ef.unrescued_at IS NOT NULL`,
-  ).all(issue) as { id: number }[];
-  return new Set(rows.map((r) => r.id));
 }
 
 // The verdicts before the row of the refused lookup, as the data-agent's adjudicate skill keeps
@@ -132,35 +121,42 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
 
   const copyPath = join(deps.workDir, `issue-${deps.issue}-${randomUUID()}.db`);
   try {
-    // EXCL: a name that exists already is not ours to overwrite, nor to delete.
-    copyFileSync(deps.snapshotPath, copyPath, constants.COPYFILE_EXCL);
+    // From the bytes just hashed, so the hash describes exactly what is probed. `wx`: a name that
+    // exists already is not ours to overwrite, nor to delete.
+    writeFileSync(copyPath, bytes, { flag: 'wx' });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') removeIfPresent(copyPath);
     throw err;
   }
   let db: InstanceType<typeof Database> | undefined;
   try {
+    deps.onScratchCopy?.(copyPath);
     db = new Database(copyPath, { fileMustExist: true });
     // The rollback journal stays in memory: the copy never has a -journal file next to it.
     db.pragma('journal_mode = MEMORY');
     const snapshotSchemaVersion = (db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v;
-    const marked = markedRows(db, deps.issue);
+    // Read before the markers are cleared; the probe's own row filter.
+    const marked = new Set(listIssueRowMarkers(db, deps.issue).filter((r) => r.marked).map((r) => r.beerId));
     db.prepare('UPDATE enrich_failures SET unrescued_at = NULL, unrescued_issue = NULL WHERE issue_number = ?').run(deps.issue);
     const rowsTotal = countIssueRows(db, deps.issue);
+    // Nothing to probe (a wrong issue number, say): no search is spent, not even on the canary.
+    if (rowsTotal === 0) {
+      return {
+        snapshotSha256, snapshotSchemaVersion, codeSchemaHead: head, codeRevision, issue: deps.issue,
+        probedAt: (deps.now ?? (() => new Date()))().toISOString(), rows: [],
+        counts: { rowsTotal: 0, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 0, marked: 0 },
+        stoppedBy: null,
+      };
+    }
 
     // Why a canary failed when the service refused it: "stop for now" must not read as "search is broken".
-    let canaryRefusal: RefusalReason | null = null;
-    let canaryUnknown: string | null = null;
+    let canaryRefusal: ClientRefusal | null = null;
     const canary = async () => {
       try {
         return (await deps.search.search(CANARY_QUERY)).length > 0;
       } catch (err) {
         const text = refusalText(err);
-        if (text !== null) {
-          const reason = parseRefusal(`refused: ${text}`);
-          if (reason === null) canaryUnknown = text;
-          else canaryRefusal = reason;
-        }
+        if (text !== null) canaryRefusal = refusalOf(text);
         throw err;
       }
     };
@@ -170,14 +166,21 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
     let lookups = 0;
     let refusedAt: number | null = null;
     let budgetStopped = false;
+    // Lookups never take the last slot: it belongs to the closing canary. `beforeRow` cannot stop a
+    // row whose ladder is dearer than `callsPerRow`; this refuses its next search before the service,
+    // the same way the adjudicate skill guards its gate. The canary itself is not guarded.
     const guarded = async <T>(call: () => Promise<T>): Promise<T> => {
       try {
+        const b = deps.budget();
+        if (b !== null && b.search <= 1) throw new Error(`${REFUSED_PREFIX}budget_exhausted`);
         return await call();
       } catch (err) {
         if (refusalText(err) !== null && refusedAt === null) refusedAt = lookups - 1;
         throw err;
       }
     };
+    // lookupBeer calls only `search` today; hydrate is wrapped anyway so that, if it ever calls it,
+    // the replay keeps production's search shape and the same refusal handling.
     const hydrate = deps.search.hydrateByBid?.bind(deps.search);
     const lookupSearch: BeerSearch = {
       search: (query) => guarded(() => deps.search.search(query)),
@@ -202,9 +205,6 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
 
     if (out.status === 'circuit_open') throw new Error('replay: the probe saw an open circuit, which this breaker never reports');
     if (out.status === 'canary_failed') {
-      if (canaryUnknown !== null) {
-        throw new Error(`replay: the canary was refused for a reason this client does not know: ${shown(canaryUnknown)}`);
-      }
       return canaryRefusal === null ? { canaryFailed: true } : { refused: canaryRefusal };
     }
 

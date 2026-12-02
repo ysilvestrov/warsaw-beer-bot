@@ -181,7 +181,10 @@ async function runIssue(args: Extract<ReplayArgs, { command: 'issue' }>, issueRe
   return {
     exitCode: 0,
     stdout: JSON.stringify({ issue, counts, stoppedBy, snapshotSchemaVersion, codeSchemaHead, schemaMismatch: snapshotSchemaVersion !== codeSchemaHead }),
-    stderr: outcome.codeRevision.dirty ? [DIRTY_WARNING] : [],
+    stderr: [
+      ...(outcome.codeRevision.dirty ? [DIRTY_WARNING] : []),
+      ...(counts.probed === 0 ? ['replay: no row was probed — this result proves nothing'] : []),
+    ],
   };
 }
 
@@ -192,7 +195,13 @@ function runIssueDiff(args: Extract<ReplayArgs, { command: 'issue-diff' }>, deps
   const { head, warnings } = revisionsOf(before, after);
   return {
     exitCode: 0,
-    stdout: JSON.stringify({ ...head, issue: before.issue, ...diff }),
+    stdout: JSON.stringify({
+      issue: before.issue, ...head,
+      paired: diff.paired, rescuedBefore: diff.rescuedBefore, rescuedAfter: diff.rescuedAfter,
+      newlyRescued: diff.newlyRescued, lostRescue: diff.lostRescue,
+      rescuedAfterInconclusive: diff.rescuedAfterInconclusive, inconclusiveAfterRescued: diff.inconclusiveAfterRescued,
+      notPaired: diff.notPaired, inconclusive: { before: diff.inconclusive.before, after: diff.inconclusive.after },
+    }),
     stderr: [...warnings, ...(diff.paired === 0 ? ['replay: nothing was paired — this result proves nothing'] : [])],
   };
 }

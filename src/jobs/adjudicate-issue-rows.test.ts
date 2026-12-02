@@ -9,7 +9,7 @@ import {
 } from '../storage/enrich_failures';
 import { getJobState, setJobState } from '../storage/job_state';
 import { isCircuitOpen } from '../domain/untappd-circuit';
-import { countIssueRows, probeIssueRows, type ProbeOutcome } from './adjudicate-issue-rows';
+import { countIssueRows, listIssueRowMarkers, probeIssueRows, type ProbeOutcome } from './adjudicate-issue-rows';
 
 const log = pino({ level: 'silent' });
 
@@ -339,6 +339,22 @@ describe('probeIssueRows with afterBeerId, and countIssueRows', () => {
 
   it('countIssueRows counts only the named issue', () => {
     expect(countIssueRows(mixed(), 577)).toBe(1);
+  });
+
+  // Harness C: replay:issue reads which of the probe's rows carry a marker through the probe's own filter.
+  it('listIssueRowMarkers lists exactly the rows the probe takes, ascending, with their unrescued marker', () => {
+    const db = mixed();
+    orphanWithIssue(db, 6, 576);
+    expect(markUnrescued(db, 4, 576, '2026-08-06T00:00:00Z')).toBe(true);
+    // A marker on a row the probe does not take (retired) must not appear.
+    expect(markUnrescued(db, 1, 576, '2026-08-06T00:00:00Z')).toBe(true);
+    expect(listIssueRowMarkers(db, 576)).toEqual([
+      { beerId: 2, marked: false }, { beerId: 4, marked: true }, { beerId: 6, marked: false },
+    ]);
+  });
+
+  it('listIssueRowMarkers of an issue with no rows is empty', () => {
+    expect(listIssueRowMarkers(mixed(), 999)).toEqual([]);
   });
 });
 

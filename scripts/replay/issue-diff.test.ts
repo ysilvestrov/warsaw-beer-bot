@@ -26,8 +26,29 @@ test('a row rescued only after is newly rescued; one rescued only before lost it
   const before = sampleIssueReplay({ rows: [row(1, 'unrescued'), row(2, 'rescued'), row(3, 'rescued'), row(4, 'inconclusive')] });
   const after = sampleIssueReplay({ ...onC2, rows: [row(1, 'rescued'), row(2, 'unrescued'), row(3, 'rescued'), row(4, 'inconclusive')] });
   expect(diffIssueReplays(before, after)).toEqual({
-    paired: 4, rescuedBefore: 2, rescuedAfter: 2, newlyRescued: [1], lostRescue: [2], notPaired: 0,
+    paired: 4, rescuedBefore: 2, rescuedAfter: 2, newlyRescued: [1], lostRescue: [2], rescuedAfterInconclusive: [], inconclusiveAfterRescued: [], notPaired: 0,
     inconclusive: { before: 1, after: 1 },
+  });
+});
+
+test('every one of the nine before x after transitions lands where it belongs', () => {
+  // Row ids name the transition: 1x = before rescued, 2x = before unrescued, 3x = before inconclusive;
+  // x1 = after rescued, x2 = after unrescued, x3 = after inconclusive.
+  const before = sampleIssueReplay({ rows: [
+    row(11, 'rescued'), row(12, 'rescued'), row(13, 'rescued'),
+    row(21, 'unrescued'), row(22, 'unrescued'), row(23, 'unrescued'),
+    row(31, 'inconclusive'), row(32, 'inconclusive'), row(33, 'inconclusive'),
+  ] });
+  const after = sampleIssueReplay({ ...onC2, rows: [
+    row(11, 'rescued'), row(12, 'unrescued'), row(13, 'inconclusive'),
+    row(21, 'rescued'), row(22, 'unrescued'), row(23, 'inconclusive'),
+    row(31, 'rescued'), row(32, 'unrescued'), row(33, 'inconclusive'),
+  ] });
+  expect(diffIssueReplays(before, after)).toEqual({
+    paired: 9, rescuedBefore: 3, rescuedAfter: 3,
+    newlyRescued: [21], lostRescue: [12],
+    rescuedAfterInconclusive: [31], inconclusiveAfterRescued: [13],
+    notPaired: 0, inconclusive: { before: 3, after: 3 },
   });
 });
 
@@ -36,7 +57,7 @@ test('only rows probed in both files are compared; the others are counted as not
   const before = sampleIssueReplay({ rows: [row(1, 'unrescued'), row(3, 'rescued')] });
   const after = sampleIssueReplay({ ...onC2, rows: [row(1, 'rescued'), row(5, 'rescued')] });
   expect(diffIssueReplays(before, after)).toEqual({
-    paired: 1, rescuedBefore: 0, rescuedAfter: 1, newlyRescued: [1], lostRescue: [], notPaired: 2,
+    paired: 1, rescuedBefore: 0, rescuedAfter: 1, newlyRescued: [1], lostRescue: [], rescuedAfterInconclusive: [], inconclusiveAfterRescued: [], notPaired: 2,
     inconclusive: { before: 0, after: 0 },
   });
 });
@@ -45,7 +66,7 @@ test('inconclusive rows are counted per side among paired rows only; lists come 
   const before = sampleIssueReplay({ rows: [row(9, 'unrescued'), row(4, 'inconclusive'), row(7, 'unrescued'), row(8, 'inconclusive')] });
   const after = sampleIssueReplay({ ...onC2, rows: [row(7, 'rescued'), row(9, 'rescued'), row(4, 'unrescued')] });
   expect(diffIssueReplays(before, after)).toEqual({
-    paired: 3, rescuedBefore: 0, rescuedAfter: 2, newlyRescued: [7, 9], lostRescue: [], notPaired: 1,
+    paired: 3, rescuedBefore: 0, rescuedAfter: 2, newlyRescued: [7, 9], lostRescue: [], rescuedAfterInconclusive: [], inconclusiveAfterRescued: [], notPaired: 1,
     inconclusive: { before: 1, after: 0 },
   });
 });

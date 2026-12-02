@@ -9,6 +9,7 @@ import { openDb, type DB } from '../../src/storage/db';
 import { markUnrescued, recordEnrichFailure, setEnrichFailureReview } from '../../src/storage/enrich_failures';
 import { migrate } from '../../src/storage/schema';
 import { seedBeer } from '../../src/storage/seed-beer.testing';
+import { runCli, writeFileAtomic } from './cli';
 import { formatIssueReplay, replayIssue, type IssueReplay } from './issue';
 import type { CodeRevision } from './revision';
 
@@ -21,6 +22,8 @@ const GUINNESS: SearchResult = {
 };
 // One catalogue entry per keyword of a row's name: a query naming the keyword finds it.
 const CATALOGUE: Record<string, SearchResult> = {
+  // A Pinta beer that is not the one a Pinta collab row asks for: a candidate that does not match.
+  pinta: { bid: 101, beer_name: 'Atak Chmielu', brewery_name: 'Pinta', style: 'IPA - American', abv: 6.1, global_rating: 3.8 },
   atak: { bid: 101, beer_name: 'Atak Chmielu', brewery_name: 'Pinta', style: 'IPA - American', abv: 6.1, global_rating: 3.8 },
   pacific: { bid: 202, beer_name: 'Pacific Haze', brewery_name: 'Artezan', style: 'IPA - New England', abv: 5.5, global_rating: 3.9 },
   rocket: { bid: 303, beer_name: 'Rocket Lager', brewery_name: 'Stu Mostow', style: 'Lager - Pale', abv: 4.8, global_rating: 3.5 },
@@ -33,13 +36,18 @@ const refusal = (reason: string) => new Error(`data-agent: search refused: ${rea
  * (the last answer repeats); `fail` throws for any query naming the keyword; `found` lists the
  * keywords the catalogue answers for; every other query finds nothing. Every query is recorded.
  */
-function fakeSearch(opts: { canaries?: (SearchResult[] | Error)[]; fail?: Record<string, Error>; found?: string[] } = {}) {
+function fakeSearch(opts: {
+  canaries?: (SearchResult[] | Error)[]; fail?: Record<string, Error>; found?: string[];
+  /** The service's search budget: every call that reaches the fake spends one. */
+  left?: { search: number };
+} = {}) {
   const canaries = opts.canaries ?? [[GUINNESS]];
   const queries: string[] = [];
   let canaryCalls = 0;
   const search: BeerSearch = {
     search: async (query) => {
       queries.push(query);
+      if (opts.left !== undefined) opts.left.search -= 1;
       if (query === CANARY_QUERY) {
         const answer = canaries[Math.min(canaryCalls, canaries.length - 1)];
         canaryCalls += 1;
@@ -171,6 +179,7 @@ test('a refusal during the second row cuts the run there: that row and the rest 
     rocketAsked: false,
     last: CANARY_QUERY,
   });
+  expect(readdirSync(f.workDir)).toEqual([]);
 });
 
 test('a refusal during the first row leaves nothing probed', async () => {
@@ -220,11 +229,13 @@ test('a refused opening canary answers the refusal reason', async () => {
     .toEqual({ out: { refused: 'budget_exhausted' }, queries: [CANARY_QUERY], work: [] });
 });
 
-test('a canary refused for a reason this client does not know is a failure', async () => {
+test.each([
+  ['the client\'s own unknown', 'unknown'],
+  ['a text the client never maps', 'tired'],
+])('a canary refused for %s reason answers refused: unknown', async (_name, reason) => {
   const f = await fixture();
-  await expect(f.run(fakeSearch({ canaries: [refusal('tired')] }).search))
-    .rejects.toThrow('replay: the canary was refused for a reason this client does not know: "tired"');
-  expect(readdirSync(f.workDir)).toEqual([]);
+  expect({ out: await f.run(fakeSearch({ canaries: [refusal(reason)] }).search), work: readdirSync(f.workDir) })
+    .toEqual({ out: { refused: 'unknown' }, work: [] });
 });
 
 test.each([
@@ -254,14 +265,14 @@ test('rowsTotal and marked use the probe filter: retired and already linked rows
   ]);
 });
 
-test('an issue with no rows probes nothing and still writes an honest zero', async () => {
+test('an issue with no rows searches nothing, not even the canary, and still answers an honest zero', async () => {
   const f = await fixture();
   const fake = fakeSearch();
   const replay = asReplay(await f.run(fake.search, { issue: 999 }));
-  expect({ issue: replay.issue, rows: replay.rows, counts: replay.counts, queries: fake.queries }).toEqual({
-    issue: 999, rows: [],
+  expect({ issue: replay.issue, rows: replay.rows, counts: replay.counts, stoppedBy: replay.stoppedBy, probedAt: replay.probedAt, work: readdirSync(f.workDir), queries: fake.queries }).toEqual({
+    issue: 999, rows: [], stoppedBy: null, probedAt: '2026-12-02T10:00:00.000Z', work: [],
     counts: { rowsTotal: 0, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 0, marked: 0 },
-    queries: [CANARY_QUERY, CANARY_QUERY],
+    queries: [],
   });
 });
 
@@ -343,4 +354,80 @@ test('the file form: fixed key order, two-space JSON, trailing newline', () => {
   "stoppedBy": "budget"
 }
 `);
+});
+
+test('a refusal during the last row: the rows before it are kept, the last is unreached', async () => {
+  const f = await fixture();
+  const replay = asReplay(await f.run(fakeSearch({ found: ['atak', 'pacific'], fail: { rocket: refusal('busy') } }).search));
+  expect([replay.rows, replay.counts, replay.stoppedBy, readdirSync(f.workDir)]).toEqual([
+    [{ beerId: f.ids.atak, verdict: 'rescued', wasMarked: false }, { beerId: f.ids.pacific, verdict: 'rescued', wasMarked: true }],
+    { rowsTotal: 3, probed: 2, rescued: 2, unrescued: 0, inconclusive: 0, unreached: 1, marked: 1 },
+    'refused',
+    [],
+  ]);
+});
+
+test('a refusal with the client\'s unknown reason mid-run is a refusal too', async () => {
+  const f = await fixture();
+  const replay = asReplay(await f.run(fakeSearch({ found: ['atak'], fail: { pacific: refusal('unknown') } }).search));
+  expect([replay.counts, replay.stoppedBy]).toEqual([
+    { rowsTotal: 3, probed: 1, rescued: 1, unrescued: 0, inconclusive: 0, unreached: 2, marked: 1 }, 'refused',
+  ]);
+});
+
+// A collab row: the lookup searches each brewery part. The Pinta part's search returns a candidate
+// that does not match; the Stu Mostow part comes next.
+const COLLAB_ISSUE = 701;
+const withCollabRow = (db: DB) => { addIssueRow(db, { brewery: 'Pinta/Stu Mostow', name: 'Zupa Dnia', abv: 5.0 }, COLLAB_ISSUE); };
+
+test('control: the collab row\'s later part is searched and, finding nothing, the row is unrescued', async () => {
+  const f = await fixture(withCollabRow);
+  const fake = fakeSearch({ found: ['pinta'] });
+  const replay = asReplay(await f.run(fake.search, { issue: COLLAB_ISSUE }));
+  expect([replay.rows.map((r) => r.verdict), fake.queries.some((q) => q.toLowerCase().includes('mostow'))]).toEqual([['unrescued'], true]);
+});
+
+test('a refusal on a later search of a row, after earlier ones returned non-matching candidates: unreached, never unrescued', async () => {
+  const f = await fixture(withCollabRow);
+  const replay = asReplay(await f.run(fakeSearch({ found: ['pinta'], fail: { mostow: refusal('busy') } }).search, { issue: COLLAB_ISSUE }));
+  expect([replay.rows, replay.counts, replay.stoppedBy]).toEqual([
+    [], { rowsTotal: 1, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 1, marked: 0 }, 'refused',
+  ]);
+});
+
+test('the last slot belongs to the closing canary: a lookup is refused before the service at one search left', async () => {
+  const f = await fixture(withCollabRow);
+  // 3 left: the canary takes one (2 left, a row of callsPerRow 1 fits), the Pinta search one (1 left),
+  // the Stu Mostow search is refused before the service, and the closing canary takes the last.
+  const left = { search: 3 };
+  const fake = fakeSearch({ found: ['pinta'], left });
+  const out = join(f.workDir, 'issue.json');
+  const outcome = await runCli(['issue', '--snapshot', f.snapshotPath, '--issue', String(COLLAB_ISSUE), '--out', out], {
+    replay: async () => { throw new Error('not links'); },
+    writeAtomic: writeFileAtomic, readFile: readFileSync,
+    issueReplay: (run) => replayIssue({ ...run, callsPerRow: 1, search: fake.search, budget: () => left, now: () => NOW, sleep: async () => {}, codeRevision: REVISION }),
+  });
+  const file = JSON.parse(readFileSync(out, 'utf8')) as IssueReplay;
+  expect({
+    exitCode: outcome.exitCode, rows: file.rows, counts: file.counts, stoppedBy: file.stoppedBy,
+    queries: fake.queries.length, first: fake.queries[0], last: fake.queries[2], left: left.search,
+    work: readdirSync(f.workDir),
+  }).toEqual({
+    exitCode: 0, rows: [], counts: { rowsTotal: 1, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 1, marked: 0 },
+    stoppedBy: 'refused', queries: 3, first: CANARY_QUERY, last: CANARY_QUERY, left: 0, work: ['issue.json'],
+  });
+});
+
+test('with the budget unknown throughout, the last-slot guard never refuses', async () => {
+  const f = await fixture(withCollabRow);
+  const fake = fakeSearch({ found: ['pinta'] });
+  const replay = asReplay(await f.run(fake.search, { issue: COLLAB_ISSUE, callsPerRow: 1, budget: () => null }));
+  expect([replay.rows.map((r) => r.verdict), replay.stoppedBy]).toEqual([['unrescued'], null]);
+});
+
+test('the scratch copy holds exactly the bytes whose hash the file names', async () => {
+  const f = await fixture();
+  const hashes: string[] = [];
+  const replay = asReplay(await f.run(fakeSearch().search, { onScratchCopy: (path) => { hashes.push(sha256(path)); } }));
+  expect(hashes).toEqual([replay.snapshotSha256]);
 });
