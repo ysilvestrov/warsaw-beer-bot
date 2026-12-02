@@ -441,7 +441,7 @@ describe('deployed --contains', () => {
     const r = rig({ revision: SHA }, { ...SHALLOW_NO, [ANCESTOR]: { status: null } });
     expect(await runCommand(['deployed', '--contains', FIX], r.deps)).toEqual({
       exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`,
-      stderr: [`data-agent: git could not compare ${FIX} with ${SHA} (exit null) — is the commit fetched?`],
+      stderr: ['data-agent: git could not be started — is git installed?'],
     });
   });
 

@@ -70,6 +70,10 @@ stdin_is_terminal() {
 
 # Every check below runs commands through `sudo -u $SVC_USER`. Without a password-less sudo and without a
 # terminal to type one in, they would all fail as if the service were down: say what is missing instead.
+if ! id "$SVC_USER" > /dev/null 2>&1; then
+  echo "cannot run: user $SVC_USER does not exist — run deploy/install-data-agent.sh first" >&2
+  exit 2
+fi
 if ! sudo -n -u "$SVC_USER" true 2> /dev/null && ! stdin_is_terminal; then
   echo "cannot run: this script needs sudo -u $SVC_USER, and sudo wants a password — run it in a terminal" >&2
   exit 2

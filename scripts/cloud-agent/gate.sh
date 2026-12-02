@@ -10,11 +10,12 @@
 # failing step's own code (0 on pass), 2 for usage, 3 for a refusal.
 #
 # As root (the cloud session) the suite is red for reasons that are not the code: deploy scripts
-# refuse root, and root's global git config differs. So as root this script copies the TRACKED tree
-# (working-tree edits included, .git and untracked files not) into a fresh directory under the gate
-# user's home, hands it to that user and runs itself there. It never deletes anything: the copy
-# stays, and `gate ran in <dir>` goes to stderr. Untracked files under src/, scripts/, deploy/ or
-# extension/ would silently not be tested, so as root they are refused (exit 3).
+# refuse root, and root's global git config differs. So as root this script copies the WHOLE working
+# tree (.git and untracked files included, node_modules excluded: `npm ci` rebuilds it) into a fresh
+# directory under the gate user's home, hands it to that user and runs itself there. Tests read git
+# state (HEAD, objects), which is why .git comes along. It never deletes anything: the copy stays
+# (also after a failed copy), and `gate ran in <dir>` goes to stderr. Every failure before the re-run
+# (no gate user, no home, mktemp, rsync or chown failing) is exit 3 with `GATE: FAIL preflight`.
 #
 # Refuses (exit 3) when `node -v` is not v24.x or `python3 -V` is below 3.12: it never skips a gate.
 #
@@ -57,13 +58,11 @@ PATH="$PYTHON_DIR:$NODE_DIR:$PATH"
 export PATH
 
 if [ "$(id -u)" = 0 ]; then
-  untracked=$(git status --porcelain --untracked-files=all -- src scripts deploy extension | sed -n 's/^?? //p')
-  if [ -n "$untracked" ]; then
-    refuse "untracked files would not be tested (git add them first):"$'\n'"$untracked"
-  fi
-  dir=$(mktemp -d "$GATE_HOME/gate.XXXXXX")
-  git ls-files -z | rsync -a --from0 --files-from=- ./ "$dir"/
-  chown -R "$GATE_USER": "$dir"
+  id "$GATE_USER" > /dev/null 2>&1 || refuse "user $GATE_USER does not exist (run scripts/cloud-agent/setup.sh)"
+  [ -d "$GATE_HOME" ] || refuse "the home of $GATE_USER, $GATE_HOME, is missing or not a directory"
+  dir=$(mktemp -d "$GATE_HOME/gate.XXXXXX") || refuse "mktemp could not create a directory under $GATE_HOME"
+  rsync -a --exclude=/node_modules ./ "$dir"/ || refuse "rsync into $dir failed (the partial copy is left there)"
+  chown -R "$GATE_USER": "$dir" || refuse "chown of $dir to $GATE_USER failed"
   rc=0
   cd "$dir"
   runuser -u "$GATE_USER" -- env "HOME=$GATE_HOME" "PATH=$PATH" bash scripts/cloud-agent/gate.sh ${ARGS[@]+"${ARGS[@]}"} || rc=$?

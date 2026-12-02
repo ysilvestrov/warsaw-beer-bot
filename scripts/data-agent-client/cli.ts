@@ -305,6 +305,7 @@ async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandO
   const { status } = deps.run('git', ['merge-base', '--is-ancestor', commit, revision]);
   if (status === 0) return { exitCode: 0, stdout: line(true), stderr: [] };
   if (status === 1) return { exitCode: DEPLOYED_EXIT_CODES.NOT_DEPLOYED, stdout: line(false), stderr: [] };
+  if (status === null) return notProven(['data-agent: git could not be started — is git installed?']);
   return notProven([`data-agent: git could not compare ${commit} with ${revision} (exit ${status}) — is the commit fetched?`]);
 }
 

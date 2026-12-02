@@ -48,6 +48,8 @@
     // Triage fixer: the data-agent's install, env example and host smoke test, run against stubs.
     "scripts/install-data-agent.test.ts",
     "scripts/data-agent-env-example.test.ts",
+    "scripts/data-agent-client/npm-scripts.test.ts",
+    "scripts/cloud-agent/cloud-agent.test.ts",
     "scripts/data-agent-smoke.test.ts"
   ]
 }

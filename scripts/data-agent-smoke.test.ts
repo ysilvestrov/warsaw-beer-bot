@@ -38,6 +38,7 @@ function rig(envText: string = ENV_TEXT): Rig {
 
   executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_ACTIVE_EXIT"');
   executable(join(bin, 'pgrep'), 'echo 1');
+  executable(join(bin, 'id'), 'echo "id $*" >> "$CALL_LOG"\nexit "${ID_EXIT:-0}"');
   // Logs its argv with the fixture root taken off, so the log shows the host paths the script names.
   executable(join(bin, 'sudo'), [
     'echo "sudo ${*//$WBB_HOST_ROOT/}" >> "$CALL_LOG"',
@@ -84,7 +85,7 @@ function rig(envText: string = ENV_TEXT): Rig {
   return { root, bin, tmp, log };
 }
 
-interface SmokeStub { localHealthz?: string; searchStep?: number | 'bad'; unitActive?: boolean; sudoNeedsPassword?: boolean; terminal?: boolean; script?: string }
+interface SmokeStub { localHealthz?: string; searchStep?: number | 'bad'; unitActive?: boolean; sudoNeedsPassword?: boolean; userMissing?: boolean; terminal?: boolean; script?: string }
 
 function smoke(r: Rig, args: string[] = [], stub: SmokeStub = {}) {
   if (stub.terminal) writeFileSync(join(r.root, '.stdin-tty'), '');
@@ -100,6 +101,7 @@ function smoke(r: Rig, args: string[] = [], stub: SmokeStub = {}) {
       LOCAL_HEALTHZ: stub.localHealthz ?? '200',
       UNIT_ACTIVE_EXIT: stub.unitActive ?? true ? '0' : '3',
       SEARCH_STEP: String(stub.searchStep ?? 1),
+      ID_EXIT: stub.userMissing ? '1' : '0',
       SUDO_NEEDS_PASSWORD: stub.sudoNeedsPassword ? '1' : '0',
       // The operator's own shell may carry these; the stubs must see only what the script sets.
       DATA_AGENT_URL: '',
@@ -306,7 +308,7 @@ describe('scripts/data-agent-smoke.sh', () => {
 
   test('a plain run starts by asking sudo, without a password prompt, whether the service user is reachable', () => {
     const res = smoke(rig());
-    expect(res.calls[0]).toBe('sudo -n -u wbb-data-agent true');
+    expect(res.calls.slice(0, 2)).toEqual(['id wbb-data-agent', 'sudo -n -u wbb-data-agent true']);
   });
 
   test('sudo wanting a password with no terminal is one "cannot run" line on stderr, exit 2, and nothing is run or reported as FAIL', () => {
@@ -314,7 +316,15 @@ describe('scripts/data-agent-smoke.sh', () => {
     expect(res.code).toBe(2);
     expect(res.stdout).toBe('');
     expect(res.stderr).toBe('cannot run: this script needs sudo -u wbb-data-agent, and sudo wants a password — run it in a terminal\n');
-    expect(res.calls).toEqual(['sudo -n -u wbb-data-agent true']);
+    expect(res.calls).toEqual(['id wbb-data-agent', 'sudo -n -u wbb-data-agent true']);
+  });
+
+  test('a service user that does not exist is named as such, not blamed on a password; exit 2, nothing run', () => {
+    const res = smoke(rig(), [], { userMissing: true });
+    expect(res.code).toBe(2);
+    expect(res.stdout).toBe('');
+    expect(res.stderr).toBe('cannot run: user wbb-data-agent does not exist — run deploy/install-data-agent.sh first\n');
+    expect(res.calls).toEqual(['id wbb-data-agent']);
   });
 
   test('sudo wanting a password WITH a terminal runs as before: sudo will ask there', () => {

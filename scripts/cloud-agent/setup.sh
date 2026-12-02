@@ -29,6 +29,17 @@ else
   exit 1
 fi
 
+# An existing /opt/node24 that is not v24 is never extracted over.
+if [ -e "$R/opt/node24/bin/node" ]; then
+  case "$("$R/opt/node24/bin/node" -v 2>/dev/null || true)" in
+    v24.*) ;;
+    *)
+      echo "setup: /opt/node24/bin/node exists but does not report v24.x; refusing to extract over it" >&2
+      exit 1
+      ;;
+  esac
+fi
+
 apt-get update
 apt-get install -y sqlite3 rsync xz-utils
 
