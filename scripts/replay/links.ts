@@ -10,6 +10,7 @@ import { isOntapEmptyTapRef } from '../../src/sources/ontap/pub';
 import { resolveTapIdentity } from '../../src/sources/ontap/identity';
 import { findActiveDispositionForBeer } from '../../src/storage/legacy-orphan-dispositions';
 import { tapBreweryKey } from '../../src/storage/match_links';
+import { readCodeRevision, type CodeRevision } from './revision';
 
 export type LinkAnswer = number | 'drop' | null;
 
@@ -17,6 +18,8 @@ export interface LinksReplay {
   snapshotSha256: string;
   snapshotSchemaVersion: number;
   codeSchemaHead: number;
+  /** The commit (and whether tracked files differ from it) of the tree that produced this file. */
+  codeRevision: CodeRevision;
   counts: { replayed: number; pinned: number; noTapRow: number; emptyRef: number };
   /** Keyed by `match_links.id`. */
   results: Record<string, LinkAnswer>;
@@ -73,7 +76,11 @@ function answerFor(db: DB, tap: TapRow, prepared: Awaited<ReturnType<typeof prep
  * Answers every replayable `match_links` row of a snapshot with this checkout's matcher code.
  * The snapshot is opened read-only and never migrated: it is evidence shared by two code trees.
  */
-export async function replayLinks(snapshotPath: string): Promise<LinksReplay> {
+export async function replayLinks(
+  snapshotPath: string,
+  opts: { codeRevision?: CodeRevision } = {},
+): Promise<LinksReplay> {
+  const codeRevision = opts.codeRevision ?? readCodeRevision();
   const snapshotSha256 = createHash('sha256').update(readFileSync(snapshotPath)).digest('hex');
   const head = codeSchemaHead();
   const db = new Database(snapshotPath, { readonly: true, fileMustExist: true });
@@ -98,7 +105,7 @@ export async function replayLinks(snapshotPath: string): Promise<LinksReplay> {
       results[String(link.id)] = answerFor(db, tap, prepared);
       counts.replayed++;
     }
-    return { snapshotSha256, snapshotSchemaVersion, codeSchemaHead: head, counts, results };
+    return { snapshotSha256, snapshotSchemaVersion, codeSchemaHead: head, codeRevision, counts, results };
   } finally {
     db.close();
   }
@@ -116,6 +123,7 @@ export function formatLinksReplay(r: LinksReplay): string {
     snapshotSha256: r.snapshotSha256,
     snapshotSchemaVersion: r.snapshotSchemaVersion,
     codeSchemaHead: r.codeSchemaHead,
+    codeRevision: { commit: r.codeRevision.commit, dirty: r.codeRevision.dirty },
     counts: { replayed: r.counts.replayed, pinned: r.counts.pinned, noTapRow: r.counts.noTapRow, emptyRef: r.counts.emptyRef },
     results,
   };

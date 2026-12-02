@@ -8,6 +8,10 @@ import { buildSnapshot } from '../../src/data-agent/snapshot';
 import { listBeerCatalog } from '../../src/jobs/refresh-ontap';
 import { formatLinksReplay, replayLinks } from './links';
 import { runCli, writeFileAtomic } from './cli';
+import type { CodeRevision } from './revision';
+
+const REVISION: CodeRevision = { commit: 'c0ffee0123456789abcdef0123456789abcdef01', dirty: false };
+const opts = { codeRevision: REVISION };
 
 function insertBeer(db: DB, b: { brewery: string; name: string; abv: number | null }): number {
   return Number(db.prepare(
@@ -93,7 +97,7 @@ async function fixture() {
 
 test('answers every replayable link with the production matcher chain', async () => {
   const { snapshotPath, ids } = await fixture();
-  const replay = await replayLinks(snapshotPath);
+  const replay = await replayLinks(snapshotPath, opts);
   expect(replay.results).toEqual({
     2: ids.atak,
     3: null,
@@ -107,25 +111,25 @@ test('answers every replayable link with the production matcher chain', async ()
 
 test('counts the links it does not replay by why', async () => {
   const { snapshotPath } = await fixture();
-  const replay = await replayLinks(snapshotPath);
+  const replay = await replayLinks(snapshotPath, opts);
   expect(replay.counts).toEqual({ replayed: 7, pinned: 1, noTapRow: 1, emptyRef: 1 });
 });
 
 test('a pinned link is counted, not answered', async () => {
   const { snapshotPath } = await fixture();
-  const replay = await replayLinks(snapshotPath);
+  const replay = await replayLinks(snapshotPath, opts);
   expect(Object.hasOwn(replay.results, '4')).toBe(false);
 });
 
 test('a link without a tap row and an empty ref are not answered', async () => {
   const { snapshotPath } = await fixture();
-  const replay = await replayLinks(snapshotPath);
+  const replay = await replayLinks(snapshotPath, opts);
   expect([Object.hasOwn(replay.results, '5'), Object.hasOwn(replay.results, '6')]).toEqual([false, false]);
 });
 
 test('names the snapshot by the sha256 of its file and reports both schema heads', async () => {
   const { snapshotPath, schemaVersion } = await fixture();
-  const replay = await replayLinks(snapshotPath);
+  const replay = await replayLinks(snapshotPath, opts);
   expect({
     snapshotSha256: replay.snapshotSha256,
     snapshotSchemaVersion: replay.snapshotSchemaVersion,
@@ -137,17 +141,28 @@ test('names the snapshot by the sha256 of its file and reports both schema heads
   });
 });
 
+test('records the code revision it was given', async () => {
+  const { snapshotPath } = await fixture();
+  expect((await replayLinks(snapshotPath, opts)).codeRevision).toEqual(REVISION);
+});
+
+test('without an injected revision it reads the real checkout\'s', async () => {
+  const { snapshotPath } = await fixture();
+  const { commit } = (await replayLinks(snapshotPath)).codeRevision;
+  expect(commit).toMatch(/^[0-9a-f]{40}$/);
+});
+
 test('leaves the snapshot file byte for byte as it was', async () => {
   const { snapshotPath } = await fixture();
   const before = readFileSync(snapshotPath);
-  await replayLinks(snapshotPath);
+  await replayLinks(snapshotPath, opts);
   expect(readFileSync(snapshotPath).equals(before)).toBe(true);
 });
 
 test('two runs give equal objects and byte-identical files', async () => {
   const { snapshotPath, dir } = await fixture();
-  const [first, second] = [await replayLinks(snapshotPath), await replayLinks(snapshotPath)];
-  const deps = { replay: replayLinks, writeAtomic: writeFileAtomic, readFile: readFileSync };
+  const [first, second] = [await replayLinks(snapshotPath, opts), await replayLinks(snapshotPath, opts)];
+  const deps = { replay: (path: string) => replayLinks(path, opts), writeAtomic: writeFileAtomic, readFile: readFileSync };
   await runCli(['links', '--snapshot', snapshotPath, '--out', join(dir, 'a.json')], deps);
   await runCli(['links', '--snapshot', snapshotPath, '--out', join(dir, 'b.json')], deps);
   expect(second).toEqual(first);
@@ -159,6 +174,7 @@ test('the file form pins field order, numeric key order, two-space indent and a 
     snapshotSha256: 'ab'.repeat(32),
     snapshotSchemaVersion: 51,
     codeSchemaHead: 52,
+    codeRevision: { commit: 'ab'.repeat(20), dirty: true },
     counts: { replayed: 4, pinned: 0, noTapRow: 1, emptyRef: 2 },
     results: { 100: 3, 11: 'drop', 7: null, 10: 42 },
   });
@@ -166,6 +182,10 @@ test('the file form pins field order, numeric key order, two-space indent and a 
   "snapshotSha256": "${'ab'.repeat(32)}",
   "snapshotSchemaVersion": 51,
   "codeSchemaHead": 52,
+  "codeRevision": {
+    "commit": "${'ab'.repeat(20)}",
+    "dirty": true
+  },
   "counts": {
     "replayed": 4,
     "pinned": 0,
@@ -184,7 +204,7 @@ test('the file form pins field order, numeric key order, two-space indent and a 
 
 test('a missing snapshot file fails instead of being created', async () => {
   const { dir } = await fixture();
-  await expect(replayLinks(join(dir, 'absent.db'))).rejects.toThrow(/ENOENT/);
+  await expect(replayLinks(join(dir, 'absent.db'), opts)).rejects.toThrow(/ENOENT/);
 });
 
 // The one bot-code change of this task: listBeerCatalog is exported, its query is unchanged.

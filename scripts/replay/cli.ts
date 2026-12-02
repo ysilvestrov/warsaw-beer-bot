@@ -1,7 +1,7 @@
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { formatLinksReplay, replayLinks, type LinkAnswer, type LinksReplay } from './links';
-import { diffLinks } from './diff';
+import { diffLinks, type ReplayFile } from './diff';
 
 // Without -s npm prints its own header lines on stdout before the JSON line.
 const USAGE = [
@@ -56,16 +56,21 @@ const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as nu
 const isAnswer = (v: unknown): v is LinkAnswer => v === null || v === 'drop' || (Number.isSafeInteger(v) && (v as number) > 0);
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function parseReplayFile(path: string, text: string): LinksReplay {
+const isRevision = (v: unknown): boolean =>
+  isRecord(v) && typeof v.commit === 'string' && /^[0-9a-f]{40}$/.test(v.commit) && typeof v.dirty === 'boolean';
+
+function parseReplayFile(path: string, text: string): ReplayFile {
   const notReplay = new Error(`replay: ${path} is not a replay:links file`);
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw notReplay; }
   if (!isRecord(value) || typeof value.snapshotSha256 !== 'string') throw notReplay;
   if (!isCount(value.snapshotSchemaVersion) || !isCount(value.codeSchemaHead)) throw notReplay;
+  // Absent is a file from a tree older than revisions; present must be well formed.
+  if (Object.hasOwn(value, 'codeRevision') && !isRevision(value.codeRevision)) throw notReplay;
   const { counts, results } = value;
   if (!isRecord(counts) || !['replayed', 'pinned', 'noTapRow', 'emptyRef'].every((k) => isCount(counts[k]))) throw notReplay;
   if (!isRecord(results) || !Object.values(results).every(isAnswer)) throw notReplay;
-  return value as unknown as LinksReplay;
+  return value as unknown as ReplayFile;
 }
 
 export interface CliDeps {
@@ -82,6 +87,10 @@ export interface CliOutcome {
   stderr: string[];
 }
 
+const DIRTY_WARNING = 'replay: working tree is dirty — this file does not describe a commit';
+const DIFF_DIRTY_WARNING = 'replay: a file was produced by a dirty working tree — it does not describe a commit';
+const NO_REVISION_WARNING = 'replay: a file carries no code revision';
+
 const show = (v: LinkAnswer) => JSON.stringify(v);
 
 /** Runs one parsed command. Never throws: a runtime failure is exit 1 with nothing on stdout. */
@@ -96,19 +105,25 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<CliOutcome>
       return {
         exitCode: 0,
         stdout: JSON.stringify({ counts, snapshotSchemaVersion, codeSchemaHead, schemaMismatch: snapshotSchemaVersion !== codeSchemaHead }),
-        stderr: [],
+        stderr: replay.codeRevision.dirty ? [DIRTY_WARNING] : [],
       };
     }
     const before = parseReplayFile(args.before, deps.readFile(args.before).toString('utf8'));
     const after = parseReplayFile(args.after, deps.readFile(args.after).toString('utf8'));
     const diff = diffLinks(before, after);
+    const revisions = [before.codeRevision, after.codeRevision];
+    const dirty = revisions.some((r) => r?.dirty === true);
     const stderr = [
+      ...(revisions.some((r) => r === undefined) ? [NO_REVISION_WARNING] : []),
+      ...(dirty ? [DIFF_DIRTY_WARNING] : []),
       ...(diff.compared === 0 ? ['replay: nothing was compared — 0 replayable links; this result proves nothing'] : []),
       ...diff.changed.map((c) => `changed ${c.id}: ${show(c.before)} -> ${show(c.after)}`),
       ...diff.onlyInBefore.map((id) => `only in before ${id}: ${show(before.results[id])}`),
       ...diff.onlyInAfter.map((id) => `only in after ${id}: ${show(after.results[id])}`),
     ];
+    const sha7 = (r: ReplayFile['codeRevision']) => r?.commit.slice(0, 7) ?? 'unknown';
     const summary = {
+      before: sha7(before.codeRevision), after: sha7(after.codeRevision), dirty,
       compared: diff.compared, changed: diff.changed.length,
       onlyInBefore: diff.onlyInBefore.length, onlyInAfter: diff.onlyInAfter.length,
     };

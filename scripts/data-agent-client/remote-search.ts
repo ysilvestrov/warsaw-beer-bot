@@ -48,33 +48,48 @@ const HydrateAnswer = z.tuple([z.object({
 
 export type SkillCall = (payload: Record<string, unknown>) => Promise<SkillResult>;
 
-async function ask<T>(call: SkillCall, payload: Record<string, unknown>, answer: z.ZodType<T>): Promise<T> {
+export interface RemoteSearchOptions {
+  /** Told the server's remaining budget after each completed answer that carries it. */
+  onBudget?: (remaining: { search: number; adjudicate: number }) => void;
+}
+
+async function ask<T extends { budgetRemaining?: { search: number; adjudicate: number } }>(
+  call: SkillCall, payload: Record<string, unknown>, answer: z.ZodType<readonly [T]>, opts: RemoteSearchOptions,
+): Promise<readonly [T]> {
   const result = await call({ skill: 'search', ...payload });
   if (result.refusal !== undefined) throw new Error(`data-agent: search refused: ${result.refusal}`);
   if (result.state !== 'TASK_STATE_COMPLETED') throw new Error(`data-agent: search ended as ${result.state}`);
   const parsed = answer.safeParse(result.data);
   if (!parsed.success) throw new Error('data-agent: malformed search response');
+  const budget = parsed.data[0].budgetRemaining;
+  if (budget !== undefined && opts.onBudget !== undefined) {
+    // An observer's bug must not turn an answer we already have into a failed search.
+    try { opts.onBudget(budget); } catch { /* ignored on purpose */ }
+  }
   return parsed.data;
 }
 
-export function createRemoteSearch(call: SkillCall): HydratingSearch {
+export function createRemoteSearch(call: SkillCall, opts: RemoteSearchOptions = {}): HydratingSearch {
   return {
     async search(query) {
-      const [{ results }] = await ask(call, { op: 'search', query }, SearchAnswer);
+      const [{ results }] = await ask(call, { op: 'search', query }, SearchAnswer, opts);
       return results;
     },
     async hydrateByBid(bids) {
       // The skill refuses an empty list; there is nothing to ask for anyway.
       if (bids.length === 0) return new Map<number, HydratedBeer | null>();
-      const [{ beers }] = await ask(call, { op: 'hydrate', bids }, HydrateAnswer);
+      const [{ beers }] = await ask(call, { op: 'hydrate', bids }, HydrateAnswer, opts);
       return new Map(beers);
     },
   };
 }
 
 /** The remote search bound to a real data-agent, over one client for all its calls. */
-export function remoteSearchFor(baseUrl: string, token: string, opts: { pollMs?: number } = {}): HydratingSearch {
+export function remoteSearchFor(baseUrl: string, token: string, opts: RemoteSearchOptions & { pollMs?: number } = {}): HydratingSearch {
   const client = createDataAgentClient(baseUrl, token);
   // A search settles in well under a second; the client's snapshot-sized default poll would idle.
-  return createRemoteSearch((payload) => client.runSkill(payload, { pollMs: opts.pollMs ?? 250 }));
+  return createRemoteSearch(
+    (payload) => client.runSkill(payload, { pollMs: opts.pollMs ?? 250 }),
+    { onBudget: opts.onBudget },
+  );
 }

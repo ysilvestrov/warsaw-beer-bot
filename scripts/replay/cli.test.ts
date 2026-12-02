@@ -12,20 +12,32 @@ const USAGE = [
 ].join('\n');
 
 const SHA = 'ab'.repeat(32);
+const C1 = '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const C2 = '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const DIRTY_WARNING = 'replay: working tree is dirty — this file does not describe a commit';
+const DIFF_DIRTY_WARNING = 'replay: a file was produced by a dirty working tree — it does not describe a commit';
+const NO_REVISION_WARNING = 'replay: a file carries no code revision';
 
 const sample = (over: Partial<LinksReplay> = {}): LinksReplay => ({
   snapshotSha256: SHA,
   snapshotSchemaVersion: 40,
   codeSchemaHead: 40,
+  codeRevision: { commit: C1, dirty: false },
   counts: { replayed: 3, pinned: 1, noTapRow: 2, emptyRef: 0 },
   results: { 2: 17, 10: null, 11: 'drop' },
   ...over,
 });
 
+const onC2 = { codeRevision: { commit: C2, dirty: false } };
+
 const SAMPLE_FILE = `{
   "snapshotSha256": "${SHA}",
   "snapshotSchemaVersion": 40,
   "codeSchemaHead": 40,
+  "codeRevision": {
+    "commit": "${C1}",
+    "dirty": false
+  },
   "counts": {
     "replayed": 3,
     "pinned": 1,
@@ -49,7 +61,7 @@ const deps = (over: Partial<CliDeps> = {}): CliDeps => ({
   ...over,
 });
 
-function twoFiles(before: LinksReplay, after: LinksReplay): { before: string; after: string } {
+function twoFiles(before: object, after: object): { before: string; after: string } {
   const dir = scratch();
   const paths = { before: join(dir, 'before.json'), after: join(dir, 'after.json') };
   writeFileSync(paths.before, JSON.stringify(before));
@@ -131,10 +143,10 @@ test.each([
 });
 
 test('diff that compared nothing says so on stderr and still exits 0', async () => {
-  const paths = twoFiles(sample({ results: {} }), sample({ results: {} }));
+  const paths = twoFiles(sample({ results: {} }), sample({ results: {}, ...onC2 }));
   expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 0,
-    stdout: '{"compared":0,"changed":0,"onlyInBefore":0,"onlyInAfter":0}',
+    stdout: '{"before":"1111111","after":"2222222","dirty":false,"compared":0,"changed":0,"onlyInBefore":0,"onlyInAfter":0}',
     stderr: ['replay: nothing was compared — 0 replayable links; this result proves nothing'],
   });
 });
@@ -144,31 +156,31 @@ test('usage exits 2 with nothing on stdout', async () => {
 });
 
 test('diff of two equal files exits 0', async () => {
-  const paths = twoFiles(sample(), sample({ codeSchemaHead: 41 }));
+  const paths = twoFiles(sample(), sample({ codeSchemaHead: 41, ...onC2 }));
   expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
-    exitCode: 0, stdout: '{"compared":3,"changed":0,"onlyInBefore":0,"onlyInAfter":0}', stderr: [],
+    exitCode: 0, stdout: '{"before":"1111111","after":"2222222","dirty":false,"compared":3,"changed":0,"onlyInBefore":0,"onlyInAfter":0}', stderr: [],
   });
 });
 
 test('diff with changes exits 3 and lists each change on stderr in id order', async () => {
   const paths = twoFiles(
     sample({ results: { 2: 17, 10: null, 11: 'drop', 12: 5 } }),
-    sample({ results: { 2: null, 10: 4, 11: 'drop', 13: 6 } }),
+    sample({ results: { 2: null, 10: 4, 11: 'drop', 13: 6 }, ...onC2 }),
   );
   expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 3,
-    stdout: '{"compared":3,"changed":2,"onlyInBefore":1,"onlyInAfter":1}',
+    stdout: '{"before":"1111111","after":"2222222","dirty":false,"compared":3,"changed":2,"onlyInBefore":1,"onlyInAfter":1}',
     stderr: ['changed 2: 17 -> null', 'changed 10: null -> 4', 'only in before 12: 5', 'only in after 13: 6'],
   });
 });
 
 test('a key on one side only is a change too', async () => {
-  const paths = twoFiles(sample(), sample({ results: { 2: 17, 10: null } }));
+  const paths = twoFiles(sample(), sample({ results: { 2: 17, 10: null }, ...onC2 }));
   expect((await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).exitCode).toBe(3);
 });
 
 test('diff of files from different snapshots exits 1 with the refusal', async () => {
-  const paths = twoFiles(sample(), sample({ snapshotSha256: 'cd'.repeat(32) }));
+  const paths = twoFiles(sample(), sample({ snapshotSha256: 'cd'.repeat(32), ...onC2 }));
   expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 1, stdout: null, stderr: ['Error: replay: the two files come from different snapshots'],
   });
@@ -186,7 +198,7 @@ test('diff of a file that is not a replay exits 1', async () => {
 });
 
 test('main prints exactly one stdout line and returns the exit code', async () => {
-  const paths = twoFiles(sample(), sample({ results: { 2: 17, 10: 9, 11: 'drop' } }));
+  const paths = twoFiles(sample(), sample({ results: { 2: 17, 10: 9, 11: 'drop' }, ...onC2 }));
   const out: string[] = [];
   const err: string[] = [];
   const code = await main(['diff', '--before', paths.before, '--after', paths.after], deps(), {
@@ -194,7 +206,7 @@ test('main prints exactly one stdout line and returns the exit code', async () =
   });
   expect({ code, out, err }).toEqual({
     code: 3,
-    out: ['{"compared":3,"changed":1,"onlyInBefore":0,"onlyInAfter":0}'],
+    out: ['{"before":"1111111","after":"2222222","dirty":false,"compared":3,"changed":1,"onlyInBefore":0,"onlyInAfter":0}'],
     err: ['changed 10: null -> 9'],
   });
 });
@@ -203,4 +215,51 @@ test('writeFileAtomic leaves no temporary file behind', () => {
   const dir = scratch();
   writeFileAtomic(join(dir, 'f.json'), 'x\n');
   expect([readFileSync(join(dir, 'f.json'), 'utf8'), existsSync(join(dir, 'f.json.tmp'))]).toEqual(['x\n', false]);
+});
+
+test('links on a dirty tree still writes the file and warns on stderr', async () => {
+  const out = join(scratch(), 'replay.json');
+  const outcome = await runCli(['links', '--snapshot', 's.db', '--out', out], deps({
+    replay: async () => sample({ codeRevision: { commit: C1, dirty: true } }),
+  }));
+  expect([outcome.exitCode, outcome.stderr, existsSync(out)]).toEqual([0, [DIRTY_WARNING], true]);
+});
+
+test('diff of two files from one commit exits 1 with the refusal', async () => {
+  const paths = twoFiles(sample(), sample({ results: { 2: 99 } }));
+  expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
+    exitCode: 1, stdout: null,
+    stderr: ['Error: replay: both files were produced by the same commit 1111111'],
+  });
+});
+
+test('diff of one commit with a dirty file compares, reports dirty and warns', async () => {
+  const paths = twoFiles(sample(), sample({ codeRevision: { commit: C1, dirty: true }, results: { 2: 99, 10: null, 11: 'drop' } }));
+  expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
+    exitCode: 3,
+    stdout: '{"before":"1111111","after":"1111111","dirty":true,"compared":3,"changed":1,"onlyInBefore":0,"onlyInAfter":0}',
+    stderr: [DIFF_DIRTY_WARNING, 'changed 2: 17 -> 99'],
+  });
+});
+
+test('diff against a file without a revision says unknown and warns', async () => {
+  const { codeRevision: _omitted, ...old } = sample();
+  const paths = twoFiles(old, sample());
+  expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
+    exitCode: 0,
+    stdout: '{"before":"unknown","after":"1111111","dirty":false,"compared":3,"changed":0,"onlyInBefore":0,"onlyInAfter":0}',
+    stderr: [NO_REVISION_WARNING],
+  });
+});
+
+test.each([
+  ['a revision that is not an object', 'x'],
+  ['a commit that is not 40 hex', { commit: 'abc', dirty: false }],
+  ['a dirty flag that is not a boolean', { commit: C1, dirty: 'no' }],
+  ['a null revision', null],
+])('diff rejects a file with %s as not a replay', async (_name, codeRevision) => {
+  const paths = twoFiles(sample(), { ...sample(), ...onC2, codeRevision });
+  expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
+    exitCode: 1, stdout: null, stderr: [`Error: replay: ${paths.after} is not a replay:links file`],
+  });
 });

@@ -14,9 +14,9 @@ const BEER_101: HydratedBeer = { ...RESULTS[0], beer_slug: 'pinta-atak-chmielu',
 const completed = (value: unknown): SkillResult => ({ state: 'TASK_STATE_COMPLETED', message: 'done', data: [value], files: [] });
 const LEFT = { search: 41, adjudicate: 130 };
 
-function recording(result: SkillResult) {
+function recording(result: SkillResult, opts?: Parameters<typeof createRemoteSearch>[1]) {
   const payloads: Record<string, unknown>[] = [];
-  const search = createRemoteSearch(async (payload) => { payloads.push(payload); return result; });
+  const search = createRemoteSearch(async (payload) => { payloads.push(payload); return result; }, opts);
   return { search, payloads };
 }
 
@@ -128,4 +128,62 @@ test('lookupBeer with a refusing remote search answers transient', async () => {
   });
   const outcome = await lookupBeer({ brewery: 'Pinta', name: 'Atak Chmielu', search });
   expect(outcome).toEqual({ kind: 'transient', error: new Error('data-agent: search refused: budget_exhausted') });
+});
+
+describe('onBudget', () => {
+  const seen = () => {
+    const budgets: { search: number; adjudicate: number }[] = [];
+    return { budgets, onBudget: (b: { search: number; adjudicate: number }) => { budgets.push(b); } };
+  };
+
+  test('is told the remaining budget of a completed search, once', async () => {
+    const { budgets, onBudget } = seen();
+    const { search } = recording(completed({ results: RESULTS, budgetRemaining: LEFT }), { onBudget });
+    await search.search('pinta');
+    expect(budgets).toEqual([LEFT]);
+  });
+
+  test('is told the remaining budget of a completed hydrate, once', async () => {
+    const { budgets, onBudget } = seen();
+    const { search } = recording(completed({ beers: [[101, BEER_101]], budgetRemaining: LEFT }), { onBudget });
+    await search.hydrateByBid([101]);
+    expect(budgets).toEqual([LEFT]);
+  });
+
+  test.each([
+    ['search', completed({ results: RESULTS }), (s: ReturnType<typeof createRemoteSearch>) => s.search('pinta')],
+    ['hydrate', completed({ beers: [] }), (s: ReturnType<typeof createRemoteSearch>) => s.hydrateByBid([101])],
+  ])('is not called when the %s answer has no budgetRemaining', async (_op, result, act) => {
+    const { budgets, onBudget } = seen();
+    await act(recording(result, { onBudget }).search);
+    expect(budgets).toEqual([]);
+  });
+
+  test('is not called for a hydrate with no bids (no call is made)', async () => {
+    const { budgets, onBudget } = seen();
+    await recording(completed({ beers: [], budgetRemaining: LEFT }), { onBudget }).search.hydrateByBid([]);
+    expect(budgets).toEqual([]);
+  });
+
+  test.each([
+    ['a refusal', { state: 'TASK_STATE_REJECTED', message: 'refused', data: [], files: [], refusal: 'budget_exhausted' } as SkillResult],
+    ['a failed task', { state: 'TASK_STATE_FAILED', message: 'failed', data: [], files: [] } as SkillResult],
+    ['a malformed answer', completed({ results: 'none', budgetRemaining: LEFT })],
+  ])('is not called for %s', async (_label, result) => {
+    const { budgets, onBudget } = seen();
+    await recording(result, { onBudget }).search.search('pinta').catch(() => undefined);
+    expect(budgets).toEqual([]);
+  });
+
+  test('a throwing onBudget does not turn a completed search into a failure', async () => {
+    const onBudget = () => { throw new Error('observer bug'); };
+    const { search } = recording(completed({ results: RESULTS, budgetRemaining: LEFT }), { onBudget });
+    expect(await search.search('pinta')).toEqual(RESULTS);
+  });
+
+  test('a throwing onBudget does not fail a hydrate either', async () => {
+    const onBudget = () => { throw new Error('observer bug'); };
+    const { search } = recording(completed({ beers: [[101, BEER_101]], budgetRemaining: LEFT }), { onBudget });
+    expect(await search.hydrateByBid([101])).toEqual(new Map([[101, BEER_101]]));
+  });
 });
