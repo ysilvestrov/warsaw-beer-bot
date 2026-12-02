@@ -139,6 +139,9 @@ against an unrelated issue's close.
 Leave `review_class` alone while remapping. The class says what kind of defect this is; the issue
 number says who fixes it. Changing both at once is how a verdict loses its evidence.
 
+The autonomous agent that fixes and decomposes these issues follows `docs/agent/triage-fixer.md`;
+at stage 2 it does not remap rows, it only proposes the split in a comment.
+
 ---
 
 Adjudicating an issue's rows
