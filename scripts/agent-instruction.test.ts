@@ -20,27 +20,25 @@ function secondCell(label: string): string {
   return rows[0].split('|')[2].trim();
 }
 
-test('the refusal table covers exactly the refusal reasons the client knows', () => {
-  expect(Object.keys(REFUSAL_EXIT_CODES).sort()).toEqual(
-    ['budget_exhausted', 'busy', 'canary_failed', 'circuit_open', 'invalid_input', 'unknown'],
-  );
-});
+// Driven by the code's own tables: a new refusal reason or a new `deployed` outcome fails here until
+// the instruction has its row. The labels of the `deployed` rows are a Record over the code's keys,
+// so a new key without a label fails the typecheck.
+const deployedLabels: Record<keyof typeof DEPLOYED_EXIT_CODES, string> = {
+  NOT_DEPLOYED: '`deployed`: не задеплоєно',
+  NOT_PROVEN: '`deployed`: не доведено',
+  NOT_SETTLED: '`deployed`: не устоялося',
+};
 
-test('the refusal table covers exactly the outcomes of deployed outside 0', () => {
-  expect(Object.keys(DEPLOYED_EXIT_CODES).sort()).toEqual(['NOT_DEPLOYED', 'NOT_PROVEN', 'NOT_SETTLED']);
-});
+test.each(Object.entries(REFUSAL_EXIT_CODES).map(([reason, code]) => [`\`${reason}\``, code] as const))(
+  'the instruction gives the refusal row %s exit code %i',
+  (label, code) => {
+    expect(secondCell(label)).toBe(String(code));
+  },
+);
 
-test.each([
-  ['`invalid_input`', REFUSAL_EXIT_CODES.invalid_input],
-  ['`busy`', REFUSAL_EXIT_CODES.busy],
-  ['`circuit_open`', REFUSAL_EXIT_CODES.circuit_open],
-  ['`budget_exhausted`', REFUSAL_EXIT_CODES.budget_exhausted],
-  ['`canary_failed`', REFUSAL_EXIT_CODES.canary_failed],
-  ['`unknown`', REFUSAL_EXIT_CODES.unknown],
-  ['`deployed`: не задеплоєно', DEPLOYED_EXIT_CODES.NOT_DEPLOYED],
-  ['`deployed`: не доведено', DEPLOYED_EXIT_CODES.NOT_PROVEN],
-  ['`deployed`: не устоялося', DEPLOYED_EXIT_CODES.NOT_SETTLED],
-])('the instruction gives the row %s exit code %i', (label, code) => {
+test.each(
+  (Object.keys(DEPLOYED_EXIT_CODES) as (keyof typeof DEPLOYED_EXIT_CODES)[]).map((key) => [deployedLabels[key], DEPLOYED_EXIT_CODES[key]] as const),
+)('the instruction gives the row %s exit code %i', (label, code) => {
   expect(secondCell(label)).toBe(String(code));
 });
 
@@ -65,7 +63,7 @@ test('the instruction names exactly the three agent labels', () => {
 });
 
 test('the instruction never writes a closing keyword the GitHub way', () => {
-  expect(instruction).not.toContain('Closes #');
+  expect(instruction).not.toMatch(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#/i);
 });
 
 test('the PR template references the issue on a line of its own', () => {
