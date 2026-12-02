@@ -32,6 +32,8 @@ function rig() {
   const sudoLog = join(bin, 'sudo.log');
   executable(join(bin, 'sudo'), `echo "$*" >> "${sudoLog}"`);
   executable(join(bin, 'journalctl'), 'exit 0');
+  // deploy.sh asks `systemctl cat wbb-data-agent.service`; never the host's real systemctl.
+  executable(join(bin, 'systemctl'), 'exit 1');
   const stateHome = makeTempDirectory('wbb-ancestry-state-');
   mkdirSync(join(stateHome, 'wbb-autodeploy'));
   const state = join(stateHome, 'wbb-autodeploy/state.env');

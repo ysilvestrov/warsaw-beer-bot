@@ -1,0 +1,40 @@
+# wbb-data-agent — the triage fixer's data-side service (src/data-agent/).
+#
+# A SEPARATE process under its own OS user: if it crashes or never starts, the bot does not notice
+# (no Requires=/PartOf=/BindsTo= in either direction; After= only orders the start).
+# READ-ONLY on the bot's database: ProtectSystem=strict leaves only its StateDirectory writable,
+# ReadOnlyPaths= repeats it for /var/lib/warsaw-beer-bot, and the user owns nothing there.
+# SINGLE INSTANCE: the daily budget in the state directory is correct only while exactly one process
+# uses it — never start a second copy (by hand or under another unit) on /var/lib/wbb-data-agent.
+# Installed once by deploy/install-data-agent.sh; deploy/deploy.sh restarts it after the bot.
+
+[Unit]
+Description=Warsaw Beer Bot data-agent (read-only triage data service)
+Wants=network-online.target
+After=network-online.target warsaw-beer-bot.service
+
+[Service]
+Type=simple
+User=wbb-data-agent
+Group=wbb-data-agent
+WorkingDirectory=/opt/warsaw-beer-bot
+EnvironmentFile=/etc/warsaw-beer-bot/data-agent.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/warsaw-beer-bot/dist/data-agent/index.js
+StateDirectory=wbb-data-agent
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+# The service closes its listener and, after a 5 s grace (SHUTDOWN_GRACE_MS), every open stream;
+# this cap is the backstop so a stuck process cannot drag every redeploy.
+TimeoutStopSec=20
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/var/lib/warsaw-beer-bot
+
+[Install]
+WantedBy=multi-user.target

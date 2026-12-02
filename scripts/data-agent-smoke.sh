@@ -1,0 +1,360 @@
+#!/usr/bin/env bash
+# Host smoke test for wbb-data-agent, run by a human AFTER deploy/install-data-agent.sh.
+#
+# Run from the operator's checkout, as the operator (it calls sudo itself, per step):
+#
+#   bash scripts/data-agent-smoke.sh [--issue <n>] [--with-hydrate] [--adjudicate]
+#
+# One line per check: `ok   <name>` or `FAIL <name>: <reason>` (`skip <name>: ...` for an optional
+# check not asked for). Exit 0 only when every check that ran passed; a failing check never stops
+# the ones after it.
+#
+# What it never does: start, stop or restart any unit, start a second instance of the service, write
+# to the bot's database (read-only checks only; the write check is `test -w`, not a write), print the
+# token (it is read from the env file via `sudo -u wbb-data-agent` into a variable and reaches the
+# CLI through the environment, never through a command line), or delete anything: its temporary
+# files stay in the mktemp directory it names at the end.
+#
+# Spending: `search` (and `hydrate` with --with-hydrate) take one search slot each from today's
+# budget. --issue <n> adds `closeout` and an empty-page `adjudicate` (spends nothing, which it
+# checks). Only --adjudicate (needs --issue) runs a real `adjudicate` page: it spends budget and
+# leaves a verdict file that a human must then apply or discard.
+#
+# WBB_HOST_ROOT is for tests only: every host file path is taken under it.
+set -euo pipefail
+
+usage() {
+  echo "usage: bash scripts/data-agent-smoke.sh [--issue <n>] [--with-hydrate] [--adjudicate]" >&2
+  echo "  --adjudicate needs --issue: it runs one real adjudicate page (spends budget, leaves a verdict file)" >&2
+  exit 2
+}
+
+ISSUE=""
+WITH_HYDRATE=0
+ADJUDICATE=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --issue)
+      [ "$#" -ge 2 ] || usage
+      case "$2" in '' | *[!0-9]* | 0*) usage ;; esac
+      ISSUE=$2
+      shift 2
+      ;;
+    --with-hydrate) WITH_HYDRATE=1; shift ;;
+    --adjudicate) ADJUDICATE=1; shift ;;
+    *) usage ;;
+  esac
+done
+if [ "$ADJUDICATE" -eq 1 ] && [ -z "$ISSUE" ]; then usage; fi
+
+cd "$(dirname "$0")/.."
+
+R="${WBB_HOST_ROOT:-}"
+UNIT=wbb-data-agent
+SVC_USER=wbb-data-agent
+ENV_FILE=/etc/warsaw-beer-bot/data-agent.env
+STATE_DIR=/var/lib/wbb-data-agent
+BUDGET_FILE=$STATE_DIR/search-budget.json
+BOT_DB=/var/lib/warsaw-beer-bot/bot.db
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/wbb-data-agent-smoke.XXXXXX")
+FAILED=0
+REASON=""
+
+# Runs one check function; it returns non-zero with REASON set to fail.
+check() {
+  local name=$1
+  REASON=""
+  if "$2"; then
+    printf 'ok   %s\n' "$name"
+  else
+    printf 'FAIL %s: %s\n' "$name" "${REASON:-failed}"
+    FAILED=$((FAILED + 1))
+  fi
+}
+
+skip() { printf 'skip %s: %s\n' "$1" "$2"; }
+
+as_service() { sudo -u "$SVC_USER" "$@"; }
+
+# The data-agent CLI against the PUBLIC URL (the client sends the token to that origin only).
+# stdout -> $WORK/<name>.out, stderr -> $WORK/<name>.err; the exit code is returned.
+cli() {
+  local name=$1
+  shift
+  DATA_AGENT_URL="$PUBLIC_URL" DATA_AGENT_TOKEN="$TOKEN" \
+    npm run -s data-agent -- "$@" > "$WORK/$name.out" 2> "$WORK/$name.err"
+}
+
+# A field of the JSON document on stdin by a dotted path (`counts.replayed`, `results.0.bid`);
+# a missing field or null prints nothing. Fails when stdin is not JSON.
+json_field() {
+  node -e '
+    let v = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    for (const k of process.argv[1].split(".")) v = v === null || v === undefined ? undefined : v[k];
+    process.stdout.write(v === null || v === undefined ? "" : String(v));' "$1"
+}
+
+# The skill ids of an agent card on stdin, sorted and comma-joined.
+card_skills() {
+  node -e '
+    const card = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    process.stdout.write(card.skills.map((s) => s.id).sort().join(","));'
+}
+
+http_code() { curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$@" 2>/dev/null || true; }
+
+# The budget file as the service user sees it ("" when it does not exist yet). Fails when unreadable.
+budget_text() {
+  if as_service test -e "$R$BUDGET_FILE"; then
+    as_service cat "$R$BUDGET_FILE"
+  fi
+}
+
+# Today's (UTC) used.search from budget text on stdin; a missing file or an older day counts 0.
+used_search() {
+  node -e '
+    const t = require("fs").readFileSync(0, "utf8");
+    if (t === "") { process.stdout.write("0"); process.exit(0); }
+    const s = JSON.parse(t);
+    process.stdout.write(String(s.day === new Date().toISOString().slice(0, 10) ? s.used.search : 0));'
+}
+
+ENV_TEXT=""
+PORT=3100
+PUBLIC_URL=""
+TOKEN=""
+SNAPSHOT=""
+FIRST_BID=""
+
+# The value of KEY in ENV_TEXT, one level of quotes removed (builtins only: the token never leaves bash).
+env_value() {
+  local line value=""
+  while IFS= read -r line; do
+    case "$line" in
+      "$1="*) value=${line#"$1="} ;;
+    esac
+  done <<< "$ENV_TEXT"
+  case "$value" in
+    \"*\") value=${value#\"}; value=${value%\"} ;;
+    \'*\') value=${value#\'}; value=${value%\'} ;;
+  esac
+  printf '%s' "$value"
+}
+
+check_unit_active() {
+  systemctl is-active --quiet "$UNIT" && return 0
+  REASON="systemctl is-active $UNIT is not 'active' — see: journalctl -u $UNIT -n 50"
+  return 1
+}
+
+check_single_instance() {
+  local n
+  n=$(pgrep -fc 'data-agent/index\.[jt]s' || true)
+  [ "$n" = 1 ] && return 0
+  REASON="expected exactly 1 data-agent process, found ${n:-0} — the budget is correct only with one instance on $STATE_DIR"
+  return 1
+}
+
+check_env_file() {
+  if ! ENV_TEXT=$(as_service cat "$R$ENV_FILE" 2>/dev/null); then
+    REASON="sudo -u $SVC_USER cannot read $ENV_FILE (it must be owned by $SVC_USER, mode 600)"
+    return 1
+  fi
+  local port
+  port=$(env_value DATA_AGENT_PORT)
+  PORT=${port:-3100}
+  PUBLIC_URL=$(env_value DATA_AGENT_PUBLIC_URL)
+  TOKEN=$(env_value DATA_AGENT_TOKEN)
+  if [ -z "$TOKEN" ]; then REASON="DATA_AGENT_TOKEN is empty in $ENV_FILE"; return 1; fi
+  return 0
+}
+
+check_healthz() {
+  local code
+  code=$(http_code "http://127.0.0.1:$PORT/healthz")
+  [ "$code" = 200 ] && return 0
+  REASON="GET http://127.0.0.1:$PORT/healthz answered '${code}', expected 200"
+  return 1
+}
+
+check_auth_required() {
+  local code
+  code=$(http_code -X POST -H 'content-type: application/json' --data '{}' "http://127.0.0.1:$PORT/a2a/jsonrpc")
+  [ "$code" = 401 ] && return 0
+  REASON="POST /a2a/jsonrpc without a token answered '${code}', expected 401"
+  return 1
+}
+
+check_agent_card() {
+  local skills
+  if ! skills=$(curl -sS --max-time 10 "http://127.0.0.1:$PORT/.well-known/agent-card.json" 2>/dev/null \
+      | card_skills 2>/dev/null); then
+    REASON="no readable agent card at /.well-known/agent-card.json"
+    return 1
+  fi
+  [ "$skills" = "adjudicate,closeout,search,snapshot" ] && return 0
+  REASON="the card lists skills '$skills', expected 'adjudicate,closeout,search,snapshot'"
+  return 1
+}
+
+check_bot_db_read_only() {
+  # The read proves sudo and the path work, so a refused write below means "cannot write", not "sudo failed".
+  if ! as_service test -r "$R$BOT_DB"; then
+    REASON="$SVC_USER cannot even read $BOT_DB (or sudo -u $SVC_USER failed)"
+    return 1
+  fi
+  if as_service test -w "$R$BOT_DB"; then
+    REASON="$SVC_USER CAN write $BOT_DB — fix its ownership/mode before anything else"
+    return 1
+  fi
+  return 0
+}
+
+check_public_url() {
+  case "$PUBLIC_URL" in
+    https://*) ;;
+    *) REASON="DATA_AGENT_PUBLIC_URL is '${PUBLIC_URL}', expected an https:// origin"; return 1 ;;
+  esac
+  local code
+  code=$(http_code "$PUBLIC_URL/healthz")
+  [ "$code" = 200 ] && return 0
+  REASON="GET $PUBLIC_URL/healthz answered '${code}', expected 200 — the tunnel hostname (-> http://127.0.0.1:$PORT) is a human step in the Cloudflare dashboard"
+  return 1
+}
+
+check_snapshot() {
+  if ! cli snapshot snapshot --out "$WORK/snapshot.db"; then
+    REASON="data-agent snapshot failed (see $WORK/snapshot.err)"
+    return 1
+  fi
+  SNAPSHOT=$WORK/snapshot.db
+  return 0
+}
+
+check_snapshot_tables() {
+  if [ -z "$SNAPSHOT" ]; then REASON="no snapshot to inspect"; return 1; fi
+  local tables
+  if ! tables=$(sqlite3 -readonly "$SNAPSHOT" \
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('beers', 'checkins') ORDER BY name" 2>&1); then
+    REASON="$SNAPSHOT is not a readable SQLite database: $tables"
+    return 1
+  fi
+  [ "$tables" = beers ] && return 0
+  REASON="expected the table beers and no table checkins, found: '$(printf '%s' "$tables" | tr '\n' ' ')'"
+  return 1
+}
+
+check_replay_links() {
+  if [ -z "$SNAPSHOT" ]; then REASON="no snapshot to replay"; return 1; fi
+  if ! npm run -s replay:links -- --snapshot "$SNAPSHOT" --out "$WORK/links.json" \
+      > "$WORK/replay-links.out" 2> "$WORK/replay-links.err"; then
+    REASON="replay:links failed (see $WORK/replay-links.err)"
+    return 1
+  fi
+  local replayed
+  replayed=$(json_field counts.replayed < "$WORK/replay-links.out" 2>/dev/null || true)
+  case "$replayed" in '' | *[!0-9]* | 0) REASON="replay:links replayed '${replayed}', expected more than 0"; return 1 ;; esac
+  return 0
+}
+
+check_search_budget() {
+  local before after b a
+  if ! before=$(budget_text); then REASON="cannot read $BUDGET_FILE as $SVC_USER"; return 1; fi
+  if ! cli search search --query "Guinness Draught"; then
+    REASON="data-agent search failed (see $WORK/search.err)"
+    return 1
+  fi
+  FIRST_BID=$(json_field results.0.bid < "$WORK/search.out" 2>/dev/null || true)
+  if ! after=$(budget_text); then REASON="cannot read $BUDGET_FILE as $SVC_USER after the search"; return 1; fi
+  b=$(printf '%s' "$before" | used_search)
+  a=$(printf '%s' "$after" | used_search)
+  [ "$a" = $((b + 1)) ] && return 0
+  REASON="used.search went $b -> $a, expected +1 (if this ran across UTC midnight, run it again)"
+  return 1
+}
+
+check_hydrate() {
+  case "$FIRST_BID" in
+    '' | *[!0-9]*) REASON="the search found no bid to hydrate"; return 1 ;;
+  esac
+  cli hydrate hydrate --bids "$FIRST_BID" && return 0
+  REASON="data-agent hydrate --bids $FIRST_BID failed (see $WORK/hydrate.err)"
+  return 1
+}
+
+check_closeout() {
+  cli closeout closeout --issue "$ISSUE" && return 0
+  REASON="data-agent closeout --issue $ISSUE failed (see $WORK/closeout.err)"
+  return 1
+}
+
+check_adjudicate_empty() {
+  local before after rows
+  if ! before=$(budget_text); then REASON="cannot read $BUDGET_FILE as $SVC_USER"; return 1; fi
+  if ! cli adjudicate-empty adjudicate --issue "$ISSUE" --after-beer-id 999999999; then
+    REASON="data-agent adjudicate (empty page) failed (see $WORK/adjudicate-empty.err)"
+    return 1
+  fi
+  rows=$(json_field rowsTotal < "$WORK/adjudicate-empty.out" 2>/dev/null || true)
+  if [ "$rows" != 0 ]; then REASON="an empty page answered rowsTotal '${rows}', expected 0"; return 1; fi
+  if ! after=$(budget_text); then REASON="cannot read $BUDGET_FILE as $SVC_USER after the call"; return 1; fi
+  [ "$before" = "$after" ] && return 0
+  REASON="an empty page changed $BUDGET_FILE — it must spend nothing"
+  return 1
+}
+
+check_adjudicate() {
+  local id mode
+  if ! cli adjudicate adjudicate --issue "$ISSUE" --limit 1; then
+    REASON="data-agent adjudicate --issue $ISSUE --limit 1 failed (see $WORK/adjudicate.err)"
+    return 1
+  fi
+  id=$(json_field verdictId < "$WORK/adjudicate.out" 2>/dev/null || true)
+  case "$id" in
+    '') REASON="no verdict file was written (an empty page?): $(cat "$WORK/adjudicate.out")"; return 1 ;;
+    *[!A-Za-z0-9-]*) REASON="unexpected verdictId '$id'"; return 1 ;;
+  esac
+  mode=$(as_service stat -c %a "$R$STATE_DIR/verdicts/$id.json" 2>/dev/null || true)
+  if [ "$mode" != 600 ]; then REASON="verdict file $STATE_DIR/verdicts/$id.json has mode '${mode}', expected 600"; return 1; fi
+  echo "     verdict file: $STATE_DIR/verdicts/$id.json — a human must now apply it or discard it (docs/data-agent.md)"
+  return 0
+}
+
+check unit-active check_unit_active
+check single-instance check_single_instance
+check env-file check_env_file
+check healthz check_healthz
+check auth-required check_auth_required
+check agent-card check_agent_card
+check bot-db-read-only check_bot_db_read_only
+check public-url check_public_url
+check snapshot check_snapshot
+check snapshot-tables check_snapshot_tables
+check replay-links check_replay_links
+check search-budget check_search_budget
+if [ "$WITH_HYDRATE" -eq 1 ]; then check hydrate check_hydrate; else skip hydrate "pass --with-hydrate (spends one search slot)"; fi
+if [ -n "$ISSUE" ]; then
+  check closeout check_closeout
+  check adjudicate-empty check_adjudicate_empty
+else
+  skip closeout "pass --issue <n>"
+  skip adjudicate-empty "pass --issue <n>"
+fi
+if [ "$ADJUDICATE" -eq 1 ]; then
+  echo "note: --adjudicate runs one real adjudicate page for issue #$ISSUE: it SPENDS search budget and leaves a verdict file a human must apply or discard"
+  check adjudicate check_adjudicate
+else
+  skip adjudicate "pass --adjudicate with --issue <n> (spends budget, leaves a verdict file)"
+fi
+
+echo "not checked here (it would need the bot stopped): the data-agent starting while the bot is stopped."
+echo "  In a maintenance window: sudo systemctl stop warsaw-beer-bot; sudo systemctl restart $UNIT;"
+echo "  systemctl is-active $UNIT; curl -s http://127.0.0.1:$PORT/healthz; sudo systemctl start warsaw-beer-bot"
+echo "temporary files (left in place): $WORK"
+if [ "$FAILED" -eq 0 ]; then
+  echo "all checks passed"
+  exit 0
+fi
+echo "$FAILED check(s) failed"
+exit 1

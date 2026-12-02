@@ -27,6 +27,13 @@ const TABLE_COMMON: Array<[string, boolean]> = [
   ['deploy/trial-migrate.cjs', true],
   ['scripts/ops/host_patch_collect.py', true],
   ['scripts/ops/reboot_request.py', true],
+  // wbb-data-agent (triage fixer): unit, sudoers rule and installer are human steps by the existing
+  // patterns; the env example is a template the human copies, and changing it changes nothing on the host.
+  ['deploy/wbb-data-agent.service', true],
+  ['deploy/sudoers.d/wbb-data-agent', true],
+  ['deploy/install-data-agent.sh', true],
+  ['deploy/data-agent.env.example', false],
+  ['scripts/data-agent-smoke.sh', false],
   ['deploy/warsaw-beer-bot.service', false],
   ['deploy/deploy.sh', false],
   ['deploy/record-deployed.sh', false],

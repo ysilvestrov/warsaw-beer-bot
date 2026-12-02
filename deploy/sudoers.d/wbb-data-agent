@@ -1,0 +1,13 @@
+# /etc/sudoers.d/wbb-data-agent
+#
+# Lets the operator user (default: ysi) restart wbb-data-agent without a password prompt — exactly the
+# one command deploy/deploy.sh runs after restarting the bot (`sudo -n systemctl restart wbb-data-agent`).
+# Nothing else: install, enable, stop and start of this unit are human steps done with full sudo.
+# Installed by deploy/install-data-agent.sh, which checks it with `visudo -cf` before the rename; by hand:
+#
+#   sudo visudo -cf deploy/sudoers.d/wbb-data-agent
+#   sudo install -m 0440 -o root -g root deploy/sudoers.d/wbb-data-agent /etc/sudoers.d/wbb-data-agent
+#
+# If the operator user is not `ysi`, change `ysi` below to match.
+
+ysi ALL=(root) NOPASSWD: /usr/bin/systemctl restart wbb-data-agent

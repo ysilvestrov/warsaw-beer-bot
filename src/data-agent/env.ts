@@ -37,6 +37,9 @@ const Schema = z.object({
 
 export type DataAgentEnv = z.infer<typeof Schema>;
 
+/** The keys the schema reads, for checks that another file (deploy/data-agent.env.example) names them all. */
+export const DATA_AGENT_ENV_KEYS: readonly string[] = Object.keys(Schema.shape);
+
 export function loadDataAgentEnv(source: NodeJS.ProcessEnv = process.env): DataAgentEnv {
   return Schema.parse(source);
 }

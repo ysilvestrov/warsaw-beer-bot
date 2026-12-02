@@ -27,6 +27,8 @@ function rig(): Rig {
   executable(join(bin, 'sudo'), `echo "$*" >> "${sudoLog}"`);
   executable(join(bin, 'git'), 'case "$1" in rev-parse) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; esac');
   executable(join(bin, 'journalctl'), 'exit 0');
+  // deploy.sh asks `systemctl cat wbb-data-agent.service`; never the host's real systemctl.
+  executable(join(bin, 'systemctl'), 'exit 1');
   const state = makeTempDirectory('wbb-lock-state-');
   mkdirSync(join(state, 'wbb-autodeploy'), { recursive: true });
   return { source, state, lock: join(state, 'wbb-autodeploy', 'lock'), sudoLog, bin };

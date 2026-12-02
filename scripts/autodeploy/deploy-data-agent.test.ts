@@ -1,0 +1,146 @@
+import { makeTempDirectory } from '../test-temp';
+import { describe, it, expect } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+/**
+ * deploy.sh restarts wbb-data-agent after the bot when its unit is installed, and a failure of
+ * that restart never changes the deploy's exit code. Everything privileged is a stub on PATH:
+ * `sudo` and `systemctl` append to one ordered log, so the order of the two restarts is visible.
+ */
+const REPO_ROOT = resolve(__dirname, '../..');
+
+function executable(path: string, body: string): void {
+  writeFileSync(path, `#!/usr/bin/env bash\n${body}\n`);
+  chmodSync(path, 0o755);
+}
+
+interface Rig { source: string; state: string; log: string; bin: string }
+
+function rig(): Rig {
+  const source = makeTempDirectory('wbb-agent-deploy-src-');
+  cpSync(join(REPO_ROOT, 'deploy'), join(source, 'deploy'), { recursive: true });
+  executable(join(source, 'deploy/record-deployed.sh'), 'exit 0');
+  const bin = makeTempDirectory('wbb-agent-deploy-bin-');
+  const log = join(bin, 'calls.log');
+  writeFileSync(log, '');
+  executable(join(bin, 'sudo'), [
+    'echo "sudo $*" >> "$CALL_LOG"',
+    'case "$*" in',
+    '  "systemctl restart warsaw-beer-bot") exit "$BOT_RESTART_EXIT" ;;',
+    '  "-n systemctl restart wbb-data-agent") exit "$AGENT_RESTART_EXIT" ;;',
+    'esac',
+  ].join('\n'));
+  executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_CAT_EXIT"');
+  executable(join(bin, 'git'), 'case "$1" in rev-parse) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; esac');
+  executable(join(bin, 'journalctl'), 'exit 0');
+  return { source, state: makeTempDirectory('wbb-agent-deploy-state-'), log, bin };
+}
+
+function deploy(r: Rig, stub: { unitInstalled: boolean; botRestartExit?: number; agentRestartExit?: number }) {
+  const res = spawnSync('bash', ['deploy/deploy.sh'], {
+    cwd: r.source,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${r.bin}:${process.env.PATH ?? ''}`,
+      XDG_STATE_HOME: r.state,
+      CALL_LOG: r.log,
+      UNIT_CAT_EXIT: stub.unitInstalled ? '0' : '1',
+      BOT_RESTART_EXIT: String(stub.botRestartExit ?? 0),
+      AGENT_RESTART_EXIT: String(stub.agentRestartExit ?? 0),
+    },
+  });
+  const calls = readFileSync(r.log, 'utf8').split('\n').filter((l) => l !== '');
+  return { code: res.status, stderr: res.stderr, calls };
+}
+
+/** The calls from the bot's restart on: what this step adds is visible against its anchor. */
+const fromBotRestart = (calls: string[]) => calls.slice(calls.indexOf('sudo systemctl restart warsaw-beer-bot'));
+
+const WARNING = 'WARNING: wbb-data-agent.service did not restart (sudo -n systemctl restart wbb-data-agent failed). '
+  + 'The bot\'s deploy is unaffected; the data-agent may be down or still running the previous code. '
+  + 'Check: journalctl -u wbb-data-agent -n 50\n';
+
+describe('deploy.sh and wbb-data-agent', () => {
+  it('restarts the data-agent once, right after the bot, when its unit is installed', () => {
+    const res = deploy(rig(), { unitInstalled: true });
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe('');
+    expect(fromBotRestart(res.calls)).toEqual([
+      'sudo systemctl restart warsaw-beer-bot',
+      'systemctl cat wbb-data-agent.service',
+      'sudo -n systemctl restart wbb-data-agent',
+    ]);
+  });
+
+  it('skips it silently when the unit is not installed', () => {
+    const res = deploy(rig(), { unitInstalled: false });
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe('');
+    expect(fromBotRestart(res.calls)).toEqual([
+      'sudo systemctl restart warsaw-beer-bot',
+      'systemctl cat wbb-data-agent.service',
+    ]);
+  });
+
+  it('a failed data-agent restart warns on stderr and leaves the deploy\'s exit code at 0', () => {
+    const res = deploy(rig(), { unitInstalled: true, agentRestartExit: 1 });
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe(WARNING);
+  });
+
+  it('a failed bot restart still fails the deploy with its own code, before the data-agent is looked at', () => {
+    const res = deploy(rig(), { unitInstalled: true, botRestartExit: 7 });
+    expect(res.code).toBe(7);
+    expect(fromBotRestart(res.calls)).toEqual(['sudo systemctl restart warsaw-beer-bot']);
+  });
+});
+
+/** `Key=value` lines of one [Section] of a unit file, comments and blank lines dropped. */
+function unitSection(text: string, section: string): string[] {
+  const out: string[] = [];
+  let current = '';
+  for (const line of text.split('\n')) {
+    const header = /^\[(.+)\]$/.exec(line);
+    if (header) current = header[1];
+    else if (current === section && line !== '' && !line.startsWith('#')) out.push(line);
+  }
+  return out;
+}
+
+describe('the wbb-data-agent unit and its sudoers rule', () => {
+  const unit = readFileSync(join(REPO_ROOT, 'deploy/wbb-data-agent.service'), 'utf8');
+
+  it('orders itself after the bot without depending on it (no Requires/PartOf/BindsTo either way)', () => {
+    expect(unitSection(unit, 'Unit')).toEqual([
+      'Description=Warsaw Beer Bot data-agent (read-only triage data service)',
+      'Wants=network-online.target',
+      'After=network-online.target warsaw-beer-bot.service',
+    ]);
+    expect(readFileSync(join(REPO_ROOT, 'deploy/warsaw-beer-bot.service'), 'utf8')).not.toContain('wbb-data-agent');
+  });
+
+  it('runs as its own user, read-only outside its state directory', () => {
+    const service = unitSection(unit, 'Service');
+    expect(service.filter((l) => /^(User|Group|StateDirectory|StateDirectoryMode|NoNewPrivileges|ProtectSystem|ProtectHome|PrivateTmp|ReadOnlyPaths|ReadWritePaths)=/.test(l)))
+      .toEqual([
+        'User=wbb-data-agent',
+        'Group=wbb-data-agent',
+        'StateDirectory=wbb-data-agent',
+        'StateDirectoryMode=0700',
+        'NoNewPrivileges=yes',
+        'ProtectSystem=strict',
+        'ProtectHome=yes',
+        'PrivateTmp=yes',
+        'ReadOnlyPaths=/var/lib/warsaw-beer-bot',
+      ]);
+  });
+
+  it('the sudoers file grants exactly the restart deploy.sh runs, nothing else', () => {
+    const rules = readFileSync(join(REPO_ROOT, 'deploy/sudoers.d/wbb-data-agent'), 'utf8')
+      .split('\n').filter((l) => l !== '' && !l.startsWith('#'));
+    expect(rules).toEqual(['ysi ALL=(root) NOPASSWD: /usr/bin/systemctl restart wbb-data-agent']);
+  });
+});
