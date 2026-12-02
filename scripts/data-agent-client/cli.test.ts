@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { DEPLOYED_EXIT_CODES, fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic, type DeployedDeps } from './cli';
-import type { ClientRefusal, SkillFile, SkillResult } from './client';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { readServiceRevision, type ClientRefusal, type SkillFile, type SkillResult } from './client';
 
 const USAGE = [
   'stdout is exactly one JSON line; use "npm run -s" so npm prints nothing of its own',
@@ -421,12 +423,27 @@ describe('deployed --contains', () => {
       .toEqual({ exitCode: 20, stdout: `{"revision":"${SHA}","contains":false}`, stderr: [] });
   });
 
-  test('an unknown revision is contains null, exit 21, and git is never asked', async () => {
+  const NO_REVISION = {
+    exitCode: 21, stdout: '{"revision":null,"contains":null}',
+    stderr: ['data-agent: the service names no code revision (an older service, a deploy from a dirty tree, or a failed REVISION write)'],
+  };
+
+  test('an explicit null revision is contains null, exit 21, one explanatory stderr line, and git is never asked', async () => {
     const r = rig({ revision: null }, {});
-    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
-      outcome: { exitCode: 21, stdout: '{"revision":null,"contains":null}', stderr: [] },
-      git: [],
+    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls })
+      .toEqual({ outcome: NO_REVISION, git: [] });
+  });
+
+  test('a /healthz without the revision field (the server deployed today) gives the same answer, read through the real client', async () => {
+    const server = createServer((_req, res) => { res.end('{"ok":true}'); });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const r = rig({ revision: SHA }, {});
+    const outcome = await runCommand(['deployed', '--contains', FIX], {
+      ...r.deps, deployed: { ...r.deps.deployed, health: () => readServiceRevision(base) },
     });
+    await new Promise<void>((resolve) => { server.close(() => resolve()); });
+    expect({ outcome, git: r.gitCalls }).toEqual({ outcome: NO_REVISION, git: [] });
   });
 
   test('git failing with "unknown revision" (exit 128) is contains null, exit 21, never false', async () => {
@@ -437,11 +454,14 @@ describe('deployed --contains', () => {
     });
   });
 
-  test('git that could not be started (no status) is contains null, exit 21', async () => {
-    const r = rig({ revision: SHA }, { ...SHALLOW_NO, [ANCESTOR]: { status: null } });
-    expect(await runCommand(['deployed', '--contains', FIX], r.deps)).toEqual({
-      exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`,
-      stderr: ['data-agent: git could not be started — is git installed?'],
+  test('git missing (the first git call has no status) is contains null, exit 21, and says so', async () => {
+    const r = rig({ revision: SHA }, { 'rev-parse --is-shallow-repository': { status: null } });
+    expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
+      outcome: {
+        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`,
+        stderr: ['data-agent: git could not be started — is git installed?'],
+      },
+      git: ['git rev-parse --is-shallow-repository'],
     });
   });
 
@@ -459,7 +479,10 @@ describe('deployed --contains', () => {
   test('a failing shallow check is not taken for "not shallow": exit 21, merge-base is not tried', async () => {
     const r = rig({ revision: SHA }, { 'rev-parse --is-shallow-repository': { status: 128 } });
     expect({ outcome: await runCommand(['deployed', '--contains', FIX], r.deps), git: r.gitCalls }).toEqual({
-      outcome: { exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`, stderr: [] },
+      outcome: {
+        exitCode: 21, stdout: `{"revision":"${SHA}","contains":null}`,
+        stderr: ['data-agent: git rev-parse failed (exit 128) — is this a git checkout?'],
+      },
       git: ['git rev-parse --is-shallow-repository'],
     });
   });

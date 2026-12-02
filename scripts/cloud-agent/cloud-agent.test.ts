@@ -246,7 +246,7 @@ describe('scripts/cloud-agent/gate.sh', () => {
 
 interface SetupRig { root: string; bin: string; log: string }
 
-function setupRig(opts: { python?: string[]; node24?: boolean; nodeV?: string } = {}): SetupRig {
+function setupRig(opts: { python?: string[]; node24?: boolean; nodeV?: string; logMkdir?: boolean } = {}): SetupRig {
   const root = makeTempDirectory('wbb-setup-root-');
   const bin = makeTempDirectory('wbb-setup-bin-');
   const log = join(bin, 'calls.log');
@@ -264,16 +264,18 @@ function setupRig(opts: { python?: string[]; node24?: boolean; nodeV?: string } 
     'if [ "$3" = -o ]; then echo tarball > "$4"; else echo "abc123  node-v24.1.0-linux-x64.tar.xz"; fi',
   ].join('\n'));
   executable(join(bin, 'tar'), 'echo "tar $*" >> "$CALL_LOG"');
-  executable(join(bin, 'sha256sum'), 'echo "sha256sum $*" >> "$CALL_LOG"\nexit 1');
+  executable(join(bin, 'sha256sum'), 'echo "sha256sum $*" >> "$CALL_LOG"\n# Read the pipe to its end: a stub that exits early makes the upstream printf die of SIGPIPE under pipefail.\ncat > /dev/null\nexit "${SHA_EXIT:-1}"');
+  // Opt-in: a logging mkdir that still creates the directory, so the call's exact arguments are visible.
+  if (opts.logMkdir) executable(join(bin, 'mkdir'), 'echo "mkdir $*" >> "$CALL_LOG"\nexec /bin/mkdir "$@"');
   executable(join(bin, 'useradd'), 'echo "useradd $*" >> "$CALL_LOG"\ntouch "$WBB_HOST_ROOT/.user-created"');
   executable(join(bin, 'id'), '[ -e "$WBB_HOST_ROOT/.user-created" ]');
   return { root, bin, log };
 }
 
-function setup(r: SetupRig, curlOk = false) {
+function setup(r: SetupRig, curlOk = false, shaExit = 1) {
   const res = spawnSync('bash', [SETUP], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${r.bin}:${process.env.PATH ?? ''}`, WBB_HOST_ROOT: r.root, CALL_LOG: r.log, CURL_OK: curlOk ? '1' : '0', TMPDIR: r.bin },
+    env: { ...process.env, PATH: `${r.bin}:${process.env.PATH ?? ''}`, WBB_HOST_ROOT: r.root, CALL_LOG: r.log, CURL_OK: curlOk ? '1' : '0', SHA_EXIT: String(shaExit), TMPDIR: r.bin },
   });
   const calls = readFileSync(r.log, 'utf8').split('\n').filter((l) => l !== '');
   return { code: res.status, stdout: res.stdout, stderr: res.stderr, calls };
@@ -343,6 +345,20 @@ describe('scripts/cloud-agent/setup.sh node 24', () => {
     expect(res.code).toBe(1);
     expect(res.calls.filter((c) => c.startsWith('tar'))).toEqual([]);
     expect(res.calls.filter((c) => c.startsWith('sha256sum'))).toEqual(['sha256sum -c -']);
+  });
+
+  test('a matching checksum extracts the tarball into /opt/node24 with exactly these arguments', () => {
+    const r = setupRig({ node24: false, logMkdir: true });
+    const res = setup(r, true, 0);
+    const downloaded = `${r.bin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/tmp\\.[A-Za-z0-9]+/node24\\.tar\\.xz`;
+    // The stub tar extracts nothing, so the script's last `node -v` fails; only the two calls are pinned.
+    expect({
+      mkdir: res.calls.filter((c) => c.startsWith('mkdir') && c.includes('node24')),
+      tar: res.calls.filter((c) => c.startsWith('tar')),
+    }).toEqual({
+      mkdir: [`mkdir -p ${r.root}/opt/node24`],
+      tar: [expect.stringMatching(new RegExp(`^tar -xJf ${downloaded} -C ${r.root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/opt/node24 --strip-components=1$`))],
+    });
   });
 
   test('an existing /opt/node24/bin/node that is not v24 is refused, nothing installed or extracted', () => {

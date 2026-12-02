@@ -241,8 +241,11 @@ npm run -s data-agent -- <команда> …
   Відповідь у stdout — один рядок `{"revision":…,"contains":…}`, а код виходу різнить три випадки (§5.3).
   «Не доведено» (21) — це будь-яка нездатність знати: сервіс не назвав ревізії, клон неглибокий,
   `git` не може порівняти (коміту чи ревізії немає локально, `git` не встановлено). Збій `git` ніколи не
-  читається як «ні». Для неглибокого клона stderr каже `data-agent: shallow clone — run git fetch
-  --unshallow`, для невдалого порівняння — `data-agent: git could not compare <commit> with <revision>
+  читається як «ні». Для сервісу без ревізії stderr каже `data-agent: the service names no code revision (an older service,
+  a deploy from a dirty tree, or a failed REVISION write)`, для неглибокого клона `data-agent: shallow
+  clone — run git fetch --unshallow`, для відсутнього `git` `data-agent: git could not be started — is
+  git installed?`, для збою `git rev-parse` `data-agent: git rev-parse failed (exit <n>) — is this a git
+  checkout?`, для невдалого порівняння — `data-agent: git could not compare <commit> with <revision>
   (exit <n>) — is the commit fetched?`. Недоступний `/healthz` — звичайний код 1.
 - **`adjudicate`.** Жива проба рядків issue **задеплоєним** кодом з канаркою з обох боків; файл
   вердиктів лишається на сервері, викликач отримує лише id і підсумок:
@@ -295,7 +298,7 @@ npm run -s data-agent -- <команда> …
 | `tally.already_marked` > 0 | ці рядки мають маркер `unrescued` і не пробувались; новий вердикт по них вимагає явного ре-арму |
 | у відповіді бракує поля, яке тут названо | розбіжність версій: не вважати виконаним; зупинитися й повідомити |
 | `search` 0, порожній `results` | не висновок про відсутність; для `hydrate`: відсутній bid — немає надійного запису, `null` — такого bid немає |
-| закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 21 → не закривати, залишити коментар (причину друкує stderr) |
+| закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 21 → не закривати, залишити коментар (причину друкує stderr: `the service names no code revision …`, `shallow clone — run git fetch --unshallow`, `git could not be started — is git installed?`, `git rev-parse failed (exit <n>) — is this a git checkout?` або `git could not compare <commit> with <revision> (exit <n>) — is the commit fetched?`) |
 | `closeout` 0 | закривати issue лише при `ready: true`; після закриття — `closeout` ще раз і опублікувати результат |
 | `closeout` 0, `rows: []` і `ready: true` | не закривати: `inspectOrphanIssue` каже «готово» і для порожнього набору рядків. Перевірити номер issue й мітку `orphan-triage`; коментар і `agent:needs-human` |
 | `adjudicate` 0, `verdictId` не null (стадії 1–2) | одразу передати людині `verdictId` і `probedAt`: вікно застосування — 4 години від `probedAt` (§7). Що застосовано, видно в `closeout`: рядок стає `rescued` або `blocked` з причиною `unrescued replay is not a closeout disposition` |
@@ -560,7 +563,7 @@ wbb-data-agent`, лише якщо юніт встановлено (`systemctl c
 test|typecheck|build]`; останній рядок stdout — `GATE: PASS` або `GATE: FAIL <ci|test|typecheck|build|preflight>`.
 Прогін триває 5–8 хвилин — запускати у фоні. Від root обгортка копіює все дерево разом із `.git` у
 теку під домом користувача `wbbagent` (нічого не видаляє): кожен такий прогін лишає копію з
-`node_modules` (~250 МБ), яку прибирає людина. Клон у хмарі неглибокий: `git fetch --unshallow`
+`node_modules` (~250 МБ). У хмарній пісочниці її ніхто не прибирає: вона зникає разом із сесією. Клон у хмарі неглибокий: `git fetch --unshallow`
 потрібен і для `deployed --contains`, і для `detent cross-review`.
 
 **Щоденний звіт** юніт поки не бачить: збій видно лише в попередженні деплою й у журналі.

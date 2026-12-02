@@ -283,6 +283,7 @@ const payloadFor = (args: Exclude<CliArgs, { command: 'usage' | 'deployed' }>): 
   }
 };
 
+const GIT_MISSING = 'data-agent: git could not be started — is git installed?';
 const SHALLOW_HINT = 'data-agent: shallow clone — run git fetch --unshallow';
 
 /**
@@ -296,16 +297,21 @@ async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandO
   const line = (contains: boolean | null) => JSON.stringify({ revision, contains });
   const notProven = (stderr: string[] = []): CommandOutcome =>
     ({ exitCode: DEPLOYED_EXIT_CODES.NOT_PROVEN, stdout: line(null), stderr });
-  if (revision === null) return notProven();
+  if (revision === null) {
+    return notProven(['data-agent: the service names no code revision (an older service, a deploy from a dirty tree, or a failed REVISION write)']);
+  }
   const shallow = deps.run('git', ['rev-parse', '--is-shallow-repository']);
-  if (shallow.status !== 0) return notProven();
+  // The first git call is where a missing git shows up, so the "not installed" line belongs here.
+  if (shallow.status === null) return notProven([GIT_MISSING]);
+  if (shallow.status !== 0) {
+    return notProven([`data-agent: git rev-parse failed (exit ${shallow.status}) — is this a git checkout?`]);
+  }
   if (shallow.stdout.trim() !== 'false') {
     return notProven(shallow.stdout.trim() === 'true' ? [SHALLOW_HINT] : []);
   }
   const { status } = deps.run('git', ['merge-base', '--is-ancestor', commit, revision]);
   if (status === 0) return { exitCode: 0, stdout: line(true), stderr: [] };
   if (status === 1) return { exitCode: DEPLOYED_EXIT_CODES.NOT_DEPLOYED, stdout: line(false), stderr: [] };
-  if (status === null) return notProven(['data-agent: git could not be started — is git installed?']);
   return notProven([`data-agent: git could not compare ${commit} with ${revision} (exit ${status}) — is the commit fetched?`]);
 }
 
