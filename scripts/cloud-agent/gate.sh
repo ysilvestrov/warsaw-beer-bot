@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# The repo's full gate in the configuration that was measured green in the cloud sandbox:
+# a non-root user with its own HOME, node 24 and python >= 3.12 first on PATH.
+#
+#   bash scripts/cloud-agent/gate.sh [--only test|typecheck|build]
+#
+# Runs `npm ci`, then `npm test`, `npm run typecheck`, `npm run build` (--only: `npm ci` plus that
+# one step). The last stdout line is `GATE: PASS` or `GATE: FAIL <step>` (`ci`, `test`, `typecheck`,
+# `build`, or `preflight` when a refusal below kept anything from running); the exit code is the
+# failing step's own code (0 on pass), 2 for usage, 3 for a refusal.
+#
+# As root (the cloud session) the suite is red for reasons that are not the code: deploy scripts
+# refuse root, and root's global git config differs. So as root this script copies the TRACKED tree
+# (working-tree edits included, .git and untracked files not) into a fresh directory under the gate
+# user's home, hands it to that user and runs itself there. It never deletes anything: the copy
+# stays, and `gate ran in <dir>` goes to stderr. Untracked files under src/, scripts/, deploy/ or
+# extension/ would silently not be tested, so as root they are refused (exit 3).
+#
+# Refuses (exit 3) when `node -v` is not v24.x or `python3 -V` is below 3.12: it never skips a gate.
+#
+# Test seams (the environment variables below are read once, here; nothing is ever sourced):
+#   WBB_GATE_USER, WBB_GATE_HOME, WBB_GATE_NODE_DIR, WBB_GATE_PYTHON_DIR
+set -euo pipefail
+
+GATE_USER="${WBB_GATE_USER:-wbbagent}"
+GATE_HOME="${WBB_GATE_HOME:-/home/$GATE_USER}"
+NODE_DIR="${WBB_GATE_NODE_DIR:-/opt/node24/bin}"
+PYTHON_DIR="${WBB_GATE_PYTHON_DIR:-/opt/wbb-python}"
+
+usage() {
+  echo "usage: bash scripts/cloud-agent/gate.sh [--only test|typecheck|build]" >&2
+  exit 2
+}
+
+ARGS=("$@")
+ONLY=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --only)
+      [ "$#" -ge 2 ] || usage
+      case "$2" in test | typecheck | build) ONLY=$2 ;; *) usage ;; esac
+      shift 2
+      ;;
+    *) usage ;;
+  esac
+done
+
+cd "$(dirname "$0")/../.."
+
+refuse() {
+  echo "gate: refusing to run: $1" >&2
+  echo "GATE: FAIL preflight"
+  exit 3
+}
+
+PATH="$PYTHON_DIR:$NODE_DIR:$PATH"
+export PATH
+
+if [ "$(id -u)" = 0 ]; then
+  untracked=$(git status --porcelain --untracked-files=all -- src scripts deploy extension | sed -n 's/^?? //p')
+  if [ -n "$untracked" ]; then
+    refuse "untracked files would not be tested (git add them first):"$'\n'"$untracked"
+  fi
+  dir=$(mktemp -d "$GATE_HOME/gate.XXXXXX")
+  git ls-files -z | rsync -a --from0 --files-from=- ./ "$dir"/
+  chown -R "$GATE_USER": "$dir"
+  rc=0
+  cd "$dir"
+  runuser -u "$GATE_USER" -- env "HOME=$GATE_HOME" "PATH=$PATH" bash scripts/cloud-agent/gate.sh ${ARGS[@]+"${ARGS[@]}"} || rc=$?
+  echo "gate ran in $dir" >&2
+  exit "$rc"
+fi
+
+node_v=$(node -v 2>/dev/null || true)
+case "$node_v" in v24.*) ;; *) refuse "node is '$node_v', need v24.x" ;; esac
+py_v=$(python3 -V 2>&1 || true)
+py_v=${py_v#Python }
+py_major=${py_v%%.*}
+py_rest=${py_v#*.}
+py_minor=${py_rest%%.*}
+case "$py_major.$py_minor" in
+  *[!0-9.]* | '' | . | .* | *.) refuse "python3 is '$py_v', need >= 3.12" ;;
+esac
+if [ "$py_major" -lt 3 ] || { [ "$py_major" -eq 3 ] && [ "$py_minor" -lt 12 ]; }; then
+  refuse "python3 is '$py_v', need >= 3.12"
+fi
+
+run_step() {
+  local name=$1
+  shift
+  local rc=0
+  "$@" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "GATE: FAIL $name"
+    exit "$rc"
+  fi
+}
+
+run_step ci npm ci
+if [ -z "$ONLY" ] || [ "$ONLY" = test ]; then run_step test npm test; fi
+if [ -z "$ONLY" ] || [ "$ONLY" = typecheck ]; then run_step typecheck npm run typecheck; fi
+if [ -z "$ONLY" ] || [ "$ONLY" = build ]; then run_step build npm run build; fi
+echo "GATE: PASS"

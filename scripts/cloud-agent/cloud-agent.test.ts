@@ -1,0 +1,281 @@
+import { makeTempDirectory } from '../test-temp';
+import { describe, expect, test } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+/**
+ * gate.sh and setup.sh run against stubs on PATH (node, python3, npm, id, runuser, chown) in a
+ * throwaway git repository, so the tests make no network calls and touch nothing on this host:
+ * which steps run in which order, the last stdout line, the exit code, the refusals (exit 3), the
+ * root re-exec as the gate user, and the setup script's refusal on the bot's host and idempotence.
+ */
+const GATE = resolve(__dirname, 'gate.sh');
+const SETUP = resolve(__dirname, 'setup.sh');
+
+function executable(path: string, body: string): void {
+  writeFileSync(path, `#!/usr/bin/env bash\n${body}\n`);
+  chmodSync(path, 0o755);
+}
+
+function git(cwd: string, ...args: string[]): void {
+  const res = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8' });
+  if (res.status !== 0) throw new Error(`git ${args.join(' ')}: ${res.stderr}`);
+}
+
+interface GateRig { repo: string; bin: string; home: string; log: string; nodeDir: string; pyDir: string }
+
+function gateRig(): GateRig {
+  const repo = makeTempDirectory('wbb-gate-repo-');
+  const bin = makeTempDirectory('wbb-gate-bin-');
+  const home = makeTempDirectory('wbb-gate-home-');
+  const log = join(bin, 'calls.log');
+  writeFileSync(log, '');
+  mkdirSync(join(repo, 'scripts/cloud-agent'), { recursive: true });
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  copyFileSync(GATE, join(repo, 'scripts/cloud-agent/gate.sh'));
+  writeFileSync(join(repo, 'src/a.ts'), 'tracked\n');
+  git(repo, 'init', '-q');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'init');
+
+  executable(join(bin, 'node'), 'echo "$NODE_V"');
+  executable(join(bin, 'python3'), 'echo "Python $PY_V"');
+  executable(join(bin, 'npm'), [
+    'echo "npm $*" >> "$CALL_LOG"',
+    'echo "$PATH" > "$PATH_LOG"',
+    '[ "$*" = "$FAIL_ARGS" ] && exit 7',
+    'exit 0',
+  ].join('\n'));
+  executable(join(bin, 'id'), 'echo "$STUB_UID"');
+  executable(join(bin, 'chown'), 'echo "chown $*" >> "$CALL_LOG"');
+  executable(join(bin, 'runuser'), 'echo "runuser $* (cwd $PWD)" >> "$CALL_LOG"\necho "GATE: PASS"\nexit "$RUNUSER_EXIT"');
+  return { repo, bin, home, log, nodeDir: join(bin, 'no-node'), pyDir: join(bin, 'no-python') };
+}
+
+interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number }
+
+function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
+  const res = spawnSync('bash', [join(r.repo, 'scripts/cloud-agent/gate.sh'), ...args], {
+    cwd: r.repo,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${r.bin}:${process.env.PATH ?? ''}`,
+      WBB_GATE_NODE_DIR: r.nodeDir,
+      WBB_GATE_PYTHON_DIR: r.pyDir,
+      WBB_GATE_HOME: r.home,
+      CALL_LOG: r.log,
+      PATH_LOG: join(r.bin, 'path.log'),
+      NODE_V: stub.nodeV ?? 'v24.11.1',
+      PY_V: stub.pyV ?? '3.13.1',
+      FAIL_ARGS: stub.failArgs ?? 'never',
+      STUB_UID: stub.uid ?? '1000',
+      RUNUSER_EXIT: String(stub.runuserExit ?? 0),
+    },
+  });
+  const calls = readFileSync(r.log, 'utf8').split('\n').filter((l) => l !== '');
+  return { code: res.status, stdout: res.stdout, stderr: res.stderr, calls };
+}
+
+const lastLine = (text: string) => text.split('\n').slice(0, -1).at(-1);
+
+describe('scripts/cloud-agent/gate.sh', () => {
+  test('runs ci, test, typecheck, build in that order and ends with GATE: PASS, exit 0', () => {
+    const res = gate(gateRig());
+    expect(res.code).toBe(0);
+    expect(res.calls).toEqual(['npm ci', 'npm test', 'npm run typecheck', 'npm run build']);
+    expect(lastLine(res.stdout)).toBe('GATE: PASS');
+  });
+
+  test('a failing npm test is GATE: FAIL test with that exit code, and nothing runs after it', () => {
+    const res = gate(gateRig(), [], { failArgs: 'test' });
+    expect(res.code).toBe(7);
+    expect(res.calls).toEqual(['npm ci', 'npm test']);
+    expect(lastLine(res.stdout)).toBe('GATE: FAIL test');
+  });
+
+  test('a failing npm ci is GATE: FAIL ci and no test step starts', () => {
+    const res = gate(gateRig(), [], { failArgs: 'ci' });
+    expect(res.code).toBe(7);
+    expect(res.calls).toEqual(['npm ci']);
+    expect(lastLine(res.stdout)).toBe('GATE: FAIL ci');
+  });
+
+  test.each([['typecheck', 'run typecheck'], ['build', 'run build'], ['test', 'test']])('--only %s runs npm ci and that one step', (only, step) => {
+    const res = gate(gateRig(), ['--only', only]);
+    expect(res.code).toBe(0);
+    expect(res.calls).toEqual(['npm ci', `npm ${step}`]);
+    expect(lastLine(res.stdout)).toBe('GATE: PASS');
+  });
+
+  test('puts the python directory, then the node directory, first on PATH for the steps', () => {
+    const r = gateRig();
+    gate(r);
+    expect(readFileSync(join(r.bin, 'path.log'), 'utf8').startsWith(`${r.pyDir}:${r.nodeDir}:${r.bin}:`)).toBe(true);
+  });
+
+  test.each([['v22.12.0'], ['v23.0.0'], ['v25.1.0'], ['']])('node %j is refused with exit 3 naming node, and no step runs', (nodeV) => {
+    const res = gate(gateRig(), [], { nodeV });
+    expect(res.code).toBe(3);
+    expect(res.stderr).toBe(`gate: refusing to run: node is '${nodeV}', need v24.x\n`);
+    expect(res.calls).toEqual([]);
+    expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
+  });
+
+  test.each([['3.11.18'], ['2.7.18'], ['3.9.0']])('python %s is refused with exit 3 naming python, and no step runs', (pyV) => {
+    const res = gate(gateRig(), [], { pyV });
+    expect(res.code).toBe(3);
+    expect(res.stderr).toBe(`gate: refusing to run: python3 is '${pyV}', need >= 3.12\n`);
+    expect(res.calls).toEqual([]);
+  });
+
+  test.each([['3.12.0'], ['3.13.1'], ['3.20.0']])('python %s passes the check', (pyV) => {
+    expect(gate(gateRig(), [], { pyV }).code).toBe(0);
+  });
+
+  test.each([[['--bogus']], [['--only']], [['--only', 'lint']], [['test']]])('%j is usage on stderr, exit 2, nothing run', (args) => {
+    const res = gate(gateRig(), args);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toBe('usage: bash scripts/cloud-agent/gate.sh [--only test|typecheck|build]\n');
+    expect(res.stdout).toBe('');
+    expect(res.calls).toEqual([]);
+  });
+
+  test('as root it copies the tracked tree (with working-tree edits) and re-runs itself as wbbagent with the same arguments', () => {
+    const r = gateRig();
+    writeFileSync(join(r.repo, 'src/a.ts'), 'edited\n');
+    writeFileSync(join(r.repo, 'stray-notes.txt'), 'untracked, outside the checked folders\n');
+    const res = gate(r, ['--only', 'build'], { uid: '0', runuserExit: 0 });
+    const dirs = readdirSync(r.home);
+    expect(dirs).toHaveLength(1);
+    const dir = join(r.home, dirs[0]);
+    expect(res.code).toBe(0);
+    expect(res.calls).toEqual([
+      `chown -R wbbagent: ${dir}`,
+      `runuser -u wbbagent -- env HOME=${r.home} PATH=${r.pyDir}:${r.nodeDir}:${r.bin}:${process.env.PATH ?? ''} bash scripts/cloud-agent/gate.sh --only build (cwd ${dir})`,
+    ]);
+    expect(readFileSync(join(dir, 'src/a.ts'), 'utf8')).toBe('edited\n');
+    expect(existsSync(join(dir, 'stray-notes.txt'))).toBe(false);
+    expect(existsSync(join(dir, '.git'))).toBe(false);
+    expect(res.stderr).toBe(`gate ran in ${dir}\n`);
+    expect(lastLine(res.stdout)).toBe('GATE: PASS');
+  });
+
+  test('as root the exit code of the re-run is the exit code of the gate', () => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', runuserExit: 7 });
+    expect(res.code).toBe(7);
+  });
+
+  test.each([['src'], ['scripts'], ['deploy'], ['extension']])('as root an untracked file under %s/ is refused with exit 3 naming it, before anything is copied', (folder) => {
+    const r = gateRig();
+    mkdirSync(join(r.repo, folder), { recursive: true });
+    writeFileSync(join(r.repo, folder, 'new-file.ts'), 'x\n');
+    const res = gate(r, [], { uid: '0' });
+    expect(res.code).toBe(3);
+    expect(res.stderr).toBe(`gate: refusing to run: untracked files would not be tested (git add them first):\n${folder}/new-file.ts\n`);
+    expect(res.calls).toEqual([]);
+    expect(readdirSync(r.home)).toEqual([]);
+    expect(lastLine(res.stdout)).toBe('GATE: FAIL preflight');
+  });
+
+  test('not as root it runs in place and never copies or switches user', () => {
+    const r = gateRig();
+    const res = gate(r, ['--only', 'test']);
+    expect(res.calls).toEqual(['npm ci', 'npm test']);
+    expect(readdirSync(r.home)).toEqual([]);
+  });
+});
+
+interface SetupRig { root: string; bin: string; log: string }
+
+function setupRig(opts: { python?: string[]; node24?: boolean } = {}): SetupRig {
+  const root = makeTempDirectory('wbb-setup-root-');
+  const bin = makeTempDirectory('wbb-setup-bin-');
+  const log = join(bin, 'calls.log');
+  writeFileSync(log, '');
+  mkdirSync(join(root, 'usr/bin'), { recursive: true });
+  for (const py of opts.python ?? ['python3.11', 'python3.12', 'python3.13']) executable(join(root, 'usr/bin', py), 'true');
+  if (opts.node24 ?? true) {
+    mkdirSync(join(root, 'opt/node24/bin'), { recursive: true });
+    executable(join(root, 'opt/node24/bin/node'), 'echo v24.11.1');
+  }
+  executable(join(bin, 'apt-get'), 'echo "apt-get $*" >> "$CALL_LOG"');
+  executable(join(bin, 'curl'), 'echo "curl $*" >> "$CALL_LOG"\nexit 1');
+  executable(join(bin, 'useradd'), 'echo "useradd $*" >> "$CALL_LOG"\ntouch "$WBB_HOST_ROOT/.user-created"');
+  executable(join(bin, 'id'), '[ -e "$WBB_HOST_ROOT/.user-created" ]');
+  return { root, bin, log };
+}
+
+function setup(r: SetupRig) {
+  const res = spawnSync('bash', [SETUP], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${r.bin}:${process.env.PATH ?? ''}`, WBB_HOST_ROOT: r.root, CALL_LOG: r.log },
+  });
+  const calls = readFileSync(r.log, 'utf8').split('\n').filter((l) => l !== '');
+  return { code: res.status, stdout: res.stdout, stderr: res.stderr, calls };
+}
+
+describe('scripts/cloud-agent/setup.sh', () => {
+  test.each([['etc/wbb-data-agent'], ['opt/warsaw-beer-bot']])('refuses on the bot host (%s exists) and does nothing', (marker) => {
+    const r = setupRig();
+    mkdirSync(join(r.root, marker), { recursive: true });
+    const res = setup(r);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe('setup: refusing to run: this looks like the bot host (/etc/wbb-data-agent or /opt/warsaw-beer-bot exists)\n');
+    expect(res.calls).toEqual([]);
+  });
+
+  test('without python 3.13 or 3.12 it fails with a message before installing anything', () => {
+    const res = setup(setupRig({ python: ['python3.11'] }));
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe('setup: neither /usr/bin/python3.13 nor /usr/bin/python3.12 exists; the gate needs python >= 3.12\n');
+    expect(res.calls).toEqual([]);
+  });
+
+  test('installs the packages, links python3 to 3.13 and creates wbbagent without sudo or a password', () => {
+    const r = setupRig();
+    const res = setup(r);
+    expect(res.code).toBe(0);
+    expect(res.calls).toEqual([
+      'apt-get update',
+      'apt-get install -y sqlite3 rsync xz-utils',
+      'useradd --create-home --shell /bin/bash wbbagent',
+    ]);
+    expect(readlinkSync(join(r.root, 'opt/wbb-python/python3'))).toBe('/usr/bin/python3.13');
+  });
+
+  test('falls back to python 3.12 when 3.13 is absent', () => {
+    const r = setupRig({ python: ['python3.11', 'python3.12'] });
+    setup(r);
+    expect(readlinkSync(join(r.root, 'opt/wbb-python/python3'))).toBe('/usr/bin/python3.12');
+  });
+
+  test('a second run is idempotent: exit 0, no user created again, same link, no download', () => {
+    const r = setupRig();
+    setup(r);
+    const second = setup(r);
+    expect(second.code).toBe(0);
+    expect(second.calls).toEqual([
+      'apt-get update',
+      'apt-get install -y sqlite3 rsync xz-utils',
+      'useradd --create-home --shell /bin/bash wbbagent',
+      'apt-get update',
+      'apt-get install -y sqlite3 rsync xz-utils',
+    ]);
+    expect(readlinkSync(join(r.root, 'opt/wbb-python/python3'))).toBe('/usr/bin/python3.13');
+  });
+
+  test('downloads Node 24 only when /opt/node24 does not already hold v24', () => {
+    const res = setup(setupRig({ node24: false }));
+    expect(res.code).toBe(1);
+    expect(res.calls.filter((c) => c.startsWith('curl'))).toEqual(['curl -fsSL https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt']);
+  });
+});
+
+describe('shell syntax', () => {
+  test.each([[GATE], [SETUP]])('bash -n accepts %s', (file) => {
+    expect(spawnSync('bash', ['-n', file], { encoding: 'utf8' }).status).toBe(0);
+  });
+});
