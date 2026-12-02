@@ -1,7 +1,12 @@
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { pickToken, REFUSAL_EXIT_CODES } from '../data-agent-client/cli';
+import { remoteSearchFor, type RemoteSearchOptions } from '../data-agent-client/remote-search';
+import type { BeerSearch } from '../../src/sources/untappd/search';
 import { formatLinksReplay, replayLinks, type LinkAnswer, type LinksReplay } from './links';
 import { diffLinks, type ReplayFile } from './diff';
+import { formatIssueReplay, replayIssue, type IssueReplayDeps, type IssueReplayOutcome } from './issue';
+import { diffIssueReplays, parseIssueReplayFile, type IssueReplayFile } from './issue-diff';
 
 // Without -s npm prints its own header lines on stdout before the JSON line.
 const USAGE = [
@@ -9,36 +14,84 @@ const USAGE = [
   'usage:',
   '  npm run -s replay:links -- --snapshot <file> --out <file>',
   '  npm run -s replay:diff -- --before <file> --after <file>',
+  '  npm run -s replay:issue -- --snapshot <file> --issue <n> --out <file> [--calls-per-row <n>]',
+  '  npm run -s replay:issue-diff -- --before <file> --after <file>',
+  'replay:issue reaches Untappd only through the data-agent: DATA_AGENT_URL (and DATA_AGENT_TOKEN on a host without the proxy)',
 ].join('\n');
+
+const DEFAULT_CALLS_PER_ROW = 8;
 
 export type ReplayArgs =
   | { command: 'links'; snapshot: string; out: string }
   | { command: 'diff'; before: string; after: string }
+  | { command: 'issue'; snapshot: string; issue: number; out: string; callsPerRow: number }
+  | { command: 'issue-diff'; before: string; after: string }
   | { command: 'usage'; reason: string };
 
-const COMMANDS: Record<string, readonly string[]> = {
-  links: ['--snapshot', '--out'],
-  diff: ['--before', '--after'],
+type FlagSpec = Record<string, { required: boolean }>;
+const REQUIRED = { required: true };
+const COMMANDS: Record<string, FlagSpec> = {
+  links: { '--snapshot': REQUIRED, '--out': REQUIRED },
+  diff: { '--before': REQUIRED, '--after': REQUIRED },
+  issue: { '--snapshot': REQUIRED, '--issue': REQUIRED, '--out': REQUIRED, '--calls-per-row': { required: false } },
+  'issue-diff': { '--before': REQUIRED, '--after': REQUIRED },
 };
 
-/** Strict, order-independent flags, all required and non-empty: anything else is usage. */
-export function parseReplayArgs(argv: string[]): ReplayArgs {
-  const usage: ReplayArgs = { command: 'usage', reason: USAGE };
-  const [command, ...rest] = argv;
-  if (command === undefined || !Object.hasOwn(COMMANDS, command)) return usage;
-  const spec = COMMANDS[command];
-  if (rest.length !== spec.length * 2) return usage;
+/** A usage violation; its message is the one-line reason printed before the usage text. */
+class UsageError extends Error {}
+
+const MAX_SHOWN = 40;
+const shown = (text: string): string => JSON.stringify(text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text);
+
+/** Strict, order-independent flags with non-empty values; every violation names what was wrong. */
+function readFlags(command: string, spec: FlagSpec, rest: string[]): Map<string, string> {
   const flags = new Map<string, string>();
   for (let i = 0; i < rest.length; i += 2) {
-    const [name, value] = [rest[i], rest[i + 1]];
-    if (!spec.includes(name) || flags.has(name) || value.length === 0) return usage;
-    flags.set(name, value);
+    const name = rest[i];
+    if (!name.startsWith('--')) throw new UsageError(`unexpected argument: ${shown(name)}`);
+    if (!Object.hasOwn(spec, name)) throw new UsageError(`unknown flag for ${command}: ${shown(name)}`);
+    if (flags.has(name)) throw new UsageError(`${name} given more than once`);
+    if (i + 1 >= rest.length) throw new UsageError(`${name} needs a value`);
+    if (rest[i + 1].length === 0) throw new UsageError(`${name} must not be empty`);
+    flags.set(name, rest[i + 1]);
   }
-  if (command === 'diff') return { command, before: flags.get('--before')!, after: flags.get('--after')! };
-  const [snapshot, out] = [flags.get('--snapshot')!, flags.get('--out')!];
+  for (const [name, { required }] of Object.entries(spec)) {
+    if (required && !flags.has(name)) throw new UsageError(`missing required flag: ${name}`);
+  }
+  return flags;
+}
+
+function positive(flag: string, text: string): number {
+  const n = Number(text);
+  if (!/^[0-9]+$/.test(text) || !Number.isSafeInteger(n) || n < 1) {
+    throw new UsageError(`${flag} must be a positive integer: ${shown(text)}`);
+  }
+  return n;
+}
+
+function parseArgs(argv: string[]): Exclude<ReplayArgs, { command: 'usage' }> {
+  const [command, ...rest] = argv;
+  if (command === undefined) throw new UsageError('missing command');
+  if (!Object.hasOwn(COMMANDS, command)) throw new UsageError(`unknown command: ${shown(command)}`);
+  const flags = readFlags(command, COMMANDS[command], rest);
+  const flag = (name: string): string => flags.get(name)!;
+  if (command === 'diff' || command === 'issue-diff') return { command, before: flag('--before'), after: flag('--after') };
+  const [snapshot, out] = [flag('--snapshot'), flag('--out')];
   // The atomic write would replace the evidence itself with its own answer.
-  if (resolve(snapshot) === resolve(out)) return { command: 'usage', reason: `--out must not be the snapshot file\n${USAGE}` };
-  return { command: 'links', snapshot, out };
+  if (resolve(snapshot) === resolve(out)) throw new UsageError('--out must not be the snapshot file');
+  if (command === 'links') return { command, snapshot, out };
+  const callsPerRow = flags.has('--calls-per-row') ? positive('--calls-per-row', flag('--calls-per-row')) : DEFAULT_CALLS_PER_ROW;
+  return { command: 'issue', snapshot, issue: positive('--issue', flag('--issue')), out, callsPerRow };
+}
+
+/** Parses argv; a usage violation comes back as its reason line followed by the usage text. */
+export function parseReplayArgs(argv: string[]): ReplayArgs {
+  try {
+    return parseArgs(argv);
+  } catch (err) {
+    if (err instanceof UsageError) return { command: 'usage', reason: `${err.message}\n${USAGE}` };
+    throw err;
+  }
 }
 
 export function writeFileAtomic(path: string, data: string): void {
@@ -73,8 +126,13 @@ function parseReplayFile(path: string, text: string): ReplayFile {
   return value as unknown as ReplayFile;
 }
 
+/** What the command line decides about one replay:issue run; the remote search is bound elsewhere. */
+export interface IssueRun { snapshotPath: string; workDir: string; issue: number; callsPerRow: number }
+
 export interface CliDeps {
   replay: (snapshotPath: string) => Promise<LinksReplay>;
+  /** replay:issue bound to this process's one remote client; null when DATA_AGENT_URL is unset. */
+  issueReplay: ((run: IssueRun) => Promise<IssueReplayOutcome>) | null;
   /** Must be atomic: a failure leaves any file already at `path` as it was. */
   writeAtomic: (path: string, data: string) => void;
   readFile: (path: string) => Buffer;
@@ -93,11 +151,62 @@ const NO_REVISION_WARNING = 'replay: a file carries no code revision';
 
 const show = (v: LinkAnswer) => JSON.stringify(v);
 
+const sha7 = (r: ReplayFile['codeRevision']) => r?.commit.slice(0, 7) ?? 'unknown';
+
+/** The revision fields that lead every comparison's stdout, and the warnings that go with them. */
+function revisionsOf(before: ReplayFile | IssueReplayFile, after: ReplayFile | IssueReplayFile) {
+  const revisions = [before.codeRevision, after.codeRevision];
+  const dirty = revisions.some((r) => r?.dirty === true);
+  return {
+    head: { before: sha7(before.codeRevision), after: sha7(after.codeRevision), dirty },
+    warnings: [
+      ...(revisions.some((r) => r === undefined) ? [NO_REVISION_WARNING] : []),
+      ...(dirty ? [DIFF_DIRTY_WARNING] : []),
+    ],
+  };
+}
+
+async function runIssue(args: Extract<ReplayArgs, { command: 'issue' }>, issueReplay: NonNullable<CliDeps['issueReplay']>, deps: CliDeps): Promise<CliOutcome> {
+  const outcome = await issueReplay({
+    snapshotPath: args.snapshot, workDir: dirname(resolve(args.out)), issue: args.issue, callsPerRow: args.callsPerRow,
+  });
+  if ('refused' in outcome) {
+    return { exitCode: REFUSAL_EXIT_CODES[outcome.refused], stdout: JSON.stringify({ refused: outcome.refused }), stderr: [] };
+  }
+  if ('canaryFailed' in outcome) {
+    return { exitCode: REFUSAL_EXIT_CODES.canary_failed, stdout: JSON.stringify({ canaryFailed: true }), stderr: [] };
+  }
+  deps.writeAtomic(args.out, formatIssueReplay(outcome));
+  const { issue, counts, stoppedBy, snapshotSchemaVersion, codeSchemaHead } = outcome;
+  return {
+    exitCode: 0,
+    stdout: JSON.stringify({ issue, counts, stoppedBy, snapshotSchemaVersion, codeSchemaHead, schemaMismatch: snapshotSchemaVersion !== codeSchemaHead }),
+    stderr: outcome.codeRevision.dirty ? [DIRTY_WARNING] : [],
+  };
+}
+
+function runIssueDiff(args: Extract<ReplayArgs, { command: 'issue-diff' }>, deps: CliDeps): CliOutcome {
+  const before = parseIssueReplayFile(args.before, deps.readFile(args.before).toString('utf8'));
+  const after = parseIssueReplayFile(args.after, deps.readFile(args.after).toString('utf8'));
+  const diff = diffIssueReplays(before, after);
+  const { head, warnings } = revisionsOf(before, after);
+  return {
+    exitCode: 0,
+    stdout: JSON.stringify({ ...head, issue: before.issue, ...diff }),
+    stderr: [...warnings, ...(diff.paired === 0 ? ['replay: nothing was paired — this result proves nothing'] : [])],
+  };
+}
+
 /** Runs one parsed command. Never throws: a runtime failure is exit 1 with nothing on stdout. */
 export async function runCli(argv: string[], deps: CliDeps): Promise<CliOutcome> {
   const args = parseReplayArgs(argv);
   if (args.command === 'usage') return { exitCode: 2, stdout: null, stderr: [args.reason] };
+  if (args.command === 'issue' && deps.issueReplay === null) {
+    return { exitCode: 2, stdout: null, stderr: [`DATA_AGENT_URL is not set\n${USAGE}`] };
+  }
   try {
+    if (args.command === 'issue') return await runIssue(args, deps.issueReplay!, deps);
+    if (args.command === 'issue-diff') return runIssueDiff(args, deps);
     if (args.command === 'links') {
       const replay = await deps.replay(args.snapshot);
       deps.writeAtomic(args.out, formatLinksReplay(replay));
@@ -111,19 +220,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<CliOutcome>
     const before = parseReplayFile(args.before, deps.readFile(args.before).toString('utf8'));
     const after = parseReplayFile(args.after, deps.readFile(args.after).toString('utf8'));
     const diff = diffLinks(before, after);
-    const revisions = [before.codeRevision, after.codeRevision];
-    const dirty = revisions.some((r) => r?.dirty === true);
+    const { head, warnings } = revisionsOf(before, after);
     const stderr = [
-      ...(revisions.some((r) => r === undefined) ? [NO_REVISION_WARNING] : []),
-      ...(dirty ? [DIFF_DIRTY_WARNING] : []),
+      ...warnings,
       ...(diff.compared === 0 ? ['replay: nothing was compared — 0 replayable links; this result proves nothing'] : []),
       ...diff.changed.map((c) => `changed ${c.id}: ${show(c.before)} -> ${show(c.after)}`),
       ...diff.onlyInBefore.map((id) => `only in before ${id}: ${show(before.results[id])}`),
       ...diff.onlyInAfter.map((id) => `only in after ${id}: ${show(after.results[id])}`),
     ];
-    const sha7 = (r: ReplayFile['codeRevision']) => r?.commit.slice(0, 7) ?? 'unknown';
     const summary = {
-      before: sha7(before.codeRevision), after: sha7(after.codeRevision), dirty,
+      ...head,
       compared: diff.compared, changed: diff.changed.length,
       onlyInBefore: diff.onlyInBefore.length, onlyInAfter: diff.onlyInAfter.length,
     };
@@ -133,6 +239,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<CliOutcome>
   } catch (err) {
     return { exitCode: 1, stdout: null, stderr: [String(err)] };
   }
+}
+
+/**
+ * replay:issue over the data-agent named by the environment: one remote client for the process, its
+ * last reported search budget fed to the run (null until the first answer, which does not stop it).
+ */
+export function issueReplayFromEnv(
+  env: Record<string, string | undefined>,
+  connect: (baseUrl: string, token: string, opts: RemoteSearchOptions) => BeerSearch = remoteSearchFor,
+  extra: Pick<IssueReplayDeps, 'codeRevision' | 'sleep' | 'now'> = {},
+): CliDeps['issueReplay'] {
+  const baseUrl = env.DATA_AGENT_URL;
+  if (!baseUrl) return null;
+  let budget: { search: number } | null = null;
+  const search = connect(baseUrl, pickToken(env.DATA_AGENT_TOKEN), { onBudget: (remaining) => { budget = remaining; } });
+  return (run) => replayIssue({ ...run, ...extra, search, budget: () => budget });
 }
 
 export interface Io { out: (line: string) => void; err: (line: string) => void }
@@ -145,7 +267,10 @@ export async function main(argv: string[], deps: CliDeps, io: Io): Promise<numbe
 }
 
 if (require.main === module) {
-  const deps: CliDeps = { replay: replayLinks, writeAtomic: writeFileAtomic, readFile: (path) => readFileSync(path) };
+  const deps: CliDeps = {
+    replay: replayLinks, writeAtomic: writeFileAtomic, readFile: (path) => readFileSync(path),
+    issueReplay: issueReplayFromEnv(process.env),
+  };
   const io: Io = { out: (line) => console.log(line), err: (line) => console.error(line) };
   main(process.argv.slice(2), deps, io).then(
     (code) => process.exit(code),

@@ -1,7 +1,14 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { main, parseReplayArgs, runCli, writeFileAtomic, type CliDeps } from './cli';
+import { buildSnapshot } from '../../src/data-agent/snapshot';
+import { CANARY_QUERY } from '../../src/jobs/enrich-orphans';
+import { openDb } from '../../src/storage/db';
+import { recordEnrichFailure, setEnrichFailureReview } from '../../src/storage/enrich_failures';
+import { migrate } from '../../src/storage/schema';
+import { seedBeer } from '../../src/storage/seed-beer.testing';
+import { issueReplayFromEnv, main, parseReplayArgs, runCli, writeFileAtomic, type CliDeps } from './cli';
+import { formatIssueReplay, type IssueReplay } from './issue';
 import type { LinksReplay } from './links';
 
 const USAGE = [
@@ -9,6 +16,9 @@ const USAGE = [
   'usage:',
   '  npm run -s replay:links -- --snapshot <file> --out <file>',
   '  npm run -s replay:diff -- --before <file> --after <file>',
+  '  npm run -s replay:issue -- --snapshot <file> --issue <n> --out <file> [--calls-per-row <n>]',
+  '  npm run -s replay:issue-diff -- --before <file> --after <file>',
+  'replay:issue reaches Untappd only through the data-agent: DATA_AGENT_URL (and DATA_AGENT_TOKEN on a host without the proxy)',
 ].join('\n');
 
 const SHA = 'ab'.repeat(32);
@@ -58,6 +68,7 @@ const deps = (over: Partial<CliDeps> = {}): CliDeps => ({
   replay: async () => sample(),
   writeAtomic: writeFileAtomic,
   readFile: readFileSync,
+  issueReplay: async () => { throw new Error('this test does not run replay:issue'); },
   ...over,
 });
 
@@ -73,23 +84,32 @@ test.each([
   [['links', '--snapshot', 's.db', '--out', 'o.json'], { command: 'links', snapshot: 's.db', out: 'o.json' }],
   [['links', '--out', 'o.json', '--snapshot', 's.db'], { command: 'links', snapshot: 's.db', out: 'o.json' }],
   [['diff', '--before', 'a.json', '--after', 'b.json'], { command: 'diff', before: 'a.json', after: 'b.json' }],
+  [['issue', '--snapshot', 's.db', '--issue', '697', '--out', 'o.json'], { command: 'issue', snapshot: 's.db', issue: 697, out: 'o.json', callsPerRow: 8 }],
+  [['issue', '--calls-per-row', '3', '--out', 'o.json', '--issue', '697', '--snapshot', 's.db'], { command: 'issue', snapshot: 's.db', issue: 697, out: 'o.json', callsPerRow: 3 }],
+  [['issue-diff', '--before', 'a.json', '--after', 'b.json'], { command: 'issue-diff', before: 'a.json', after: 'b.json' }],
 ])('parses %j', (argv, expected) => {
   expect(parseReplayArgs(argv)).toEqual(expected);
 });
 
 test.each([
-  ['no command', []],
-  ['unknown command', ['apply', '--before', 'a', '--after', 'b']],
-  ['an inherited property name as the command', ['constructor']],
-  ['links without --out', ['links', '--snapshot', 's.db']],
-  ['links with an empty --snapshot', ['links', '--snapshot', '', '--out', 'o.json']],
-  ['a flag without a value', ['links', '--snapshot', 's.db', '--out']],
-  ['an unknown flag', ['diff', '--before', 'a', '--after', 'b', '--force', '1']],
-  ['a flag of the other command', ['diff', '--before', 'a', '--out', 'b']],
-  ['a repeated flag', ['diff', '--before', 'a', '--before', 'b']],
-  ['a positional argument', ['diff', 'a', 'b']],
-])('refuses %s with the usage text', (_name, argv) => {
-  expect(parseReplayArgs(argv)).toEqual({ command: 'usage', reason: USAGE });
+  ['no command', [], 'missing command'],
+  ['unknown command', ['apply', '--before', 'a', '--after', 'b'], 'unknown command: "apply"'],
+  ['an inherited property name as the command', ['constructor'], 'unknown command: "constructor"'],
+  ['links without --out', ['links', '--snapshot', 's.db'], 'missing required flag: --out'],
+  ['links with an empty --snapshot', ['links', '--snapshot', '', '--out', 'o.json'], '--snapshot must not be empty'],
+  ['a flag without a value', ['links', '--snapshot', 's.db', '--out'], '--out needs a value'],
+  ['an unknown flag', ['diff', '--before', 'a', '--after', 'b', '--force', '1'], 'unknown flag for diff: "--force"'],
+  ['a flag of the other command', ['diff', '--before', 'a', '--out', 'b'], 'unknown flag for diff: "--out"'],
+  ['a repeated flag', ['diff', '--before', 'a', '--before', 'b'], '--before given more than once'],
+  ['a positional argument', ['diff', 'a', 'b'], 'unexpected argument: "a"'],
+  ['issue without --issue', ['issue', '--snapshot', 's.db', '--out', 'o.json'], 'missing required flag: --issue'],
+  ['issue with a zero --issue', ['issue', '--snapshot', 's.db', '--issue', '0', '--out', 'o.json'], '--issue must be a positive integer: "0"'],
+  ['issue with a non-numeric --issue', ['issue', '--snapshot', 's.db', '--issue', '7a', '--out', 'o.json'], '--issue must be a positive integer: "7a"'],
+  ['issue with a zero --calls-per-row', ['issue', '--snapshot', 's.db', '--issue', '7', '--out', 'o.json', '--calls-per-row', '0'], '--calls-per-row must be a positive integer: "0"'],
+  ['issue with an empty --out', ['issue', '--snapshot', 's.db', '--issue', '7', '--out', ''], '--out must not be empty'],
+  ['issue-diff with a flag of issue', ['issue-diff', '--before', 'a', '--issue', '7'], 'unknown flag for issue-diff: "--issue"'],
+])('refuses %s with a reason line and the usage text', (_name, argv, reason) => {
+  expect(parseReplayArgs(argv)).toEqual({ command: 'usage', reason: `${reason}\n${USAGE}` });
 });
 
 test('links writes the replay file and prints one JSON line of counts and heads', async () => {
@@ -152,7 +172,7 @@ test('diff that compared nothing says so on stderr and still exits 0', async () 
 });
 
 test('usage exits 2 with nothing on stdout', async () => {
-  expect(await runCli(['links'], deps())).toEqual({ exitCode: 2, stdout: null, stderr: [USAGE] });
+  expect(await runCli(['links'], deps())).toEqual({ exitCode: 2, stdout: null, stderr: [`missing required flag: --snapshot\n${USAGE}`] });
 });
 
 test('diff of two equal files exits 0', async () => {
@@ -261,5 +281,195 @@ test.each([
   const paths = twoFiles(sample(), { ...sample(), ...onC2, codeRevision });
   expect(await runCli(['diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
     exitCode: 1, stdout: null, stderr: [`Error: replay: ${paths.after} is not a replay:links file`],
+  });
+});
+
+// ---- replay:issue and replay:issue-diff ----
+
+const issueSample = (over: Partial<IssueReplay> = {}): IssueReplay => ({
+  snapshotSha256: SHA,
+  snapshotSchemaVersion: 50,
+  codeSchemaHead: 50,
+  codeRevision: { commit: C1, dirty: false },
+  issue: 697,
+  probedAt: '2026-12-02T10:00:00.000Z',
+  rows: [
+    { beerId: 1, verdict: 'unrescued', wasMarked: false },
+    { beerId: 2, verdict: 'rescued', wasMarked: true },
+    { beerId: 3, verdict: 'inconclusive', wasMarked: false },
+  ],
+  counts: { rowsTotal: 4, probed: 3, rescued: 1, unrescued: 1, inconclusive: 1, unreached: 1, marked: 1 },
+  stoppedBy: 'budget',
+  ...over,
+});
+
+const issueArgv = (snapshot: string, out: string, extra: string[] = []) =>
+  ['issue', '--snapshot', snapshot, '--issue', '697', '--out', out, ...extra];
+
+test('issue writes the replay file and prints one JSON line of the issue, counts and stop', async () => {
+  const out = join(scratch(), 'issue.json');
+  const outcome = await runCli(issueArgv('s.db', out), deps({ issueReplay: async () => issueSample() }));
+  expect(outcome).toEqual({
+    exitCode: 0,
+    stdout: '{"issue":697,"counts":{"rowsTotal":4,"probed":3,"rescued":1,"unrescued":1,"inconclusive":1,"unreached":1,"marked":1},"stoppedBy":"budget","snapshotSchemaVersion":50,"codeSchemaHead":50,"schemaMismatch":false}',
+    stderr: [],
+  });
+  expect(readFileSync(out, 'utf8')).toBe(formatIssueReplay(issueSample()));
+});
+
+test('issue hands the replay the snapshot, the issue, the directory of --out and the calls per row', async () => {
+  const dir = scratch();
+  const seen: unknown[] = [];
+  const record = async (run: unknown) => { seen.push(run); return issueSample(); };
+  await runCli(issueArgv('the-snap.db', join(dir, 'a.json')), deps({ issueReplay: record }));
+  await runCli(issueArgv('the-snap.db', join(dir, 'b.json'), ['--calls-per-row', '3']), deps({ issueReplay: record }));
+  expect(seen).toEqual([
+    { snapshotPath: 'the-snap.db', workDir: dir, issue: 697, callsPerRow: 8 },
+    { snapshotPath: 'the-snap.db', workDir: dir, issue: 697, callsPerRow: 3 },
+  ]);
+});
+
+test('issue on a dirty tree still writes the file and warns on stderr', async () => {
+  const out = join(scratch(), 'issue.json');
+  const outcome = await runCli(issueArgv('s.db', out), deps({
+    issueReplay: async () => issueSample({ codeRevision: { commit: C1, dirty: true } }),
+  }));
+  expect([outcome.exitCode, outcome.stderr, existsSync(out)]).toEqual([0, [DIRTY_WARNING], true]);
+});
+
+test.each([
+  ['invalid_input', 10],
+  ['busy', 11],
+  ['circuit_open', 12],
+  ['budget_exhausted', 13],
+  ['canary_failed', 14],
+] as const)('issue refused as %s exits %i, prints the refusal and writes no file', async (reason, code) => {
+  const out = join(scratch(), 'issue.json');
+  const outcome = await runCli(issueArgv('s.db', out), deps({ issueReplay: async () => ({ refused: reason }) }));
+  expect([outcome, existsSync(out)]).toEqual([{ exitCode: code, stdout: `{"refused":"${reason}"}`, stderr: [] }, false]);
+});
+
+test('issue with a failed canary exits 14, says so and writes no file', async () => {
+  const out = join(scratch(), 'issue.json');
+  const outcome = await runCli(issueArgv('s.db', out), deps({ issueReplay: async () => ({ canaryFailed: true }) }));
+  expect([outcome, existsSync(out)]).toEqual([{ exitCode: 14, stdout: '{"canaryFailed":true}', stderr: [] }, false]);
+});
+
+test('issue whose replay throws exits 1 with nothing on stdout and no file', async () => {
+  const out = join(scratch(), 'issue.json');
+  const outcome = await runCli(issueArgv('s.db', out), deps({ issueReplay: async () => { throw new Error('no such table: beers'); } }));
+  expect([outcome, existsSync(out)]).toEqual([{ exitCode: 1, stdout: null, stderr: ['Error: no such table: beers'] }, false]);
+});
+
+test('issue without DATA_AGENT_URL is a usage error: exit 2, nothing probed', async () => {
+  const out = join(scratch(), 'issue.json');
+  const outcome = await runCli(issueArgv('s.db', out), deps({ issueReplay: null }));
+  expect([outcome, existsSync(out)]).toEqual([{ exitCode: 2, stdout: null, stderr: [`DATA_AGENT_URL is not set\n${USAGE}`] }, false]);
+});
+
+test('issue refuses --out naming the snapshot file', async () => {
+  expect(await runCli(issueArgv('snap.db', './snap.db'), deps())).toEqual({
+    exitCode: 2, stdout: null, stderr: [`--out must not be the snapshot file\n${USAGE}`],
+  });
+});
+
+test('issueReplayFromEnv: no DATA_AGENT_URL, no replay and no client', () => {
+  const connects: unknown[] = [];
+  expect([issueReplayFromEnv({}, (...a) => { connects.push(a); return { search: async () => [] }; }), connects]).toEqual([null, []]);
+});
+
+test.each([
+  ['an unset token', {}, 'proxy-injected'],
+  ['an empty token', { DATA_AGENT_TOKEN: '' }, 'proxy-injected'],
+  ['a real token', { DATA_AGENT_TOKEN: 'secret-1' }, 'secret-1'],
+])('issueReplayFromEnv connects once with %s', (_name, env, token) => {
+  const connects: [string, string][] = [];
+  issueReplayFromEnv({ DATA_AGENT_URL: 'https://agent.example', ...env }, (url, t) => { connects.push([url, t]); return { search: async () => [] }; });
+  expect(connects).toEqual([['https://agent.example', token]]);
+});
+
+test('issueReplayFromEnv feeds the budget the client last reported to the run', async () => {
+  const { snapshotPath, dir } = await issueSnapshot();
+  // The canary's answer reports 8 searches left: with 8 calls a row, not even one row fits.
+  const queries: string[] = [];
+  const run = issueReplayFromEnv({ DATA_AGENT_URL: 'https://agent.example' }, (_url, _token, opts) => ({
+    search: async (q) => {
+      queries.push(q);
+      opts?.onBudget?.({ search: 8, adjudicate: 0 });
+      return q === CANARY_QUERY ? [{ bid: 4473, beer_name: 'Guinness Draught', brewery_name: 'Guinness', style: null, abv: 4.2, global_rating: 3.6 }] : [];
+    },
+  }), { codeRevision: { commit: C1, dirty: false }, sleep: async () => {} });
+  const replay = await run!({ snapshotPath, workDir: dir, issue: 697, callsPerRow: 8 }) as IssueReplay;
+  expect([replay.counts, replay.stoppedBy, queries]).toEqual([
+    { rowsTotal: 1, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 1, marked: 0 },
+    'budget',
+    [CANARY_QUERY, CANARY_QUERY],
+  ]);
+});
+
+async function issueSnapshot(): Promise<{ snapshotPath: string; dir: string }> {
+  const db = openDb(':memory:');
+  migrate(db);
+  const beerId = seedBeer(db, {
+    untappd_id: null, name: 'Atak Chmielu', brewery: 'Pinta', style: null, abv: 6.1, rating_global: null,
+    normalized_name: 'atak chmielu', normalized_brewery: 'pinta',
+  });
+  recordEnrichFailure(db, {
+    beer_id: beerId, brewery: 'Pinta', name: 'Atak Chmielu', search_url: '', source_url: '',
+    outcome: 'not_found', candidates_count: 0, candidates_summary: '', at: '2026-11-30T08:00:00Z',
+  });
+  expect(setEnrichFailureReview(db, beerId, 'matcher_bug', 'note', '2026-11-30T08:01:00Z', 697)).toBe('written');
+  const dir = scratch();
+  const snapshotPath = join(dir, 'snap.db');
+  await buildSnapshot(db, snapshotPath);
+  db.close();
+  return { snapshotPath, dir };
+}
+
+test('issue-diff prints one JSON line: revisions first, then the paired comparison', async () => {
+  const paths = twoFiles(
+    issueSample(),
+    issueSample({ ...onC2, rows: [
+      { beerId: 1, verdict: 'rescued', wasMarked: false },
+      { beerId: 2, verdict: 'unrescued', wasMarked: true },
+      { beerId: 4, verdict: 'rescued', wasMarked: false },
+    ] }),
+  );
+  expect(await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
+    exitCode: 0,
+    stdout: '{"before":"1111111","after":"2222222","dirty":false,"issue":697,"paired":2,"rescuedBefore":1,"rescuedAfter":1,"newlyRescued":[1],"lostRescue":[2],"notPaired":2,"inconclusive":{"before":0,"after":0}}',
+    stderr: [],
+  });
+});
+
+test('issue-diff that paired nothing says so on stderr and still exits 0', async () => {
+  const paths = twoFiles(issueSample({ rows: [], counts: { rowsTotal: 4, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 4, marked: 1 } }), issueSample(onC2));
+  const outcome = await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps());
+  expect([outcome.exitCode, outcome.stderr]).toEqual([0, ['replay: nothing was paired — this result proves nothing']]);
+});
+
+test('issue-diff with a dirty file and a file without a revision warns about both', async () => {
+  const { codeRevision: _omitted, ...old } = issueSample();
+  const paths = twoFiles(old, issueSample({ codeRevision: { commit: C1, dirty: true } }));
+  const outcome = await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps());
+  expect([outcome.exitCode, JSON.parse(outcome.stdout!).before, JSON.parse(outcome.stdout!).dirty, outcome.stderr])
+    .toEqual([0, 'unknown', true, [NO_REVISION_WARNING, DIFF_DIRTY_WARNING]]);
+});
+
+test.each([
+  ['different snapshots', { snapshotSha256: 'cd'.repeat(32) }, 'replay: the two files come from different snapshots'],
+  ['different issues', { issue: 698, ...onC2 }, 'replay: the two files are about different issues'],
+  ['one commit', {}, 'replay: both files were produced by the same commit 1111111'],
+])('issue-diff of %s exits 1 with the refusal', async (_name, over, text) => {
+  const paths = twoFiles(issueSample(), issueSample(over));
+  expect(await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
+    exitCode: 1, stdout: null, stderr: [`Error: ${text}`],
+  });
+});
+
+test('issue-diff of a replay:links file exits 1: it is not an issue replay', async () => {
+  const paths = twoFiles(issueSample(), sample(onC2));
+  expect(await runCli(['issue-diff', '--before', paths.before, '--after', paths.after], deps())).toEqual({
+    exitCode: 1, stdout: null, stderr: [`Error: replay: ${paths.after} is not a replay:issue file`],
   });
 });

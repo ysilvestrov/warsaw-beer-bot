@@ -162,7 +162,7 @@ test('leaves the snapshot file byte for byte as it was', async () => {
 test('two runs give equal objects and byte-identical files', async () => {
   const { snapshotPath, dir } = await fixture();
   const [first, second] = [await replayLinks(snapshotPath, opts), await replayLinks(snapshotPath, opts)];
-  const deps = { replay: (path: string) => replayLinks(path, opts), writeAtomic: writeFileAtomic, readFile: readFileSync };
+  const deps = { replay: (path: string) => replayLinks(path, opts), writeAtomic: writeFileAtomic, readFile: readFileSync, issueReplay: null };
   await runCli(['links', '--snapshot', snapshotPath, '--out', join(dir, 'a.json')], deps);
   await runCli(['links', '--snapshot', snapshotPath, '--out', join(dir, 'b.json')], deps);
   expect(second).toEqual(first);

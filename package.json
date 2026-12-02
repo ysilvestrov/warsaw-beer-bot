@@ -20,6 +20,8 @@
     "data-agent": "tsx scripts/data-agent-client/cli.ts",
     "replay:links": "tsx scripts/replay/cli.ts links",
     "replay:diff": "tsx scripts/replay/cli.ts diff",
+    "replay:issue": "tsx scripts/replay/cli.ts issue",
+    "replay:issue-diff": "tsx scripts/replay/cli.ts issue-diff",
     "pin-match": "tsx scripts/pin-match.ts",
     "repair-legacy-card": "tsx scripts/repair-legacy-card.ts",
     "dispose-legacy-orphan": "tsx scripts/dispose-legacy-orphan.ts",
