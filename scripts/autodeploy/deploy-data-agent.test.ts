@@ -38,7 +38,13 @@ function rig(): Rig {
   executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_CAT_EXIT"');
   // `status` answers GIT_STATUS_FIRST on its first call (the capture before rsync) and GIT_STATUS on every later one.
   executable(join(bin, 'git'), [
-    `case "$1" in rev-parse) echo ${SHA} ;;`,
+    // `rev-parse --verify` is asked three times: admission (TARGET_SHA), the stamp, the baseline check.
+    // REV_AT_STAMP / REV_AT_BASELINE (when set) answer the 2nd / 3rd; the word FAIL makes that call fail.
+    'case "$1" in rev-parse)',
+    '    n=$(cat "$REV_COUNT_FILE" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$REV_COUNT_FILE"',
+    '    answer=""; [ "$n" -ne 2 ] || answer=$REV_AT_STAMP; [ "$n" -ne 3 ] || answer=$REV_AT_BASELINE',
+    '    [ "$answer" != FAIL ] || exit 1',
+    `    echo "\${answer:-${SHA}}" ;;`,
     '  status)',
     '    echo "git $*" >> "$STATUS_COUNT_FILE.log"',
     '    n=$(cat "$STATUS_COUNT_FILE" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STATUS_COUNT_FILE"',
@@ -51,7 +57,7 @@ function rig(): Rig {
 }
 
 function deploy(r: Rig, stub: {
-  unitInstalled: boolean; botRestartExit?: number; agentRestartExit?: number; dirtyTree?: boolean; dirtyBeforeRsync?: boolean; statusFailsOnCall?: number; revisionWriteExit?: number;
+  unitInstalled: boolean; headAtStamp?: string; headAtBaseline?: string; botRestartExit?: number; agentRestartExit?: number; dirtyTree?: boolean; dirtyBeforeRsync?: boolean; statusFailsOnCall?: number; revisionWriteExit?: number;
 }) {
   const res = spawnSync('bash', ['deploy/deploy.sh'], {
     cwd: r.source,
@@ -68,6 +74,9 @@ function deploy(r: Rig, stub: {
       GIT_STATUS: stub.dirtyTree ? ' M src/index.ts' : '',
       GIT_STATUS_FIRST: stub.dirtyBeforeRsync || stub.dirtyTree ? ' M src/index.ts' : '',
       STATUS_COUNT_FILE: join(r.bin, 'status-count'),
+      REV_COUNT_FILE: join(r.bin, 'rev-count'),
+      REV_AT_STAMP: stub.headAtStamp ?? '',
+      REV_AT_BASELINE: stub.headAtBaseline ?? '',
       GIT_STATUS_EXIT: stub.statusFailsOnCall === undefined ? '0' : '1',
       GIT_STATUS_FAIL_ON: String(stub.statusFailsOnCall ?? 0),
       REVISION_WRITE_EXIT: String(stub.revisionWriteExit ?? 0),
@@ -195,6 +204,31 @@ describe('deploy.sh writes dist/REVISION', () => {
   it.each([[1], [2]])('a git status that fails on call %i is stamped dirty', (call) => {
     const res = deploy(rig(), { unitInstalled: true, statusFailsOnCall: call });
     expect(res.calls.filter((c) => c === revisionWrite('dirty'))).toEqual([revisionWrite('dirty')]);
+  });
+
+  it('a HEAD that moved between admission and the stamp is stamped dirty, though the tree is clean both times', () => {
+    const res = deploy(rig(), { unitInstalled: true, headAtStamp: 'b'.repeat(40) });
+    expect(res.calls.filter((c) => c.startsWith('sudo -u warsaw-beer-bot bash -lc printf'))).toEqual([revisionWrite('dirty')]);
+  });
+
+  it('a HEAD that cannot be read at the stamp is stamped dirty', () => {
+    const res = deploy(rig(), { unitInstalled: true, headAtStamp: 'FAIL' });
+    expect(res.calls.filter((c) => c.startsWith('sudo -u warsaw-beer-bot bash -lc printf'))).toEqual([revisionWrite('dirty')]);
+  });
+
+  it('a git status that fails at the baseline check clears the baseline instead of reading as clean', () => {
+    const res = deploy(rig(), { unitInstalled: true, statusFailsOnCall: 3 });
+    expect(res.calls.filter((c) => c.startsWith('record-deployed'))).toEqual(['record-deployed ']);
+  });
+
+  it('a HEAD that is another commit at the baseline check clears the baseline', () => {
+    const res = deploy(rig(), { unitInstalled: true, headAtBaseline: 'b'.repeat(40) });
+    expect(res.calls.filter((c) => c.startsWith('record-deployed'))).toEqual(['record-deployed ']);
+  });
+
+  it('a HEAD that cannot be read at the baseline check clears the baseline', () => {
+    const res = deploy(rig(), { unitInstalled: true, headAtBaseline: 'FAIL' });
+    expect(res.calls.filter((c) => c.startsWith('record-deployed'))).toEqual(['record-deployed ']);
   });
 
   it('the two stamp captures ask for untracked files explicitly; the baseline check after the restart keeps its own form', () => {

@@ -60,11 +60,11 @@ function gateRig(): GateRig {
   executable(join(bin, 'git'), 'if [ "$1" = clone ] && [ "$CLONE_EXIT" != 0 ]; then exit "$CLONE_EXIT"; fi\nexec /usr/bin/git "$@"');
   // The ownership check reads `stat -c %u`: STAT_UID stands in for the owner of the gate directory.
   executable(join(bin, 'stat'), '[ -z "${STAT_UID:-}" ] || { echo "$STAT_UID"; exit 0; }\nexec /usr/bin/stat "$@"');
-  executable(join(bin, 'runuser'), 'echo "runuser $* (cwd $PWD)" >> "$CALL_LOG"\ngit rev-parse HEAD > "$HEAD_LOG" 2>&1\n[ "$RUNUSER_SILENT" != 1 ] || exit "$RUNUSER_EXIT"\necho "GATE: PASS"\nexit "$RUNUSER_EXIT"');
+  executable(join(bin, 'runuser'), 'echo "runuser $* (cwd $PWD)" >> "$CALL_LOG"\ngit rev-parse HEAD > "$HEAD_LOG" 2>&1\n[ "$RUNUSER_SILENT" != 1 ] || exit "$RUNUSER_EXIT"\necho "$RUNUSER_MARKER"\nexit "$RUNUSER_EXIT"');
   return { repo, bin, home, base, log, nodeDir: join(bin, 'no-node'), pyDir: join(bin, 'no-python') };
 }
 
-interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number; idUserExit?: number; mktempExit?: number; rsyncExit?: number; chownExit?: number; home?: string; cloneExit?: number; mktempOut?: string; cwd?: string; base?: string; statUid?: string; runuserSilent?: boolean }
+interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number; idUserExit?: number; mktempExit?: number; rsyncExit?: number; chownExit?: number; home?: string; cloneExit?: number; mktempOut?: string; cwd?: string; base?: string; statUid?: string; runuserSilent?: boolean; runuserMarker?: string }
 
 function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
   const where = stub.cwd ?? r.repo;
@@ -80,6 +80,7 @@ function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
       WBB_GATE_DIR: stub.base ?? r.base,
       STAT_UID: stub.statUid ?? '0',
       RUNUSER_SILENT: stub.runuserSilent ? '1' : '0',
+      RUNUSER_MARKER: stub.runuserMarker ?? 'GATE: PASS',
       CALL_LOG: r.log,
       PATH_LOG: join(r.bin, 'path.log'),
       NODE_V: stub.nodeV ?? 'v24.11.1',
@@ -182,7 +183,7 @@ describe('scripts/cloud-agent/gate.sh', () => {
     expect(res.code).toBe(0);
     expect(res.calls).toEqual([
       `chown -R wbbagent: ${dir}`,
-      `runuser -u wbbagent -- env HOME=${r.home} PATH=${r.pyDir}:${r.nodeDir}:${r.bin}:${process.env.PATH ?? ''} bash scripts/cloud-agent/gate.sh --only build (cwd ${dir})`,
+      `runuser -u wbbagent -- env HOME=${r.home} PATH=${r.pyDir}:${r.nodeDir}:${r.bin}:${process.env.PATH ?? ''} WBB_GATE_TREE_PRINTED=1 bash scripts/cloud-agent/gate.sh --only build (cwd ${dir})`,
     ]);
     expect(lstatSync(join(dir, '.git')).isDirectory()).toBe(true);
     expect(gitOut(dir, 'rev-parse', 'HEAD')).toBe(gitOut(r.repo, 'rev-parse', 'HEAD'));
@@ -190,7 +191,7 @@ describe('scripts/cloud-agent/gate.sh', () => {
     expect(readFileSync(join(dir, 'src/new-file.ts'), 'utf8')).toBe('untracked\n');
     expect(existsSync(join(dir, 'src/gone.ts'))).toBe(false);
     expect(existsSync(join(dir, 'node_modules'))).toBe(false);
-    expect(res.stderr).toBe(`gate ran in ${dir}\n`);
+    expect(res.stderr).toBe(`gate tree: ${gitOut(r.repo, 'rev-parse', 'HEAD')} dirty\ngate ran in ${dir}\n`);
     expect(lastLine(res.stdout)).toBe('GATE: PASS');
   });
 
@@ -216,8 +217,74 @@ describe('scripts/cloud-agent/gate.sh', () => {
 
   test('as root the exit code of the re-run is the exit code of the gate', () => {
     const r = gateRig();
-    const res = gate(r, [], { uid: '0', runuserExit: 7 });
+    const res = gate(r, [], { uid: '0', runuserExit: 7, runuserMarker: 'GATE: FAIL test' });
     expect(res.code).toBe(7);
+  });
+
+  test('as root GATE: PASS from the re-run with a non-zero exit code is not trusted: GATE: FAIL preflight, exit 3, both values on stderr', () => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', runuserExit: 7, runuserMarker: 'GATE: PASS' });
+    const dir = copyOf(r);
+    expect({ code: res.code, stdout: res.stdout, stderr: res.stderr }).toEqual({
+      code: 3,
+      stdout: 'GATE: PASS\nGATE: FAIL preflight\n',
+      stderr: `gate tree: ${gitOut(r.repo, 'rev-parse', 'HEAD')} clean\ngate ran in ${dir}\ngate: the re-run printed 'GATE: PASS' but exited 7; not trusting the marker\n`,
+    });
+  });
+
+  test('as root GATE: FAIL from the re-run with exit code 0 is not trusted: GATE: FAIL preflight, exit 3, both values on stderr', () => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', runuserExit: 0, runuserMarker: 'GATE: FAIL build' });
+    const dir = copyOf(r);
+    expect({ code: res.code, stdout: res.stdout, stderr: res.stderr }).toEqual({
+      code: 3,
+      stdout: 'GATE: FAIL build\nGATE: FAIL preflight\n',
+      stderr: `gate tree: ${gitOut(r.repo, 'rev-parse', 'HEAD')} clean\ngate ran in ${dir}\ngate: the re-run printed 'GATE: FAIL build' but exited 0; not trusting the marker\n`,
+    });
+  });
+
+  test('as root a matching FAIL marker and non-zero code pass through unchanged', () => {
+    const res = gate(gateRig(), [], { uid: '0', runuserExit: 9, runuserMarker: 'GATE: FAIL typecheck' });
+    expect({ code: res.code, stdout: res.stdout }).toEqual({ code: 9, stdout: 'GATE: FAIL typecheck\n' });
+  });
+
+  test('a clean tree is named once on stderr, before any step, with the commit', () => {
+    const r = gateRig();
+    const res = gate(r);
+    expect(res.stderr).toBe(`gate tree: ${gitOut(r.repo, 'rev-parse', 'HEAD')} clean\n`);
+  });
+
+  test.each([
+    ['an edited tracked file', (repo: string) => writeFileSync(join(repo, 'src/a.ts'), 'edited\n')],
+    ['an untracked file', (repo: string) => writeFileSync(join(repo, 'src/new.ts'), 'new\n')],
+  ])('%s makes the named tree dirty', (_label, touch) => {
+    const r = gateRig();
+    touch(r.repo);
+    const res = gate(r);
+    expect(res.stderr).toBe(`gate tree: ${gitOut(r.repo, 'rev-parse', 'HEAD')} dirty\n`);
+  });
+
+  test('a refusal prints no tree line (nothing was checked)', () => {
+    const res = gate(gateRig(), [], { nodeV: 'v22.0.0' });
+    expect(res.stderr).toBe("gate: refusing to run: node is 'v22.0.0', need v24.x\n");
+  });
+
+  test('as root the tree line names the source tree before the copy, once: the re-run is told not to print its own', () => {
+    const r = gateRig();
+    writeFileSync(join(r.repo, 'src/new.ts'), 'new\n');
+    const res = gate(r, [], { uid: '0' });
+    expect(res.stderr.split('\n').filter((l) => l.startsWith('gate tree:'))).toEqual([`gate tree: ${gitOut(r.repo, 'rev-parse', 'HEAD')} dirty`]);
+    expect(res.calls[1]).toContain(' WBB_GATE_TREE_PRINTED=1 bash ');
+  });
+
+  test('a re-run that was told the tree is printed does not print it again', () => {
+    const r = gateRig();
+    const res = spawnSync('bash', [join(r.repo, 'scripts/cloud-agent/gate.sh')], {
+      cwd: r.repo, encoding: 'utf8',
+      env: { ...process.env, PATH: `${r.bin}:${process.env.PATH ?? ''}`, WBB_GATE_NODE_DIR: r.nodeDir, WBB_GATE_PYTHON_DIR: r.pyDir, WBB_GATE_TREE_PRINTED: '1',
+        CALL_LOG: r.log, PATH_LOG: join(r.bin, 'path.log'), NODE_V: 'v24.11.1', PY_V: '3.13.1', FAIL_ARGS: 'never', STUB_UID: '1000', ID_USER_EXIT: '0' },
+    });
+    expect({ code: res.status, stderr: res.stderr }).toEqual({ code: 0, stderr: '' });
   });
 
   test('as root a missing gate user is exit 3 with GATE: FAIL preflight, nothing copied', () => {
@@ -378,8 +445,8 @@ describe('scripts/cloud-agent/gate.sh', () => {
 
   test('as root the child\'s own GATE: line is passed through once and not doubled by the parent', () => {
     const r = gateRig();
-    const res = gate(r, [], { uid: '0', runuserExit: 7 });
-    expect(res.stdout).toBe('GATE: PASS\n');
+    const res = gate(r, [], { uid: '0', runuserExit: 7, runuserMarker: 'GATE: FAIL test' });
+    expect(res.stdout).toBe('GATE: FAIL test\n');
   });
 
   test('not as root it runs in place and never copies or switches user', () => {

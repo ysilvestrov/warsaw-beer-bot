@@ -104,6 +104,11 @@ TREE_DIRTY=$PRE_RSYNC_DIRTY
 if ! TREE_STATUS=$(git status --porcelain --untracked-files=normal 2>/dev/null) || [ -n "$TREE_STATUS" ]; then
   TREE_DIRTY=1
 fi
+# HEAD is read again here: if it moved since the admission check (a checkout while `npm ci` ran), the
+# tree no longer corresponds to TARGET_SHA, and a failed read is just as much a doubt.
+if ! HEAD_AT_STAMP=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || [ "$HEAD_AT_STAMP" != "$TARGET_SHA" ]; then
+  TREE_DIRTY=1
+fi
 if [ "$TREE_DIRTY" -ne 0 ]; then
   REVISION_VALUE=dirty
 else
@@ -128,11 +133,15 @@ sudo systemctl restart warsaw-beer-bot
 # at all. Recording HEAD in that case would be a lie the guard then trusts, so
 # the baseline is CLEARED instead and autodeploy refuses until a human reseeds
 # it. Fail closed.
-if [ "$TREE_DIRTY" -ne 0 ] || [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-  echo "WARNING: working tree is dirty — clearing the autodeploy baseline"
+# A failing `git status` is a doubt, not a clean tree (its empty output used to read as clean), and
+# so is a HEAD that is not the commit this run admitted: either clears the baseline.
+if [ "$TREE_DIRTY" -ne 0 ] \
+   || ! BASELINE_STATUS=$(git status --porcelain 2>/dev/null) || [ -n "$BASELINE_STATUS" ] \
+   || ! BASELINE_HEAD=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || [ "$BASELINE_HEAD" != "$TARGET_SHA" ]; then
+  echo "WARNING: working tree is dirty or HEAD moved — clearing the autodeploy baseline"
   "$(dirname "$0")/record-deployed.sh" ''
 else
-  "$(dirname "$0")/record-deployed.sh" "$(git rev-parse HEAD)"
+  "$(dirname "$0")/record-deployed.sh" "$BASELINE_HEAD"
 fi
 
 # Triage fixer: wbb-data-agent (deploy/wbb-data-agent.service) runs this same dist/ as a separate
