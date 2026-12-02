@@ -215,13 +215,16 @@ describe('shutdown is bounded', () => {
     const client = await stuckClient(agent);
     const gone = once(client, 'close');
     const closing = agent.close();
+    // Several event-loop turns: a socket destroyed by close() would have reported by now.
+    for (let turn = 0; turn < 3; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve));
     const before = await settled(closing);
+    const socketOpenBefore = !client.destroyed;
     const openBefore = db.opened.map((d) => d.open);
     t.fire();
     await closing;
     await gone;
-    expect({ before, openBefore, openAfter: db.opened.map((d) => d.open), graces: t.graces, cancelled: t.state.cancelled })
-      .toEqual({ before: 'pending', openBefore: [false, true], openAfter: [false, false], graces: [SHUTDOWN_GRACE_MS], cancelled: 1 });
+    expect({ before, socketOpenBefore, openBefore, socketOpenAfter: !client.destroyed, openAfter: db.opened.map((d) => d.open), graces: t.graces, cancelled: t.state.cancelled })
+      .toEqual({ before: 'pending', socketOpenBefore: true, openBefore: [false, true], socketOpenAfter: false, openAfter: [false, false], graces: [SHUTDOWN_GRACE_MS], cancelled: 1 });
   });
 
   test('with no open connection close() resolves without the timer firing, and the timer is cancelled', async () => {

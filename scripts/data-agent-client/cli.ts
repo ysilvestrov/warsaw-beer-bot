@@ -164,7 +164,7 @@ export interface SnapshotDeps {
 
 export async function fetchSnapshot(
   deps: SnapshotDeps, out: string,
-): Promise<{ bytes: number; sha256: string; schemaVersion: number; reused?: boolean }> {
+): Promise<{ bytes: number; sha256: string; schemaVersion: number; reused?: boolean; builtAt?: string }> {
   const result = await deps.runSkill({ skill: 'snapshot' });
   if (result.state !== 'TASK_STATE_COMPLETED') {
     throw new Error(`data-agent: snapshot task ended as ${result.state}`);
@@ -185,8 +185,9 @@ export async function fetchSnapshot(
     throw new Error('data-agent: snapshot is not a valid gzip', { cause: err });
   }
   deps.writeAtomic(out, plain);
-  // `reused` only informs the caller that no new build ran; nothing here depends on it.
-  return { bytes: plain.length, sha256: file.sha256, schemaVersion, ...(file.reused === undefined ? {} : { reused: file.reused }) };
+  // `reused` and `builtAt` only tell the caller whether and when data was read; nothing here depends on them.
+  return { bytes: plain.length, sha256: file.sha256, schemaVersion, ...(file.reused === undefined ? {} : { reused: file.reused }),
+    ...(file.builtAt === undefined ? {} : { builtAt: file.builtAt }) };
 }
 
 export interface CommandDeps {

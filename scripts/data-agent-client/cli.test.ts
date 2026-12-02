@@ -104,6 +104,13 @@ test.each([[true], [false]])('the report carries reused: %s when the server sent
   expect(await fetchSnapshot(d.deps, '/tmp/s.db')).toEqual({ bytes: plain.length, sha256, schemaVersion: 51, reused });
 });
 
+test('the report carries builtAt when the server sent it', async () => {
+  const url = 'https://agent.example/files/snapshots/1';
+  const builtAt = '2026-12-02T10:00:00.000Z';
+  const d = deps(done({ files: [{ url, sha256, bytes: packed.length, schemaVersion: 51, builtAt }] }));
+  expect(await fetchSnapshot(d.deps, '/tmp/s.db')).toEqual({ bytes: plain.length, sha256, schemaVersion: 51, builtAt });
+});
+
 test('refuses a download whose checksum differs, and writes nothing', async () => {
   const d = deps(done(), gzipSync(Buffer.from('tampered')));
   await expect(fetchSnapshot(d.deps, '/tmp/s.db')).rejects.toThrow('data-agent: snapshot checksum mismatch');
@@ -252,7 +259,7 @@ test('an unknown refusal of snapshot is exit 15 with the exact JSON and writes n
   const c = fakeClient({ state: 'TASK_STATE_REJECTED', message: 'refused: quota_exceeded', data: [], files: [], refusal: 'unknown' });
   const outcome = await runCommand(['snapshot', '--out', '/tmp/s.db'], c.deps);
   expect({ outcome, written: c.written }).toEqual({
-    outcome: { exitCode: 15, stdout: '{"refused":"unknown"}', stderr: [] }, written: [],
+    outcome: { exitCode: REFUSAL_EXIT_CODES.unknown, stdout: '{"refused":"unknown"}', stderr: [] }, written: [],
   });
 });
 

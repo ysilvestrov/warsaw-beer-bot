@@ -63,7 +63,6 @@ const realSchedule: Schedule = (fn, ms) => {
 export interface StartSeams {
   openDb?: (path: string) => DB;
   schedule?: Schedule;
-  graceMs?: number;
 }
 
 // Resolves only once the socket is really listening and rejects on a listen error. Express 5's
@@ -137,7 +136,7 @@ export async function startDataAgent(env: DataAgentEnv, log: pino.Logger, seams:
       // `server.close` stops the listener and drops idle connections at once; a connection still
       // mid-request (an event stream, a slow download) is cut once the grace period has passed.
       // An in-flight snapshot build is not waited for: its raw files are swept at the next start.
-      const cancel = schedule(() => { server.closeAllConnections(); }, seams.graceMs ?? SHUTDOWN_GRACE_MS);
+      const cancel = schedule(() => { server.closeAllConnections(); }, SHUTDOWN_GRACE_MS);
       server.close((err) => {
         cancel();
         readDb.close();

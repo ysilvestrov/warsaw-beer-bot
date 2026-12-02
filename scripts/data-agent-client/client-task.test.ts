@@ -233,6 +233,16 @@ describe('summarizeTask', () => {
       .toStrictEqual([{ url: URL_X, sha256: SHA, bytes: 12, schemaVersion: 51, reused }]);
   });
 
+  test('carries a valid builtAt from the file metadata', () => {
+    expect(fileOf({ schemaVersion: 51, builtAt: '2026-12-02T10:00:00.000Z' }))
+      .toStrictEqual([{ url: URL_X, sha256: SHA, bytes: 12, schemaVersion: 51, builtAt: '2026-12-02T10:00:00.000Z' }]);
+  });
+
+  test.each([['text that is no date', 'yesterday'], ['a number', 1_700_000_000], ['null', null]])('a builtAt that is %s is left out', (_label, builtAt) => {
+    expect(fileOf({ schemaVersion: 51, builtAt }))
+      .toStrictEqual([{ url: URL_X, sha256: SHA, bytes: 12, schemaVersion: 51 }]);
+  });
+
   test.each([['a string', 'yes'], ['a number', 1], ['null', null]])('a reused flag that is %s is left out', (_label, reused) => {
     expect(fileOf({ schemaVersion: 51, reused }))
       .toStrictEqual([{ url: URL_X, sha256: SHA, bytes: 12, schemaVersion: 51 }]);

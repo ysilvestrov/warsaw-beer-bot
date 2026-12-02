@@ -14,6 +14,7 @@ export interface SnapshotFile {
   path: string;
   sha256: string;
   bytes: number;
+  builtAt: string;
   report: SnapshotReport;
 }
 
@@ -82,6 +83,8 @@ export function retainSnapshots(stateDir: string, now: number, keep = 3, justWri
 const Metadata = z.object({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   bytes: z.number().int().min(1),
+  // When the data was read, so a caller handed a reused file can tell how old it is.
+  builtAt: z.string().refine((text) => !Number.isNaN(Date.parse(text))),
   report: z.object({
     tables: z.record(z.string(), z.number().int().min(0)),
     schemaVersion: z.number().int().min(1),
@@ -108,24 +111,24 @@ function readMetadata(dir: string, id: string): SnapshotMetadata | null {
 }
 
 /**
- * The newest finished snapshot (by mtime, as retention orders them) younger than `windowMs` that
- * has valid metadata, or null. Age exactly equal to the window is too old; a file dated in the
+ * The newest finished snapshot (by mtime, as retention orders them) when it is younger than
+ * `windowMs` and has valid metadata, or null. Age exactly equal to the window is too old; a file dated in the
  * future (a clock step) is not trusted either. Nothing is touched: the mtime a reuse leaves alone
  * is what stops polling from keeping a snapshot alive forever.
  */
 export function findReusableSnapshot(stateDir: string, nowMs: number, windowMs: number): (SnapshotMetadata & { id: string }) | null {
   const dir = dirOf(stateDir);
   if (windowMs <= 0 || !existsSync(dir)) return null;
-  const fresh = readdirSync(dir).filter((name) => name.endsWith(GZ_SUFFIX))
+  const [newest] = readdirSync(dir).filter((name) => name.endsWith(GZ_SUFFIX))
     .map((name) => ({ name, age: nowMs - statSync(join(dir, name)).mtimeMs }))
-    .filter((f) => f.age >= 0 && f.age < windowMs)
+    .filter((f) => f.age >= 0)
     .sort((a, b) => a.age - b.age);
-  for (const { name } of fresh) {
-    const id = name.slice(0, -GZ_SUFFIX.length);
-    const stored = readMetadata(dir, id);
-    if (stored !== null) return { id, ...stored };
-  }
-  return null;
+  // Only the newest is considered: one that is too old, or has no valid metadata, means a build,
+  // never a fallback to an older file.
+  if (newest === undefined || newest.age >= windowMs) return null;
+  const id = newest.name.slice(0, -GZ_SUFFIX.length);
+  const stored = readMetadata(dir, id);
+  return stored === null ? null : { id, ...stored };
 }
 
 // Counts and hashes the packed bytes as they pass on their way to disk, so the gzip is never read
@@ -162,6 +165,7 @@ export async function createSnapshotFile(
   const tmp = `${path}.tmp`;
   let report: SnapshotReport;
   let digest: { sha256: string; bytes: number };
+  const builtAt = new Date(now()).toISOString();
   try {
     const src = openSource();
     try {
@@ -177,7 +181,7 @@ export async function createSnapshotFile(
     renameSync(tmp, path);
     // After the gzip is in place: a gzip without metadata is never reused, a metadata file never
     // exists without its gzip.
-    writeMetadata(dir, id, { ...digest, report });
+    writeMetadata(dir, id, { ...digest, builtAt, report });
   } catch (err) {
     bestEffort(() => { if (existsSync(raw)) unlinkSync(raw); });
     bestEffort(() => { if (existsSync(tmp)) unlinkSync(tmp); });
@@ -188,7 +192,7 @@ export async function createSnapshotFile(
   // Success: the gzip is in place, only the raw database is left to remove.
   unlinkSync(raw);
   retainSnapshots(stateDir, now(), keep, `${id}.db.gz`);
-  return { id, path, ...digest, report };
+  return { id, path, ...digest, builtAt, report };
 }
 
 export function snapshotFilePath(stateDir: string, id: string): string | null {
@@ -229,7 +233,7 @@ export function snapshotSkill(deps: {
           content: { $case: 'url', value: `${deps.publicUrl}/files/snapshots/${file.id}` },
           metadata: {
             sha256: file.sha256, bytes: file.bytes, schemaVersion: file.report.schemaVersion, tables: file.report.tables,
-            reused: file.reused,
+            builtAt: file.builtAt, reused: file.reused,
           },
           filename: 'snapshot.db.gz',
           mediaType: 'application/gzip',

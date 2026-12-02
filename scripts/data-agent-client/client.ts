@@ -16,6 +16,8 @@ export interface SkillFile {
   tables?: Record<string, number>;
   /** Whether the server answered with a snapshot it had already built, when it said so. */
   reused?: boolean;
+  /** When the snapshot's data was read (ISO-8601), when the server said so; older servers do not. */
+  builtAt?: string;
 }
 
 export interface SkillResult {
@@ -121,6 +123,8 @@ export function summarizeTask(task: Task): SkillResult {
         if (tables !== null) file.tables = tables;
         const reused: unknown = part.metadata?.reused;
         if (typeof reused === 'boolean') file.reused = reused;
+        const builtAt: unknown = part.metadata?.builtAt;
+        if (typeof builtAt === 'string' && !Number.isNaN(Date.parse(builtAt))) file.builtAt = builtAt;
         result.files.push(file);
       }
     }

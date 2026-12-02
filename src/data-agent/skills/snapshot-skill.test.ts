@@ -53,7 +53,7 @@ test('the metadata file holds the checksum, the size and the report of the build
   const { openSource, stateDir } = setup();
   const file = await createSnapshotFile(openSource, stateDir);
   const stored: unknown = JSON.parse(readFileSync(join(stateDir, 'snapshots', `${file.id}.json`), 'utf8'));
-  expect(stored).toEqual({ sha256: file.sha256, bytes: file.bytes, report: file.report });
+  expect(stored).toEqual({ sha256: file.sha256, bytes: file.bytes, builtAt: file.builtAt, report: file.report });
 });
 
 // A clock an hour ahead: every file just written is past the download window, so only the count
@@ -298,7 +298,6 @@ test.each(PLANTS)('the gunzipped snapshot holds no byte of a sentinel hidden in 
   expect(gunzipSync(readFileSync(file.path)).includes(Buffer.from(sentinel))).toBe(false);
 });
 
-
 describe('retention removes the metadata with its gzip', () => {
   const NOW = Date.parse('2026-12-01T12:00:00.000Z');
   const HOUR = 60 * 60_000;
@@ -334,9 +333,9 @@ describe('the snapshot skill reuses a fresh snapshot', () => {
     });
     const answer = async () => {
       const outcome = await skill.run({}, ctx);
-      if (outcome.kind !== 'completed') throw new Error('refused');
-      const [part] = outcome.parts;
-      return { url: part.content?.value, metadata: part.metadata };
+      // A refusal has no parts: the metadata/url asserted by each test would then be undefined and fail.
+      const [part] = (outcome as Extract<typeof outcome, { kind: 'completed' }>).parts;
+      return { kind: outcome.kind, url: part.content?.value, metadata: part.metadata };
     };
     const stamp = (name: string, at: number) => {
       const date = new Date(at);
@@ -365,8 +364,38 @@ describe('the snapshot skill reuses a fresh snapshot', () => {
     r.stamp(r.gz()[0], START);
     r.advance(MIN);
     const second = await r.answer();
-    expect({ first: first.metadata?.reused, second: second.metadata, original: { ...first.metadata, reused: true } })
-      .toEqual({ first: false, second: { ...first.metadata, reused: true }, original: second.metadata });
+    expect({ first: first.metadata?.reused, second: second.metadata })
+      .toEqual({ first: false, second: { ...first.metadata, reused: true } });
+  });
+
+  test('the answer is a completed outcome', async () => {
+    const r = rig(300);
+    expect((await r.answer()).kind).toBe('completed');
+  });
+
+  test('a fresh build says when it was built, by the injected clock', async () => {
+    const r = rig(300);
+    expect((await r.answer()).metadata?.builtAt).toBe('2026-12-01T12:00:00.000Z');
+  });
+
+  test('a reuse four minutes later carries the original builtAt, not the later time', async () => {
+    const r = rig(300);
+    await r.answer();
+    r.stamp(r.gz()[0], START);
+    r.advance(4 * MIN);
+    expect((await r.answer()).metadata?.builtAt).toBe('2026-12-01T12:00:00.000Z');
+  });
+
+  test('when the newest fresh file has no valid metadata a build happens, not a fallback to the older one', async () => {
+    const r = rig(300);
+    const older = await createSnapshotFile(r.openSource, r.stateDir);
+    const newer = await createSnapshotFile(r.openSource, r.stateDir);
+    r.stamp(`${older.id}.db.gz`, START - 3 * MIN);
+    r.stamp(`${newer.id}.db.gz`, START - MIN);
+    unlinkSync(join(r.stateDir, 'snapshots', `${newer.id}.json`));
+    const answered = await r.answer();
+    expect({ opened: r.opened.length, reused: answered.metadata?.reused, olderUsed: answered.url === `http://agent/files/snapshots/${older.id}` })
+      .toEqual({ opened: 3, reused: false, olderUsed: false });
   });
 
   test('a call after the window builds a new snapshot', async () => {
