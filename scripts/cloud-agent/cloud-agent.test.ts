@@ -1,5 +1,5 @@
 import { makeTempDirectory } from '../test-temp';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -69,13 +69,19 @@ function gateRig(): GateRig {
 
 interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number; idUserExit?: number; mktempExit?: number; rsyncExit?: number; chownExit?: number; home?: string; cloneExit?: number; mktempOut?: string; cwd?: string; base?: string; statUid?: string; runuserSilent?: boolean; runuserMarker?: string; moveHead?: boolean; copyGitFail?: string }
 
+// The suite itself runs inside gate.sh in the cloud, and that outer gate hands WBB_GATE_TREE_PRINTED=1
+// (and possibly other WBB_GATE_* overrides) to everything it starts. A script under test must see only
+// what the test gives it, or "the tree line is printed" silently depends on who launched the suite.
+const outerEnv = (): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('WBB_GATE_')));
+
 function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
   const where = stub.cwd ?? r.repo;
   const res = spawnSync('bash', [join(where, 'scripts/cloud-agent/gate.sh'), ...args], {
     cwd: where,
     encoding: 'utf8',
     env: {
-      ...process.env,
+      ...outerEnv(),
       PATH: `${r.bin}:${process.env.PATH ?? ''}`,
       WBB_GATE_NODE_DIR: r.nodeDir,
       WBB_GATE_PYTHON_DIR: r.pyDir,
@@ -253,6 +259,16 @@ describe('scripts/cloud-agent/gate.sh', () => {
     expect({ code: res.code, stdout: res.stdout }).toEqual({ code: 9, stdout: 'GATE: FAIL typecheck\n' });
   });
 
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  test('the tree line does not depend on WBB_GATE_* variables of whoever launched the suite', () => {
+    // In the cloud the suite runs inside gate.sh, which exports WBB_GATE_TREE_PRINTED=1 to its child.
+    vi.stubEnv('WBB_GATE_TREE_PRINTED', '1');
+    const r = gateRig();
+    const res = gate(r);
+    expect(res.stderr).toBe(`gate tree: ${gitOut(r.repo, 'rev-parse', 'HEAD')} clean\n`);
+  });
+
   test('a clean tree is named once on stderr, before any step, with the commit', () => {
     const r = gateRig();
     const res = gate(r);
@@ -327,7 +343,7 @@ describe('scripts/cloud-agent/gate.sh', () => {
     const r = gateRig();
     const res = spawnSync('bash', [join(r.repo, 'scripts/cloud-agent/gate.sh')], {
       cwd: r.repo, encoding: 'utf8',
-      env: { ...process.env, PATH: `${r.bin}:${process.env.PATH ?? ''}`, WBB_GATE_NODE_DIR: r.nodeDir, WBB_GATE_PYTHON_DIR: r.pyDir, WBB_GATE_TREE_PRINTED: '1',
+      env: { ...outerEnv(), PATH: `${r.bin}:${process.env.PATH ?? ''}`, WBB_GATE_NODE_DIR: r.nodeDir, WBB_GATE_PYTHON_DIR: r.pyDir, WBB_GATE_TREE_PRINTED: '1',
         CALL_LOG: r.log, PATH_LOG: join(r.bin, 'path.log'), NODE_V: 'v24.11.1', PY_V: '3.13.1', FAIL_ARGS: 'never', STUB_UID: '1000', ID_USER_EXIT: '0' },
     });
     expect({ code: res.status, stderr: res.stderr }).toEqual({ code: 0, stderr: '' });
@@ -539,7 +555,7 @@ function setupRig(opts: { python?: string[]; node24?: boolean; nodeV?: string; n
 function setup(r: SetupRig, curlOk = false, shaExit = 1, extraEnv: Record<string, string> = {}) {
   const res = spawnSync('bash', [SETUP], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${r.bin}:${process.env.PATH ?? ''}`, WBB_HOST_ROOT: r.root, CALL_LOG: r.log, CURL_OK: curlOk ? '1' : '0', SHA_EXIT: String(shaExit), TMPDIR: r.bin, ...extraEnv },
+    env: { ...outerEnv(), PATH: `${r.bin}:${process.env.PATH ?? ''}`, WBB_HOST_ROOT: r.root, CALL_LOG: r.log, CURL_OK: curlOk ? '1' : '0', SHA_EXIT: String(shaExit), TMPDIR: r.bin, ...extraEnv },
   });
   const calls = readFileSync(r.log, 'utf8').split('\n').filter((l) => l !== '');
   return { code: res.status, stdout: res.stdout, stderr: res.stderr, calls };
