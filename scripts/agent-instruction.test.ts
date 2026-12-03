@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DEPLOYED_EXIT_CODES, REFUSAL_EXIT_CODES, SETTLE_SECONDS } from './data-agent-client/cli';
+import { STALE_VERDICT_FILE_MS } from '../src/jobs/adjudicate-apply';
 
 // docs/agent/triage-fixer.md is the whole of what the cloud agent knows: it quotes exit codes,
 // thresholds, npm scripts and labels that live in the code. A drift between the two would not fail
@@ -52,13 +53,128 @@ test('the instruction defines AGENT_APP=claude exactly once', () => {
   expect(instruction.match(/AGENT_APP=claude/g)).toHaveLength(1);
 });
 
-// The session's shell tool kills a foreground command at 10 minutes; the waits are stated once each.
+test('the instruction states the verdict window the apply step enforces', () => {
+  expect(secondCell('вікно застосування вердиктів (`STALE_VERDICT_FILE_MS`)')).toBe(`${STALE_VERDICT_FILE_MS / 3_600_000} години від \`probedAt\``);
+});
+
+// Document rules: these limits live only in the instruction (no code backs them; 600 s is the session
+// shell tool's kill limit). The value pins them as change detectors; secondCell's length check pins
+// that each is stated in exactly one table row.
 test.each([
   ['найдовший один цикл очікування на передньому плані', '600 с'],
   ['найдовше очікування AI-рев\'ю', '1800 с'],
+  ['найдовше очікування гейта', '1200 с'],
+  ['найдовше очікування cross-review чи рецензента через CLI', '1800 с'],
+  ['найдовше очікування довгої команди data-agent', '1200 с'],
   ['найдовше очікування коду 22 в одній сесії', '900 с'],
-])('the instruction states the wait limit %s as %s', (label, value) => {
+  ['повтор після коду 1', 'один, через 60 с'],
+  ['повтори після `busy` (11)', 'не більше 3, 60 с між спробами'],
+  ['разові `search` і `hydrate` поза реплеєм (`A`)', 'не більше 30 за прогін'],
+  ['прогони гейта за прогін', 'не більше 3'],
+  ['раунди розбору рев\'ю (AI-рев\'ю і рев\'ю власника разом) на один PR', 'не більше 2'],
+  ['відкриті PR агента одночасно', 'не більше 3'],
+  ['коментарі «чекає бюджету» на одну гілку', 'не більше 3'],
+  ['спроби на одне issue', 'не більше 3'],
+])('the instruction states the limit %s as %s', (label, value) => {
   expect(secondCell(label)).toBe(value);
+});
+
+// The one retry form: it repeats only the codes that mean "try again" (1 = unreachable, busy).
+const retryLoop = instruction.split('\n').filter((line) => line.startsWith('n1=0; n11=0; while :;'));
+
+test('the instruction writes the retry loop exactly once', () => {
+  expect(retryLoop).toHaveLength(1);
+});
+
+test.each([
+  ['1', '[ "$rc" -eq 1 ] && [ "$n1" -lt 1 ]'],
+  [String(REFUSAL_EXIT_CODES.busy), `[ "$rc" -eq ${REFUSAL_EXIT_CODES.busy} ] && [ "$n11" -lt 3 ]`],
+])('the retry loop repeats exit code %s', (_code, condition) => {
+  expect(retryLoop.join('\n')).toContain(condition);
+});
+
+test('the retry loop prints the final exit code', () => {
+  expect(retryLoop.join('\n')).toMatch(/done; echo "exit \$rc"$/);
+});
+
+// Protected paths: the table a reader sees and the pattern file the check greps with are one list.
+const pathsSection = instruction.slice(instruction.indexOf('### Перевірка шляхів'), instruction.indexOf('### Звірка чотирьох значень'));
+const protectedTable = [...pathsSection.matchAll(/^\| `([^`]+)` \| /gm)].map((m) => m[1]);
+const heredoc = pathsSection.slice(
+  pathsSection.indexOf("cat > /tmp/wbb-agent/protected.txt <<'EOF'\n") + "cat > /tmp/wbb-agent/protected.txt <<'EOF'\n".length,
+  pathsSection.indexOf('\nEOF\n'),
+);
+const protectedPatterns = heredoc.split('\n').map((p) => new RegExp(p));
+
+test('the protected-path table and the check\'s pattern file are the same list, in the same order', () => {
+  expect(heredoc.split('\n')).toEqual(protectedTable);
+});
+
+// What the gate and CI run as their own machinery, and the documents the agent obeys: a branch that
+// could edit one of these would decide its own verdict.
+test.each([
+  'CLAUDE.md', 'AGENTS.md', 'detent.json', 'docs/agent/triage-fixer.md', 'deploy/deploy.sh', '.github/workflows/ci.yml',
+  '.claude/settings.json', '.detent/prompts/pr-review-find.md', 'scripts/cloud-agent/gate.sh', 'scripts/data-agent-client/cli.ts',
+  'scripts/replay/cli.ts', 'src/data-agent/server.ts', 'scripts/ops/test_run.py', 'scripts/test-temp-runner.ts',
+  'scripts/agent-instruction.test.ts', 'scripts/autodeploy/deploy-hold-check.ts', 'scripts/image-smoke.sh', 'package.json',
+  'extension/package.json', 'package-lock.json', '.npmrc', 'extension/.npmrc', '.gitignore', 'vitest.config.ts',
+  'extension/vitest.config.ts', 'tsconfig.json', 'tsconfig.scripts.json', 'extension/tsconfig.json', 'src/storage/migrations/0001.sql',
+  'scripts/migrations/contract-lint.ts', 'src/storage/schema.ts',
+])('the protected-path check matches %s', (file) => {
+  expect(protectedPatterns.some((re) => re.test(file))).toBe(true);
+});
+
+// The fix surface stays open: a protected list that matched these would stop every fix.
+test.each(['src/domain/untappd-lookup.ts', 'src/domain/untappd-lookup.test.ts', 'spec.md', 'docs/superpowers/specs/2026-12/x-design.md'])(
+  'the protected-path check leaves %s open',
+  (file) => {
+    expect(protectedPatterns.some((re) => re.test(file))).toBe(false);
+  },
+);
+
+// Branch names: one pattern, defined in the Terms and used by the PR filter.
+const branchPattern = /\*\*гілка агента\*\*[\s\S]*?`(\^claude\/[^`]+)`/.exec(instruction)![1];
+const slugPattern = /\*\*`<slug>`\*\*[\s\S]*?рівно `([^`]+)`/.exec(instruction)![1];
+
+test('the PR filter uses the branch pattern of the Terms', () => {
+  expect(instruction).toContain(`test("${branchPattern}")`);
+});
+
+test.each([
+  ['claude/issue-12-spec', true],
+  ['claude/issue-12-spec-2', true],
+  ['claude/issue-12-alias-pair', true],
+  ['claude/issue-12-alias-pair-3', true],
+  ['claude/issue-12-czech-grade-ten-lager', true],
+  ['claude/issue-12-alias-pair-4', false],
+  ['claude/issue-12-spec-4', false],
+  ['claude/issue-12-alias', false],
+  ['claude/issue-12-alias-pair-2-3', false],
+  ['claude/issue-12-a-b-c-d-e', false],
+  ['claude/issue-12-Alias-pair', false],
+  ['claude/issue-x-alias-pair', false],
+])('the branch pattern classifies %s as %s', (name, ok) => {
+  expect(new RegExp(branchPattern).test(name)).toBe(ok);
+});
+
+test.each([
+  ['alias-pair', true],
+  ['czech-grade-ten-lager', true],
+  ['alias', false],
+  ['alias-2', false],
+  ['o-hara-s-stout-x', false],
+  ['alias_pair', false],
+])('the slug pattern classifies %s as %s', (slug, ok) => {
+  expect(new RegExp(slugPattern).test(slug)).toBe(ok);
+});
+
+// The first line of an agent PR's body is what tells it from a PR another cloud session opened.
+test('the PR template starts with the line the PR filter requires', () => {
+  expect(instruction).toMatch(/^```markdown\ntriage-fixer: PR агента для issue #<N>\n\nRefs #<N>$/m);
+});
+
+test('the PR filter requires the template\'s first line', () => {
+  expect(instruction).toContain('--arg first "triage-fixer: PR агента для issue #<N>"');
 });
 
 const npmScripts = [...new Set([...instruction.matchAll(/npm run -s ([a-z][a-z0-9:-]*)/g)].map((m) => m[1]))].sort();
@@ -78,7 +194,7 @@ test('the instruction names exactly the three agent labels', () => {
 });
 
 test('the instruction never writes a closing keyword the GitHub way', () => {
-  expect(instruction).not.toMatch(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#/i);
+  expect(instruction).not.toMatch(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?\s+#/i);
 });
 
 test('the PR template references the issue on a line of its own', () => {
