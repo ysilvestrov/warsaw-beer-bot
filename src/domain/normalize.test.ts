@@ -399,6 +399,21 @@ describe("'family' brewery noise (#309)", () => {
   });
 });
 
+describe("'restauracja' venue-prefix noise (#919)", () => {
+  test('restauracja is dropped so Restauracja Tabun == Tabun and Salio Browar & Restauracja == salio', () => {
+    expect(normalizeBrewery('Restauracja Tabun')).toBe('tabun');
+    expect(normalizeBrewery('Tabun')).toBe('tabun');
+    expect(normalizeBrewery('Salio Browar & Restauracja')).toBe('salio');
+  });
+  test('restauracja is dropped from search query brand tokens', () => {
+    expect(cleanSearchQuery('Restauracja Tabun', 'Angielski Sad')).toBe('Tabun Angielski Sad');
+    expect(cleanSearchQuery('Salio Browar & Restauracja', 'Wild Horses: Malina')).toBe('Salio Wild Horses: Malina');
+  });
+  test('restauracja in beer name is also dropped by BREWERY_NOISE (documented trade-off)', () => {
+    expect(cleanSearchQuery('Tabun', 'Restauracja Sad')).toBe('Tabun Sad');
+  });
+});
+
 describe('AleBrowar brand glue (#327)', () => {
   // Untappd registers the brand as the single token "AleBrowar" (-> "alebrowar").
   // Shops write it spaced ("ALE BROWAR"), so `browar` becomes a droppable

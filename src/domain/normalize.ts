@@ -23,6 +23,8 @@ export const BREWERY_NOISE = new Set([
   'nanobrowar', 'nanobrowary', 'nanobryggeri', 'minipivovar',
   // Descriptor in "<brand> Family Brewery"; never the load-bearing brand token (#309).
   'family',
+  // Polish venue-type prefix ("Restauracja Tabun" -> "Tabun", #919).
+  'restauracja',
 ]);
 
 // Brands whose Untappd-registered name glues together a token that BREWERY_NOISE
