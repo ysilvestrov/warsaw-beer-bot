@@ -411,7 +411,8 @@ describe('deployed --contains', () => {
   }
   const SHALLOW_NO = { 'rev-parse --is-shallow-repository': { status: 0, stdout: 'false\n' } };
   const ANCESTOR = `merge-base --is-ancestor ${FIX} ${SHA}`;
-  const ON_MAIN = `merge-base --is-ancestor ${FIX} origin/main`;
+  // The full ref: a local tag or branch named `origin/main` must not be able to stand in for it.
+  const ON_MAIN = `merge-base --is-ancestor ${FIX} refs/remotes/origin/main`;
   /** Not shallow, and the fix is on origin/main: what every comparison with the service's revision starts from. */
   const READY = { ...SHALLOW_NO, [ON_MAIN]: { status: 0 } };
 

@@ -220,6 +220,24 @@ test('--max-rows 1 probes the first row by beer id, counts the rest unreached, a
   });
 });
 
+test.each([[0], [-1], [1.5], [Number.NaN], [Infinity], ['3' as unknown as number]])(
+  'a direct caller passing maxRows %s is refused before any search is spent',
+  async (maxRows) => {
+    const f = await fixture();
+    const fake = fakeSearch({ found: ['atak', 'pacific', 'rocket'] });
+    await expect(f.run(fake.search, { maxRows })).rejects.toThrow(
+      new Error(`replay: maxRows must be a positive integer or absent, got ${String(maxRows)}`),
+    );
+    expect(fake.queries).toEqual([]);
+  },
+);
+
+test.each([[undefined], [null]])('a direct caller passing maxRows %s is no limit', async (maxRows) => {
+  const f = await fixture();
+  const replay = asReplay(await f.run(fakeSearch({ found: ['atak', 'pacific', 'rocket'] }).search, { maxRows: maxRows as unknown as undefined }));
+  expect([replay.maxRows, replay.stoppedBy]).toEqual([null, null]);
+});
+
 test('--max-rows 2 is deterministic for one codebase: two runs take the same rows, beer id ascending (not a claim about main vs branch)', async () => {
   const f = await fixture();
   const first = asReplay(await f.run(fakeSearch({ found: ['atak', 'pacific', 'rocket'] }).search, { maxRows: 2 }));

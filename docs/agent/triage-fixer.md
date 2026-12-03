@@ -926,8 +926,12 @@ for i in $(seq 1 10); do [ -s /tmp/wbb-agent/gate.rc ] && break; sleep 60; done;
   неправильний виклик; 3 — відмова до кроків, відмова при копіюванні або розбіжність маркера з кодом;
   якщо повторний прогін від `wbbagent` не надрукував останнім рядком `GATE:` — його власний код
   (або 3, якщо той був 0) з `GATE: FAIL preflight`;
-- рядок `gate tree: <sha> clean` у `/tmp/wbb-agent/gate.err` — рівно один на прогін; відмова до кроків
-  його не друкує. Розбіжність маркера з кодом stderr називає так:
+- рядок `gate tree: <sha> clean` у `/tmp/wbb-agent/gate.err` — рівно один на прогін; його друкує
+  батьківський процес від root після того, як копію зроблено, і до запуску повторного прогону; відмова
+  батька його не друкує, а збій власного preflight повторного прогону (не той Node чи Python) стається
+  після нього й закінчується `GATE: FAIL preflight`. Сам рядок нічого не доводить — лише разом із
+  `GATE: PASS` останнім рядком `gate.out` і кодом 0. Останній рядок — тільки `GATE: PASS` або
+  `GATE: FAIL <крок>` (`preflight`, `ci`, `test`, `typecheck`, `build`), інакше гейт додає `GATE: FAIL preflight`. Розбіжність маркера з кодом stderr називає так:
   `gate: the re-run printed '<marker>' but exited <rc>; not trusting the marker`.
 
 Зелений гейт — це `GATE: PASS`, код 0, `gate tree: <sha> clean`, де `<sha>` = `git rev-parse HEAD`

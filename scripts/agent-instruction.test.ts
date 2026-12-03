@@ -50,7 +50,15 @@ test('the instruction states the settle threshold the client enforces', () => {
 // The app marker is the only thing that tells the agent's writes from the owner's (both carry the
 // owner's login): it is defined once, in env.sh, and every filter reads it from there.
 test('the instruction defines AGENT_APP=claude exactly once', () => {
-  expect(instruction.match(/AGENT_APP=claude/g)).toHaveLength(1);
+  expect(instruction.match(/\bAGENT_APP=claude(?![\w.-])/g)).toHaveLength(1);
+});
+
+test('the instruction defines no AGENT_APP value other than claude', () => {
+  expect(instruction.match(/\bAGENT_APP=\S*/g)).toEqual(["AGENT_APP=claude'"]);
+});
+
+test('the variable table gives AGENT_APP the value claude, in whole', () => {
+  expect(secondCell('`$AGENT_APP`')).toBe('`claude` (крок 1)');
 });
 
 test('the instruction states the verdict window the apply step enforces', () => {

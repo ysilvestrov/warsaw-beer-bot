@@ -102,6 +102,11 @@ export function parseIssueReplayFile(path: string, text: string): IssueReplayFil
   if (Object.hasOwn(value, 'maxRows') && value.maxRows !== null && !isPositive(value.maxRows)) throw notReplay;
   const { rows, counts } = value;
   if (!Array.isArray(rows) || !rows.every(isRow)) throw notReplay;
+  // A file must not contradict itself: the runner never probes more rows than its limit, and
+  // never stops "at the limit" when it had none.
+  const limit = value.maxRows ?? null;
+  if (limit !== null && rows.length > (limit as number)) throw notReplay;
+  if (value.stoppedBy === 'max-rows' && limit === null) throw notReplay;
   const ids = rows.map((r) => (r as { beerId: number }).beerId);
   if (new Set(ids).size !== ids.length) throw notReplay;
   if (!isRecord(counts) || !COUNT_KEYS.every((k) => isCount(counts[k])) || counts.probed !== rows.length) throw notReplay;

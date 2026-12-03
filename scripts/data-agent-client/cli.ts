@@ -346,7 +346,7 @@ async function runDeployed(commit: string, deps: DeployedDeps): Promise<CommandO
   }
   // Before the comparison with the service: a branch head that a rebase-merge replaced is on no
   // branch of main, so "is it in the service" would answer 20 for it forever.
-  const onMain = deps.run('git', [...GIT_SAFE, 'merge-base', '--is-ancestor', commit, 'origin/main']);
+  const onMain = deps.run('git', [...GIT_SAFE, 'merge-base', '--is-ancestor', commit, 'refs/remotes/origin/main']);
   if (onMain.status === 1) {
     return notProven([`data-agent: ${commit} is not on origin/main — pass the merge commit of the fix (merge_commit_sha), not the branch head; or origin/main is stale: git fetch origin main`]);
   }

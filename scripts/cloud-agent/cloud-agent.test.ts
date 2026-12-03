@@ -18,13 +18,18 @@ function executable(path: string, body: string): void {
   chmodSync(path, 0o755);
 }
 
+// The rig's own git calls and the script under test see only what the test gives them: not the GIT_*
+// variables or the WBB_GATE_* flags of whoever launched the suite (the outer gate, a git hook).
+const ownEnv = (): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('WBB_GATE_') && !name.startsWith('GIT_')));
+
 function git(cwd: string, ...args: string[]): void {
-  const res = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8' });
+  const res = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8', env: ownEnv() });
   if (res.status !== 0) throw new Error(`git ${args.join(' ')}: ${res.stderr}`);
 }
 
 function gitOut(cwd: string, ...args: string[]): string {
-  return spawnSync('git', args, { cwd, encoding: 'utf8' }).stdout.trim();
+  return spawnSync('git', args, { cwd, encoding: 'utf8', env: ownEnv() }).stdout.trim();
 }
 
 interface GateRig { repo: string; bin: string; home: string; base: string; log: string; nodeDir: string; pyDir: string }
@@ -50,6 +55,9 @@ function gateRig(): GateRig {
   executable(join(bin, 'npm'), [
     'echo "npm $*" >> "$CALL_LOG"',
     'echo "$PATH" > "$PATH_LOG"',
+    'echo "${WBB_GATE_TREE_PRINTED-unset}" >> "${TP_LOG:-/dev/null}"',
+    // NESTED_GATE: during `npm test` start another gate, the way a test inside the suite might.
+    'if [ "$*" = test ] && [ -n "${NESTED_GATE:-}" ]; then g=$NESTED_GATE; unset NESTED_GATE; bash "$g" > /dev/null 2> "$NESTED_ERR"; fi',
     '[ "$*" = "$FAIL_ARGS" ] && exit 7',
     'exit 0',
   ].join('\n'));
@@ -67,13 +75,12 @@ function gateRig(): GateRig {
   return { repo, bin, home, base, log, nodeDir: join(bin, 'no-node'), pyDir: join(bin, 'no-python') };
 }
 
-interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number; idUserExit?: number; mktempExit?: number; rsyncExit?: number; chownExit?: number; home?: string; cloneExit?: number; mktempOut?: string; cwd?: string; base?: string; statUid?: string; runuserSilent?: boolean; runuserMarker?: string; moveHead?: boolean; copyGitFail?: string }
+interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number; idUserExit?: number; mktempExit?: number; rsyncExit?: number; chownExit?: number; home?: string; cloneExit?: number; mktempOut?: string; cwd?: string; base?: string; statUid?: string; runuserSilent?: boolean; runuserMarker?: string; moveHead?: boolean; copyGitFail?: string; gitDir?: string; treePrinted?: boolean; tpLog?: string; nestedGate?: string; nestedErr?: string }
 
 // The suite itself runs inside gate.sh in the cloud, and that outer gate hands WBB_GATE_TREE_PRINTED=1
 // (and possibly other WBB_GATE_* overrides) to everything it starts. A script under test must see only
 // what the test gives it, or "the tree line is printed" silently depends on who launched the suite.
-const outerEnv = (): NodeJS.ProcessEnv =>
-  Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('WBB_GATE_')));
+const outerEnv = ownEnv;
 
 function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
   const where = stub.cwd ?? r.repo;
@@ -82,6 +89,11 @@ function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
     encoding: 'utf8',
     env: {
       ...outerEnv(),
+      ...(stub.gitDir === undefined ? {} : { GIT_DIR: join(stub.gitDir, '.git'), GIT_WORK_TREE: stub.gitDir }),
+      ...(stub.treePrinted ? { WBB_GATE_TREE_PRINTED: '1' } : {}),
+      TP_LOG: stub.tpLog ?? '/dev/null',
+      NESTED_GATE: stub.nestedGate ?? '',
+      NESTED_ERR: stub.nestedErr ?? '/dev/null',
       PATH: `${r.bin}:${process.env.PATH ?? ''}`,
       WBB_GATE_NODE_DIR: r.nodeDir,
       WBB_GATE_PYTHON_DIR: r.pyDir,
@@ -337,6 +349,67 @@ describe('scripts/cloud-agent/gate.sh', () => {
       last: 'GATE: FAIL preflight',
       calls: [],
     });
+  });
+
+  // Another repository with a different HEAD: what an inherited GIT_DIR/GIT_WORK_TREE would point git at.
+  const otherRepo = (): string => {
+    const other = makeTempDirectory('wbb-gate-other-');
+    writeFileSync(join(other, 'other.txt'), 'another repository\n');
+    git(other, 'init', '-q');
+    git(other, 'add', '.');
+    git(other, 'commit', '-q', '-m', 'other');
+    return other;
+  };
+
+  test('not as root, an inherited GIT_DIR and GIT_WORK_TREE do not redirect the tree line to another repository', () => {
+    const r = gateRig();
+    const other = otherRepo();
+    const res = gate(r, [], { gitDir: other });
+    expect({ differ: gitOut(other, 'rev-parse', 'HEAD') !== gitOut(r.repo, 'rev-parse', 'HEAD'), stderr: res.stderr }).toEqual({
+      differ: true,
+      stderr: `gate tree: ${gitOut(r.repo, 'rev-parse', 'HEAD')} clean\n`,
+    });
+  });
+
+  test('as root, an inherited GIT_DIR and GIT_WORK_TREE do not redirect the copy or its tree line to another repository', () => {
+    const r = gateRig();
+    const other = otherRepo();
+    const res = gate(r, [], { uid: '0', gitDir: other });
+    const dir = copyOf(r);
+    expect({ code: res.code, stderr: res.stderr }).toEqual({
+      code: 0,
+      stderr: `gate tree: ${gitOut(r.repo, 'rev-parse', 'HEAD')} clean\ngate ran in ${dir}\n`,
+    });
+  });
+
+  test('the child reads WBB_GATE_TREE_PRINTED and clears it: npm does not see it', () => {
+    const r = gateRig();
+    const tpLog = join(r.bin, 'tp.log');
+    writeFileSync(tpLog, '');
+    gate(r, ['--only', 'test'], { treePrinted: true, tpLog });
+    expect(readFileSync(tpLog, 'utf8')).toBe('unset\nunset\n');
+  });
+
+  test('a gate started by a step of a run that was told the tree is printed still prints its own tree line', () => {
+    const r = gateRig();
+    const nestedErr = join(r.bin, 'nested.err');
+    const res = gate(r, ['--only', 'test'], { treePrinted: true, nestedGate: join(r.repo, 'scripts/cloud-agent/gate.sh'), nestedErr });
+    expect({ outer: res.stderr, nested: readFileSync(nestedErr, 'utf8') }).toEqual({
+      outer: '',
+      nested: `gate tree: ${gitOut(r.repo, 'rev-parse', 'HEAD')} clean\n`,
+    });
+  });
+
+  test.each([[0, 3], [7, 7]])('as root a last line that is not a valid marker (GATE: FAILURE) with exit %i is GATE: FAIL preflight appended, exit %i', (runuserExit, code) => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', runuserExit, runuserMarker: 'GATE: FAILURE' });
+    expect({ code: res.code, stdout: res.stdout }).toEqual({ code, stdout: 'GATE: FAILURE\nGATE: FAIL preflight\n' });
+  });
+
+  test.each(['preflight', 'ci', 'test', 'typecheck', 'build'])('as root GATE: FAIL %s with a non-zero exit is a valid marker and is passed through', (step) => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', runuserExit: 5, runuserMarker: `GATE: FAIL ${step}` });
+    expect({ code: res.code, stdout: res.stdout }).toEqual({ code: 5, stdout: `GATE: FAIL ${step}\n` });
   });
 
   test('a re-run that was told the tree is printed does not print it again', () => {

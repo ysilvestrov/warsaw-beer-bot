@@ -37,19 +37,35 @@
 # (`git -C <copy> rev-parse HEAD`; `clean` only when `git -C <copy> status --porcelain` is empty), so a
 # checkout that moves while the copy is made cannot be named in place of what was tested; if either read
 # fails, that is `GATE: FAIL preflight`, exit 3. The excluded .env*, tmp/ and node_modules are not in
-# the copy, so they never make it dirty. The parent alone prints the line: it tells the re-run (through
-# WBB_GATE_TREE_PRINTED=1 in the environment it hands over) not to print a second one. Not as root the
-# steps run in place, so the line is the tree the script was started from (`unknown` sha when HEAD
-# cannot be read, and a failing `git status` counts as dirty). The line is printed once per run; a
-# refusal before the steps (including root-mode copy failures) prints none. `clean` means only that
-# `git status --porcelain` is empty: gitignored files (extension/node_modules/, dist/, *.db) are still
-# in the copy.
+# the copy, so they never make it dirty. The root PARENT alone prints the line, after the copy is made and
+# before the re-run starts; it tells the re-run (through WBB_GATE_TREE_PRINTED=1 in the environment it
+# hands over) not to print a second one, and the re-run clears that variable at once so nothing it starts
+# inherits it. Not as root the steps run in place, so the line is the tree the script was started from
+# (`unknown` sha when HEAD cannot be read, and a failing `git status` counts as dirty). The line is printed
+# once per run. A refusal by the PARENT (every root-mode refusal and copy failure above) prints none. A
+# failure of the RE-RUN's own preflight (node or python3 wrong on the gate user's PATH) comes AFTER the
+# line and ends `GATE: FAIL preflight`. So the line alone proves nothing: a green gate is the line together
+# with `GATE: PASS` as the last stdout line and exit 0. `clean` means only that `git status --porcelain` is
+# empty: gitignored files (extension/node_modules/, dist/, *.db) are still in the copy. The GIT_* repository
+# variables of the caller are unset at the top, so git reads the directory it is pointed at.
+#
+# The marker check in the parent is exact: the last line must be `GATE: PASS` or `GATE: FAIL <step>` with
+# <step> one of preflight, ci, test, typecheck, build; anything else is replaced by `GATE: FAIL preflight`.
 #
 # Refuses (exit 3) when `node -v` is not v24.x or `python3 -V` is below 3.12: it never skips a gate.
 #
 # Test seams (the environment variables below are read once, here; nothing is ever sourced):
 #   WBB_GATE_USER, WBB_GATE_HOME, WBB_GATE_DIR, WBB_GATE_NODE_DIR, WBB_GATE_PYTHON_DIR
 set -euo pipefail
+
+# Git must look at the directory it is pointed at (`git -C`, the cwd), never at a repository an inherited
+# variable names: with GIT_DIR/GIT_WORK_TREE set, every read below would describe another checkout.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
+
+# The root parent tells its re-run (WBB_GATE_TREE_PRINTED=1) that the tree line is already printed. It is read
+# once here and cleared at once, so nothing this gate starts (npm, the tests, a nested gate) inherits it.
+tree_printed="${WBB_GATE_TREE_PRINTED:-}"
+unset WBB_GATE_TREE_PRINTED
 
 GATE_USER="${WBB_GATE_USER:-wbbagent}"
 GATE_HOME="${WBB_GATE_HOME:-/home/$GATE_USER}"
@@ -131,6 +147,7 @@ if [ "$(id -u)" = 0 ]; then
   set -e
   echo "gate ran in $dir" >&2
   last=$(tail -n 1 "$out" 2>/dev/null || true)
+  # A valid marker is exactly `GATE: PASS` or `GATE: FAIL <step>` with a step this script itself prints.
   case "$last" in
     "GATE: PASS")
       if [ "$rc" -ne 0 ]; then
@@ -139,7 +156,7 @@ if [ "$(id -u)" = 0 ]; then
         exit 3
       fi
       ;;
-    "GATE: FAIL"*)
+    "GATE: FAIL preflight" | "GATE: FAIL ci" | "GATE: FAIL test" | "GATE: FAIL typecheck" | "GATE: FAIL build")
       if [ "$rc" -eq 0 ]; then
         echo "gate: the re-run printed '$last' but exited 0; not trusting the marker" >&2
         echo "GATE: FAIL preflight"
@@ -179,7 +196,7 @@ run_step() {
   fi
 }
 
-if [ "${WBB_GATE_TREE_PRINTED:-}" != 1 ]; then echo "gate tree: $(tree_line)" >&2; fi
+if [ "$tree_printed" != 1 ]; then echo "gate tree: $(tree_line)" >&2; fi
 
 run_step ci npm ci
 if [ -z "$ONLY" ] || [ "$ONLY" = test ]; then run_step test npm test; fi

@@ -120,6 +120,11 @@ const removeIfPresent = (path: string): void => {
  * refused canary, opening or closing, discards the run: no file, the reason instead.
  */
 export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOutcome> {
+  // A limit the file parser would refuse is refused here, before a canary or a search is spent.
+  const requested: unknown = deps.maxRows;
+  if (requested !== undefined && requested !== null && !(Number.isSafeInteger(requested) && (requested as number) >= 1)) {
+    throw new Error(`replay: maxRows must be a positive integer or absent, got ${String(requested)}`);
+  }
   const codeRevision = deps.codeRevision ?? readCodeRevision();
   const bytes = readFileSync(deps.snapshotPath);
   checkSnapshotHeader(deps.snapshotPath, bytes);

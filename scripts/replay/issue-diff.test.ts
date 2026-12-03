@@ -141,6 +141,13 @@ const broken: [string, (f: Record<string, unknown>) => string][] = [
   ['a maxRows of zero', (f) => JSON.stringify({ ...f, maxRows: 0 })],
   ['a maxRows that is a string', (f) => JSON.stringify({ ...f, maxRows: '5' })],
   ['a maxRows that is fractional', (f) => JSON.stringify({ ...f, maxRows: 1.5 })],
+  ['more result rows than maxRows (3 rows, maxRows 2)', (f) => JSON.stringify({ ...f, maxRows: 2 })],
+  ['more result rows than maxRows, even when it says it stopped at the limit', (f) => JSON.stringify({ ...f, maxRows: 2, stoppedBy: 'max-rows' })],
+  ['stoppedBy max-rows with no maxRows (null)', (f) => JSON.stringify({ ...f, maxRows: null, stoppedBy: 'max-rows' })],
+  ['stoppedBy max-rows with no maxRows (field absent)', (f) => {
+    const { maxRows: _omitted, ...rest } = f;
+    return JSON.stringify({ ...rest, stoppedBy: 'max-rows' });
+  }],
   ['a malformed revision', (f) => JSON.stringify({ ...f, codeRevision: { commit: 'abc', dirty: false } })],
   ['probedAt that is not a string', (f) => JSON.stringify({ ...f, probedAt: 7 })],
   ['a snapshot digest that is empty', (f) => JSON.stringify({ ...f, snapshotSha256: '' })],
@@ -165,6 +172,16 @@ test('parseIssueReplayFile reads a file from before --max-rows (no maxRows field
 
 test('parseIssueReplayFile reads back a max-rows stop with its limit', () => {
   const file = sampleIssueReplay({ stoppedBy: 'max-rows', maxRows: 3 });
+  expect(parseIssueReplayFile('a.json', JSON.stringify(file))).toEqual(file);
+});
+
+test('parseIssueReplayFile accepts exactly maxRows result rows (the boundary), stopped or not', () => {
+  const file = sampleIssueReplay({ maxRows: 3 });
+  expect(parseIssueReplayFile('a.json', JSON.stringify(file))).toEqual(file);
+});
+
+test('parseIssueReplayFile accepts a limit above the row count', () => {
+  const file = sampleIssueReplay({ maxRows: 4 });
   expect(parseIssueReplayFile('a.json', JSON.stringify(file))).toEqual(file);
 });
 
