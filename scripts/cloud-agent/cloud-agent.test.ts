@@ -55,16 +55,19 @@ function gateRig(): GateRig {
   ].join('\n'));
   executable(join(bin, 'id'), 'if [ "$1" = -u ]; then echo "$STUB_UID"; else exit "$ID_USER_EXIT"; fi');
   executable(join(bin, 'chown'), 'echo "chown $*" >> "$CALL_LOG"\nexit "$CHOWN_EXIT"');
-  executable(join(bin, 'mktemp'), '[ "$MKTEMP_EXIT" = 0 ] || exit "$MKTEMP_EXIT"\n[ -z "${MKTEMP_OUT:-}" ] || { echo "$MKTEMP_OUT"; exit 0; }\n/usr/bin/mktemp "$@"');
+  // MKTEMP_MOVE_HEAD=1 commits in the checkout at the moment the copy directory is made: the
+  // checkout's HEAD then differs from what it was before the copy began.
+  executable(join(bin, 'mktemp'), '[ "$MKTEMP_EXIT" = 0 ] || exit "$MKTEMP_EXIT"\n[ "${MKTEMP_MOVE_HEAD:-0}" != 1 ] || /usr/bin/git -c user.name=t -c user.email=t@example.test commit -q --allow-empty -m moved\n[ -z "${MKTEMP_OUT:-}" ] || { echo "$MKTEMP_OUT"; exit 0; }\n/usr/bin/mktemp "$@"');
   executable(join(bin, 'rsync'), 'echo "rsync $*" >> "$RSYNC_LOG"\n/usr/bin/rsync "$@"\nrc=$?\n[ "$RSYNC_EXIT" = 0 ] || exit "$RSYNC_EXIT"\nexit "$rc"');
-  executable(join(bin, 'git'), 'if [ "$1" = clone ] && [ "$CLONE_EXIT" != 0 ]; then exit "$CLONE_EXIT"; fi\nexec /usr/bin/git "$@"');
+  // COPY_GIT_FAIL=<subcommand> makes `git -C <dir> <subcommand>` fail (the reads of the copy).
+  executable(join(bin, 'git'), 'if [ "$1" = clone ] && [ "$CLONE_EXIT" != 0 ]; then exit "$CLONE_EXIT"; fi\nif [ "$1" = -C ] && [ "${3:-}" = "${COPY_GIT_FAIL:-none}" ]; then exit 128; fi\nexec /usr/bin/git "$@"');
   // The ownership check reads `stat -c %u`: STAT_UID stands in for the owner of the gate directory.
   executable(join(bin, 'stat'), '[ -z "${STAT_UID:-}" ] || { echo "$STAT_UID"; exit 0; }\nexec /usr/bin/stat "$@"');
   executable(join(bin, 'runuser'), 'echo "runuser $* (cwd $PWD)" >> "$CALL_LOG"\ngit rev-parse HEAD > "$HEAD_LOG" 2>&1\n[ "$RUNUSER_SILENT" != 1 ] || exit "$RUNUSER_EXIT"\necho "$RUNUSER_MARKER"\nexit "$RUNUSER_EXIT"');
   return { repo, bin, home, base, log, nodeDir: join(bin, 'no-node'), pyDir: join(bin, 'no-python') };
 }
 
-interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number; idUserExit?: number; mktempExit?: number; rsyncExit?: number; chownExit?: number; home?: string; cloneExit?: number; mktempOut?: string; cwd?: string; base?: string; statUid?: string; runuserSilent?: boolean; runuserMarker?: string }
+interface Stub { nodeV?: string; pyV?: string; failArgs?: string; uid?: string; runuserExit?: number; idUserExit?: number; mktempExit?: number; rsyncExit?: number; chownExit?: number; home?: string; cloneExit?: number; mktempOut?: string; cwd?: string; base?: string; statUid?: string; runuserSilent?: boolean; runuserMarker?: string; moveHead?: boolean; copyGitFail?: string }
 
 function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
   const where = stub.cwd ?? r.repo;
@@ -94,6 +97,8 @@ function gate(r: GateRig, args: string[] = [], stub: Stub = {}) {
       CHOWN_EXIT: String(stub.chownExit ?? 0),
       CLONE_EXIT: String(stub.cloneExit ?? 0),
       MKTEMP_OUT: stub.mktempOut ?? '',
+      MKTEMP_MOVE_HEAD: stub.moveHead ? '1' : '0',
+      COPY_GIT_FAIL: stub.copyGitFail ?? 'none',
       RSYNC_LOG: join(r.bin, 'rsync.log'),
       HEAD_LOG: join(r.bin, 'head.log'),
     },
@@ -269,12 +274,53 @@ describe('scripts/cloud-agent/gate.sh', () => {
     expect(res.stderr).toBe("gate: refusing to run: node is 'v22.0.0', need v24.x\n");
   });
 
-  test('as root the tree line names the source tree before the copy, once: the re-run is told not to print its own', () => {
+  test('as root the tree line names the copy that is tested, once: the re-run is told not to print its own', () => {
     const r = gateRig();
     writeFileSync(join(r.repo, 'src/new.ts'), 'new\n');
     const res = gate(r, [], { uid: '0' });
     expect(res.stderr.split('\n').filter((l) => l.startsWith('gate tree:'))).toEqual([`gate tree: ${gitOut(r.repo, 'rev-parse', 'HEAD')} dirty`]);
     expect(res.calls[1]).toContain(' WBB_GATE_TREE_PRINTED=1 bash ');
+  });
+
+  test('as root the tree line is read from the copy: a commit made in the checkout while the copy is being made is the commit named', () => {
+    const r = gateRig();
+    const before = gitOut(r.repo, 'rev-parse', 'HEAD');
+    const res = gate(r, [], { uid: '0', moveHead: true });
+    const dir = copyOf(r);
+    const copyHead = gitOut(dir, 'rev-parse', 'HEAD');
+    expect({ code: res.code, moved: copyHead !== before, stderr: res.stderr }).toEqual({
+      code: 0,
+      moved: true,
+      stderr: `gate tree: ${copyHead} clean\ngate ran in ${dir}\n`,
+    });
+  });
+
+  test.each([
+    ['an uncommitted edit in the checkout', 'dirty', (repo: string) => writeFileSync(join(repo, 'src/a.ts'), 'edited\n')],
+    ['only .env, .env.* and tmp/ in the checkout (excluded from the copy)', 'clean', (repo: string) => {
+      writeFileSync(join(repo, '.env'), 'SECRET=1\n');
+      writeFileSync(join(repo, '.env.production'), 'SECRET=2\n');
+      mkdirSync(join(repo, 'tmp'));
+      writeFileSync(join(repo, 'tmp/scratch.txt'), 'scratch\n');
+    }],
+  ])('as root %s names the copy %s', (_label, state, touch) => {
+    const r = gateRig();
+    touch(r.repo);
+    const res = gate(r, [], { uid: '0' });
+    const dir = copyOf(r);
+    expect(res.stderr).toBe(`gate tree: ${gitOut(dir, 'rev-parse', 'HEAD')} ${state}\ngate ran in ${dir}\n`);
+  });
+
+  test.each([['rev-parse'], ['status']])('as root a failing git %s on the copy is exit 3, GATE: FAIL preflight, no tree line, no chown or re-run', (sub) => {
+    const r = gateRig();
+    const res = gate(r, [], { uid: '0', copyGitFail: sub });
+    const dir = copyOf(r);
+    expect({ code: res.code, stderr: res.stderr, last: lastLine(res.stdout), calls: res.calls }).toEqual({
+      code: 3,
+      stderr: `gate: refusing to run: git could not read HEAD and status of the copy ${dir} (the copy is left there)\n`,
+      last: 'GATE: FAIL preflight',
+      calls: [],
+    });
   });
 
   test('a re-run that was told the tree is printed does not print it again', () => {

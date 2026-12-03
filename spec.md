@@ -2882,7 +2882,7 @@ submit сторінки до backend або паузу між сторінкам
   лінкує наявний `/usr/bin/python3.13` або `/usr/bin/python3.12` і завершується помилкою, якщо немає жодного;
   `gate.sh` біжить як цей користувач (від root робить незалежну копію — `git clone` + робоче дерево поверх
   через `rsync --delete`, без `/.env`, `/.env.*` і `/tmp` — у нову теку `/opt/wbb-gate/gate.XXXXXX`, недоступну для запису користувачеві гейта; видаляє лише в цій новій теці) і друкує останнім рядком `GATE: PASS` або `GATE: FAIL <крок>`
-  (`ci`, `test`, `typecheck`, `build`, `preflight`), попередньо в stderr `gate tree: <sha> clean|dirty`; від root маркер дитини мусить збігатися з її кодом виходу, інакше `GATE: FAIL preflight` і код 3; відмова за версією Node чи Python — код 3.
+  (`ci`, `test`, `typecheck`, `build`, `preflight`), попередньо в stderr `gate tree: <sha> clean|dirty` (від root — про копію, на якій біжать кроки, прочитану після копіювання й до передачі `wbbagent`; невдале читання — `GATE: FAIL preflight`, код 3); від root маркер дитини мусить збігатися з її кодом виходу, інакше `GATE: FAIL preflight` і код 3; відмова за версією Node чи Python — код 3.
 - **Агент-виконавець** (стадія 2): уся його поведінка — вибір роботи, доказ реплею, закриття, зупинки —
   описана в одному місці, `docs/agent/triage-fixer.md`; цей розділ її не повторює, а дизайн —
   `docs/superpowers/specs/2026-12/2026-12-01-autonomous-triage-fixer-design.md`. Стан між прогонами

@@ -32,14 +32,18 @@
 # with 0, `GATE: FAIL ...` only with a non-zero code. A disagreement (a marker the child's code does not
 # back) is `GATE: FAIL preflight` as the last stdout line, exit 3, and both values on stderr.
 #
-# Before any step, stderr names what is being checked: `gate tree: <sha> clean` or `gate tree: <sha> dirty`
-# (`git status --porcelain` of the tree the script was started from; `unknown` sha when HEAD cannot be
-# read, and a failing `git status` counts as dirty). As root that is the SOURCE tree, read before the copy
-# is made, and printed by the parent only: it tells the re-run (through WBB_GATE_TREE_PRINTED=1 in the
-# environment it hands over) not to print a second line about the copy. The line is printed once per run;
-# a refusal before the steps (including root-mode copy failures) prints none. `clean` means only that
+# Before any step, stderr names what is being checked: `gate tree: <sha> clean` or `gate tree: <sha> dirty`.
+# As root that is the COPY the steps run on, read after the clone and the rsync and before the hand-over
+# (`git -C <copy> rev-parse HEAD`; `clean` only when `git -C <copy> status --porcelain` is empty), so a
+# checkout that moves while the copy is made cannot be named in place of what was tested; if either read
+# fails, that is `GATE: FAIL preflight`, exit 3. The excluded .env*, tmp/ and node_modules are not in
+# the copy, so they never make it dirty. The parent alone prints the line: it tells the re-run (through
+# WBB_GATE_TREE_PRINTED=1 in the environment it hands over) not to print a second one. Not as root the
+# steps run in place, so the line is the tree the script was started from (`unknown` sha when HEAD
+# cannot be read, and a failing `git status` counts as dirty). The line is printed once per run; a
+# refusal before the steps (including root-mode copy failures) prints none. `clean` means only that
 # `git status --porcelain` is empty: gitignored files (extension/node_modules/, dist/, *.db) are still
-# copied into the gate copy, except the excluded .env*, tmp/ and the root node_modules.
+# in the copy.
 #
 # Refuses (exit 3) when `node -v` is not v24.x or `python3 -V` is below 3.12: it never skips a gate.
 #
@@ -73,7 +77,7 @@ done
 
 cd "$(dirname "$0")/../.."
 
-# `<sha> clean|dirty` for the tree this script was started from.
+# `<sha> clean|dirty` for the tree this script was started from (the non-root path, which runs in place).
 tree_line() {
   local sha state status
   sha=$(git rev-parse HEAD 2> /dev/null) || sha=unknown
@@ -100,7 +104,6 @@ if [ "$(id -u)" = 0 ]; then
   [ -d "$GATE_BASE" ] && [ ! -L "$GATE_BASE" ] && [ "$(stat -c %u "$GATE_BASE" 2>/dev/null)" = 0 ] \
     || refuse "$GATE_BASE is missing, not a directory or not owned by root (run scripts/cloud-agent/setup.sh)"
   git rev-parse --is-inside-work-tree > /dev/null 2>&1 || refuse "$PWD is not a git work tree, so there is nothing to clone"
-  source_tree=$(tree_line)
   dir=$(mktemp -d "$GATE_BASE/gate.XXXXXX") || refuse "mktemp could not create a directory under $GATE_BASE"
   # The rsync below uses --delete: it must only ever run on the directory created just above.
   case "$dir" in
@@ -110,8 +113,14 @@ if [ "$(id -u)" = 0 ]; then
   case "$dir" in /*) ;; *) refuse "the copy directory '$dir' is not an absolute path; not copying" ;; esac
   git clone -q --no-hardlinks . "$dir" || refuse "git clone into $dir failed (the partial copy is left there)"
   rsync -a --delete --exclude=/.git --exclude=/node_modules --exclude=/.env --exclude='/.env.*' --exclude=/tmp ./ "$dir"/ || refuse "rsync into $dir failed (the partial copy is left there)"
+  # The tree line names what the steps will run on: the copy, read before it is handed over (root reads a
+  # root-owned repository, so git's ownership check does not get in the way).
+  copy_sha=$(git -C "$dir" rev-parse HEAD 2> /dev/null) \
+    && copy_status=$(git -C "$dir" status --porcelain --untracked-files=normal 2> /dev/null) \
+    || refuse "git could not read HEAD and status of the copy $dir (the copy is left there)"
+  if [ -z "$copy_status" ]; then copy_state=clean; else copy_state=dirty; fi
   chown -R "$GATE_USER": "$dir" || refuse "chown of $dir to $GATE_USER failed"
-  echo "gate tree: $source_tree" >&2
+  echo "gate tree: $copy_sha $copy_state" >&2
   cd "$dir"
   # The child's stdout goes to the caller live and to a root-owned file next to the copy, whose last
   # line must be the child's `GATE:` marker.
