@@ -27,6 +27,7 @@ import { nameIdentity, candidateIdentity, identityAllowsApprox, type NameIdentit
 import { isMovedLetterName } from './moved-letter';
 import { isColonPrefixTailMatch, extractColonTails } from './colon-prefix';
 import { digitIdentity, readNameDigits, type NameDigits } from './digit-identity';
+import { seriesBannerBrand } from './series-banner';
 
 const NAME_FUZZY_THRESHOLD = 0.85;
 const NEAR_TOKEN_SIM = 0.75;
@@ -1193,6 +1194,34 @@ export async function lookupBeer(
       const outcome = judge(results);
       if (outcome) return outcome;
       break;
+    }
+  }
+
+  // #732: a curated series banner in a brewery part (`Pinta Miesiaca Listopad Brewery`) zeroes the query.
+  // Only after the whole ladder found NOTHING, before the name retries, and never inside them (they
+  // recurse with a flag set), so the brand query is tried once and beers that find anything are untouched.
+  // The brewery gate still judges against the raw input brewery.
+  if (!headRetried && !descriptorRetried && seenCandidates.length === 0) {
+    for (const part of parts) {
+      const brand = seriesBannerBrand(part);
+      if (brand === null) continue;
+      const query = searchQueryLadder(brand, name)[0];
+      if (triedQueries.has(query)) continue;
+      triedQueries.add(query);
+      triedUrls.push(buildSearchUrl(query));
+      let results: SearchResult[];
+      try {
+        results = await args.search.search(query);
+      } catch (error) {
+        if (error instanceof HttpError && isBlockStatus(error.status)) {
+          return { kind: 'blocked', searchUrl: buildSearchUrl(query) };
+        }
+        return { kind: 'transient', error };
+      }
+      seenCandidates.push(...results);
+      if (results.length === 0) continue;
+      const outcome = judge(results);
+      if (outcome) return outcome;
     }
   }
 
