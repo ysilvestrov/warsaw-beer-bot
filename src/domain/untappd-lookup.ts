@@ -1200,7 +1200,10 @@ export async function lookupBeer(
   // #732: a curated series banner in a brewery part (`Pinta Miesiaca Listopad Brewery`) zeroes the query.
   // Only after the whole ladder found NOTHING, before the name retries, and never inside them (they
   // recurse with a flag set), so the brand query is tried once and beers that find anything are untouched.
-  // The brewery gate still judges against the raw input brewery.
+  // The brewery gate still judges against the raw input brewery. Candidates this rung saw and refused are
+  // counted apart (bannerSeen): they are triage evidence, but they must not switch off the name retries
+  // below, which ran on these inputs before the rung existed.
+  let bannerSeen = 0;
   if (!headRetried && !descriptorRetried && seenCandidates.length === 0) {
     for (const part of parts) {
       const brand = seriesBannerBrand(part);
@@ -1219,14 +1222,21 @@ export async function lookupBeer(
         return { kind: 'transient', error };
       }
       seenCandidates.push(...results);
+      bannerSeen += results.length;
       if (results.length === 0) continue;
       const outcome = judge(results);
-      if (outcome) return outcome;
+      // The brand query is wider than the tap's own: the same alcohol-class and ABV guards as #664/#353.
+      if (outcome?.kind === 'matched' && (
+        isAlcoholClassMismatch(abv, identityName, outcome.result)
+        || isDescriptorAbvMismatch(abv, outcome.result.abv)
+      )) continue;
+      if (outcome?.kind === 'matched') return outcome;
     }
   }
+  const nothingFound = () => seenCandidates.length === bannerSeen;
 
   // #664: shorten only the query. This invocation's matchAgainst closure retains the full input.
-  const seriesHead = !headRetried && !descriptorRetried && seenCandidates.length === 0
+  const seriesHead = !headRetried && !descriptorRetried && nothingFound()
     ? numberedSeriesHead(name, brewery) : null;
   if (seriesHead) {
     for (const part of parts) {
@@ -1258,7 +1268,7 @@ export async function lookupBeer(
   // If the name has a comma/#N flavour-list tail, retry the WHOLE lookup once with the head only,
   // so the tail cannot AND-zero the Algolia search. Matching then evaluates the head (brewery gate
   // unchanged) — this is what lets a short Untappd name match. Single retry (headRetried guard).
-  if (!hasExplicitSeriesMarker && !headRetried && seenCandidates.length === 0) {
+  if (!hasExplicitSeriesMarker && !headRetried && nothingFound()) {
     const head = headBeforeTail(name);
     if (head) {
       const retry = await lookupBeer({ ...args, name: head }, true, descriptorRetried, inputDigits, identityName);
@@ -1276,7 +1286,7 @@ export async function lookupBeer(
   // #353 fallback: the search returned zero candidates across every brewery part due to
   // trailing style descriptors or packaging/format tokens over-constraining Algolia's AND-query.
   // Retry once with descriptors/packaging stripped, protected by alcohol-class and ABV guards.
-  if (!hasExplicitSeriesMarker && !descriptorRetried && seenCandidates.length === 0) {
+  if (!hasExplicitSeriesMarker && !descriptorRetried && nothingFound()) {
     const stripped = stripDescriptorAndPackaging(name);
     if (stripped) {
       const retry = await lookupBeer({ ...args, name: stripped }, headRetried, true, inputDigits, identityName);

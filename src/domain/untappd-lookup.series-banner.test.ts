@@ -79,6 +79,31 @@ describe('#732 series-banner rung', () => {
     ]);
   });
 
+  test('brand candidates the matcher refuses do not disable the #353 retry', async () => {
+    const search = scriptedSearch({ 'PINTA Ponga Pilsner': BRONCO, 'PINTA Miesiaca Listopad Ponga': PONGA });
+    const out = await lookupBeer({ brewery: 'PINTA Miesiaca Listopad Brewery', name: 'Ponga Pilsner 12°', abv: 5.0, search });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 7640270 } });
+    expect(search.queries).toEqual([
+      'PINTA Miesiaca Listopad Ponga Pilsner',
+      'PINTA Ponga Pilsner',
+      'PINTA Miesiaca Listopad Ponga',
+    ]);
+  });
+
+  test('a non-alcoholic tap never takes the alcoholic brand hit', async () => {
+    const search = scriptedSearch({ 'PINTA Ponga': PONGA });
+    const out = await lookupBeer({ brewery: 'PINTA Miesiaca Listopad Brewery', name: 'Ponga 12°', abv: 0.5, search });
+    expect(out.kind).toBe('not_found');
+    expect(search.queries).toEqual(['PINTA Miesiaca Listopad Ponga', 'PINTA Ponga']);
+  });
+
+  test('a brand hit whose ABV contradicts the tap is refused', async () => {
+    const search = scriptedSearch({ 'PINTA Ponga': PONGA });
+    const out = await lookupBeer({ brewery: 'PINTA Miesiaca Listopad Brewery', name: 'Ponga 12°', abv: 7.0, search });
+    expect(out.kind).toBe('not_found');
+    expect(search.queries).toEqual(['PINTA Miesiaca Listopad Ponga', 'PINTA Ponga']);
+  });
+
   test('banner in a collab: the brand query only for the banner part', async () => {
     const search = scriptedSearch({});
     const out = await lookupBeer({ brewery: 'PINTA Miesiaca Listopad Brewery / Other Brewery', name: 'Ponga 12°', abv: 5.0, search });
