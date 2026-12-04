@@ -83,19 +83,29 @@ export function isAllowedGitHubRequest(
   path: string,
   repo: string = DEFAULT_GITHUB_REPO,
 ): boolean {
-  if (!path || path.includes('\\')) return false;
+  if (!path || !path.startsWith('/') || path.includes('\\')) return false;
   const qIndex = path.indexOf('?');
-  const pathname = qIndex === -1 ? path : path.slice(0, qIndex);
-  if (pathname.includes('//')) return false;
-  const segments = pathname.split('/');
+  const rawPathname = qIndex === -1 ? path : path.slice(0, qIndex);
+  if (rawPathname.includes('//') || /%2e|%2f|%5c/i.test(rawPathname)) return false;
+
+  let normalizedPath: string;
+  try {
+    const parsed = new URL(path, 'https://api.github.com');
+    if (parsed.origin !== 'https://api.github.com') return false;
+    normalizedPath = parsed.pathname;
+  } catch {
+    return false;
+  }
+
+  const segments = rawPathname.split('/');
   if (segments.some((seg) => seg === '..' || seg === '.')) return false;
 
   const repoPrefix = `/repos/${repo}`;
-  if (pathname !== repoPrefix && !pathname.startsWith(`${repoPrefix}/`)) return false;
+  if (normalizedPath !== repoPrefix && !normalizedPath.startsWith(`${repoPrefix}/`)) return false;
 
   if (method === 'GET') return true;
 
-  const rest = pathname.slice(repoPrefix.length);
+  const rest = normalizedPath.slice(repoPrefix.length);
   if (rest === '/issues' || rest.startsWith('/issues/')) return true;
   if (rest === '/pulls') return true;
   if (rest.startsWith('/pulls/')) {

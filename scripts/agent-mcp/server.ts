@@ -21,8 +21,10 @@ const execFileAsync = promisify(execFile);
 let cachedInstallId: number | null = null;
 let cachedToken: { token: string; expiresAtMs: number } | null = null;
 
-function redact(text: unknown, config: AgentMcpConfig): string {
-  return redactSecrets(String(text ?? ''), [config.dataAgentToken, cachedToken?.token]);
+function redact(text: unknown, config: AgentMcpConfig, extraSecrets: ReadonlyArray<string | undefined> = []): string {
+  const token = cachedToken?.token;
+  const basic = token ? Buffer.from(`x-access-token:${token}`).toString('base64') : undefined;
+  return redactSecrets(String(text ?? ''), [config.dataAgentToken, token, basic, ...extraSecrets]);
 }
 
 async function getInstallationToken(config: AgentMcpConfig): Promise<string> {
@@ -304,28 +306,42 @@ server.tool(
     const workDir = assertSafeCwd(cwd, config.defaultRepoDir);
     const token = await getInstallationToken(config);
     const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
-    const gitArgs = [
-      '-c',
-      `http.https://github.com/.extraHeader=Authorization: Basic ${basic}`,
-      'push',
-      ...(forceWithLease ? ['--force-with-lease'] : []),
-      'origin',
-      branch,
-    ];
+    const gitArgs = ['push', ...(forceWithLease ? ['--force-with-lease'] : []), 'origin', branch];
+    const gitEnv = {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'http.https://github.com/.extraHeader',
+      GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+    };
+    const isWsl = process.platform === 'win32' && workDir.startsWith('/');
     try {
-      const { stdout, stderr } = await execFileAsync('git', gitArgs, {
-        cwd: workDir,
-        timeout: 120 * 1000,
-        windowsHide: true,
+      const { stdout, stderr } = isWsl
+        ? await execFileAsync('wsl.exe', ['--cd', workDir, 'git', ...gitArgs], {
+            env: {
+              ...process.env,
+              ...gitEnv,
+              WSLENV: 'GIT_CONFIG_COUNT/u:GIT_CONFIG_KEY_0/u:GIT_CONFIG_VALUE_0/u',
+            },
+            timeout: 120 * 1000,
+            windowsHide: true,
+          })
+        : await execFileAsync('git', gitArgs, {
+            cwd: workDir,
+            env: { ...process.env, ...gitEnv },
+            timeout: 120 * 1000,
+            windowsHide: true,
+          });
+      return textResult({
+        exitCode: 0,
+        stdout: redact(stdout, config, [token, basic]),
+        stderr: redact(stderr, config, [token, basic]),
       });
-      return textResult({ exitCode: 0, stdout: redact(stdout, config), stderr: redact(stderr, config) });
     } catch (err: unknown) {
       const e = err as { code?: number; stdout?: string; stderr?: string; message?: string };
       return textResult(
         {
           exitCode: typeof e.code === 'number' ? e.code : 1,
-          stdout: redact(e.stdout || '', config),
-          stderr: redact(e.stderr || e.message || '', config),
+          stdout: redact(e.stdout || '', config, [token, basic]),
+          stderr: redact(e.stderr || e.message || '', config, [token, basic]),
         },
         true,
       );

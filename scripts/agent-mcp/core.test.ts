@@ -105,6 +105,8 @@ describe('isAllowedGitHubRequest', () => {
     expect(isAllowedGitHubRequest('PATCH', `/repos/${repo}/git/refs/heads/main`, repo)).toBe(false);
     expect(isAllowedGitHubRequest('POST', `/repos/${repo}/git/refs`, repo)).toBe(false);
     expect(isAllowedGitHubRequest('PUT', `/repos/${repo}/pulls/1027/merge`, repo)).toBe(false);
+    expect(isAllowedGitHubRequest('PUT', `/repos/${repo}/pulls/1/%2e%2e/2/merge`, repo)).toBe(false);
+    expect(isAllowedGitHubRequest('GET', `/repos/${repo}/%2e%2e/other/issues`, repo)).toBe(false);
     expect(isAllowedGitHubRequest('DELETE', `/repos/${repo}/releases/1`, repo)).toBe(false);
   });
 });
