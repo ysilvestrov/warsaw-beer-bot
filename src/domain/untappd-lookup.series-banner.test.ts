@@ -90,6 +90,15 @@ describe('#732 series-banner rung', () => {
     ]);
   });
 
+  test('an unresolved tie on the brand query ends the lookup: the #353 retry does not pick one side', async () => {
+    const pongo = r(5200001, 'PINTA', 'Pongo', 5.0, 'Pilsner');
+    const ponge = r(5200002, 'PINTA', 'Ponge', 5.0, 'Pilsner');
+    const search = scriptedSearch({ 'PINTA Ponga Pilsner': [pongo, ponge], 'PINTA Miesiaca Listopad Ponga': [pongo] });
+    const out = await lookupBeer({ brewery: 'PINTA Miesiaca Listopad Brewery', name: 'Ponga Pilsner 12°', abv: 5.0, search });
+    expect(out.kind).toBe('not_found');
+    expect(search.queries).toEqual(['PINTA Miesiaca Listopad Ponga Pilsner', 'PINTA Ponga Pilsner']);
+  });
+
   test('a non-alcoholic tap never takes the alcoholic brand hit', async () => {
     const search = scriptedSearch({ 'PINTA Ponga': PONGA });
     const out = await lookupBeer({ brewery: 'PINTA Miesiaca Listopad Brewery', name: 'Ponga 12°', abv: 0.5, search });

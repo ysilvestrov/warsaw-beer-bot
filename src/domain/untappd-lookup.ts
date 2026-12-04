@@ -1230,7 +1230,9 @@ export async function lookupBeer(
         isAlcoholClassMismatch(abv, identityName, outcome.result)
         || isDescriptorAbvMismatch(abv, outcome.result.abv)
       )) continue;
-      if (outcome?.kind === 'matched') return outcome;
+      // A terminal not_found is an unresolved tie between candidates of this beer: it ends the lookup, as in
+      // the ladder above and in #664 — a shorter retry query must not pick one side of a tie nothing resolved.
+      if (outcome) return outcome;
     }
   }
   const nothingFound = () => seenCandidates.length === bannerSeen;
