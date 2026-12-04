@@ -50,6 +50,8 @@
     "scripts/data-agent-env-example.test.ts",
     "scripts/data-agent-client/npm-scripts.test.ts",
     "scripts/cloud-agent/cloud-agent.test.ts",
-    "scripts/data-agent-smoke.test.ts"
+    "scripts/data-agent-smoke.test.ts",
+    // Antigravity local MCP bridge (A2A + GitHub App).
+    "scripts/agent-mcp/**/*.ts"
   ]
 }

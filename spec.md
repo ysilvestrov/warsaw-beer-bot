@@ -2868,6 +2868,11 @@ submit сторінки до backend або паузу між сторінкам
   `deploy.sh` судить про `dirty` за деревом, яке ішло в rsync (знімок перед rsync і в момент запису).
 - **Журнал.** На кожен виклик зареєстрованого skill-а — один рядок `data-agent: skill call`
   (`skill`, `outcome`, `reason`, `ms`) без вмісту запиту.
+- **Локальний MCP-міст** (`scripts/agent-mcp/`): Stdio MCP-сервер (`server.ts`, ядро `core.ts`) для
+  локальних агентів (Antigravity); тримає `DATA_AGENT_TOKEN` і приватний ключ GitHub App поза
+  промптом і оточенням термінала (у `~/.config/wbb/`), маскує токени як `[REDACTED]`, обмежує
+  запис GitHub App маршрутами `/issues*` і `/pulls*` (без `/pulls/*/merge` і `/git/*`) та
+  гілками `^(agy|claude)/issue-[0-9]+-[a-z0-9-]+$`.
 - **Клієнт** (`scripts/data-agent-client/`): `npm run -s data-agent -- snapshot|search|hydrate|
   adjudicate|closeout|deployed --contains <commit>`; stdout — рівно один рядок JSON; коди виходу 0,
   1 (збій), 2 (виклик), 10–14 (відмова за причиною), 15 (невідома клієнтові причина). `deployed`
