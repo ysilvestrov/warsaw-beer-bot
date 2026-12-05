@@ -428,8 +428,9 @@ check_apply_writable() {
 # A decision that cannot exist on main: the service must read GitHub and answer decision_not_merged
 # (exit 23). Spends no search budget and writes nothing; two GitHub requests from the host's IP.
 # The id is schema-valid by design: an invalid one is refused before GitHub is asked, which would
-# prove nothing. A file under this name would have to be merged by the owner, and decide would still
-# check every detail of it against the database before any write.
+# prove nothing. It is a no-write check only while no such file is on main: a file under this name
+# would have to arrive there by a merged decisions-only PR (who merged it is not checked), and decide
+# would then check every detail of it against the database before any write.
 DECIDE_PROBE_ID=1970-01-01-pin-1
 
 check_decide_unmerged() {

@@ -147,8 +147,9 @@ async function prove(path: string, fetch: GithubFetch): Promise<MergeProof> {
 
   // 4. Every PR merged into main that carries that commit. Not pinned to `head`: a newer PR for the
   // file merged between step 1 and this read may sort first, and its blob then differs from the one at
-  // `head` — a refusal, which is right: main no longer says what the captured head said, and the
-  // caller's next attempt binds to the new head.
+  // `head` — a refusal, which is right: main no longer says what the captured head said. The refusal is
+  // final for this call and nothing retries it by itself: the newer file is a new decision of its own,
+  // executed by its own `decide` call, which binds to the new head.
   const merged = mergedIntoMain((await get(fetch, `${REPO_API}commits/${fileCommit}/pulls?per_page=${PER_PAGE}`)).body);
 
   // 5. Each of them changed nothing outside decisions/ and contains the file: one PR that also carried
