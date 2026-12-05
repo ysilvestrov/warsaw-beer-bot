@@ -1,5 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { openDb } from '../src/storage/db';
+import { upsertMatch } from '../src/storage/match_links';
+import { migrate } from '../src/storage/schema';
+import { seedBeer } from '../src/storage/seed-beer.testing';
+import { makeTempDirectory } from './test-temp';
 import { DEPLOYED_EXIT_CODES, REFUSAL_EXIT_CODES, SETTLE_SECONDS } from './data-agent-client/cli';
 import { STALE_VERDICT_FILE_MS } from '../src/jobs/adjudicate-apply';
 import { isAllowedAgentBranch } from './agent-mcp/core';
@@ -289,8 +295,58 @@ test.each([
   'На порожньому наборі рядків issue не закриваєш',
   'Мердж дозволяє цей пін щоразу, коли стан збігається з файлом; щоб відкликати — видали файл окремим PR.',
   'не закриваєш PR — PR закриває лише власник',
+  // Standing consent: the only thing between a pin undone by hand and its re-execution.
+  '`decide` ніколи не викликаєш для файла, якого немає на `main`, і для рішення, яке вже має кінцеву відповідь у звіті (крок 6)',
+  // A merged decision PR is never read as a fix: no label from the main table, no closing, no `deployed`.
+  '(PR з рішенням і гілки рішень сюди не входять: «завершено» для них читається з власного коментаря, ніколи з мітки)',
+  'змерджений PR з рішенням сюди не потрапляє ніколи (з ним на хост нічого не їде, і `deployed` відповідав би 20 завжди)',
+  'Змерджений PR з рішенням сюди не потрапляє ніколи: з ним на хост нічого не їде, і `deployed` відповідав би 20 завжди;',
+  // The budget bound of a run and the two stops that end the retries of one decision.
+  'Перший код, крім 0, 23, 24, 25, 26 і 28, обриває виклики `decide` цього прогону',
+  'Якщо в звіті вже був `target_unavailable` для цього рішення з попереднього прогону — замість цього `зупинка: target_unavailable двічі (bid <target.bid>)`',
+  'Коли `Спроб` досягає ліміту прогонів без кінцевої відповіді (розділ 2), відповідь стає `зупинка: <ліміт> прогонів без кінцевої відповіді (остання: <причина>)`',
+  'Рішення, для якого в цьому прогоні `decide` не викликано, бо виклики обірвало раніше рішення (у звіті лишається попередня відповідь чи `не викликано`), — `Спроб` не росте.',
+  '**редагує цей самий коментар**, а не пише новий',
+  'Усі **нові** зупинки цього прогону (разом із зупинкою кроку 7; зупинку, яку вже записано в попередньому прогоні, не повторюєш) — **один** коментар-зупинка',
+  // The pre-checks of a proposal: the agent never asks for consent the service would refuse.
+  'Потрібно: рівно один рядок, `untappd_id` порожній, `abv` не порожній',
+  '`active_dispositions` 0.',
+  '`merged` без жодного лінку — не пропонуєш: сервіс відмовить `pin_would_not_hold`',
+  'git -C /home/user/wbb-main ls-tree --name-only origin/main decisions/ | grep -E -- \'-pin-<beer_id>\\.json$\'',
+  'Для issue немає **іншого** відкритого PR з рішенням (список розділу 3); у раунді кроку 4 PR, який переробляється, не рахується.',
+  '[$r[] | select(.brewery == $c[0].brewery and .name == $c[0].name and .bid == $c[0].bid)] | length\' ``` Потрібно `0`; інше — пропозиції немає.',
+  'Побудований файл (крок 2) проходить скрипт перевірки: `check: ok`. Лише тоді',
+  // A redone decision replaces its file: two files for one row would both be merged, the old one run first.
+  'Пройшли — **спершу прибери файл, який переробляєш**: `git -C /home/user/wt-<N> rm decisions/<старий id>.json`',
+  'коли власник просить інший рядок — старий файл теж прибираєш',
+  'Стару пару (рядок → старий bid) запиши рядком `Відхилено: <рядок>` у коментар розбору',
+  'git -C /home/user/wt-<N> ls-files decisions/ | sed -n -E \'s/^decisions\\/[0-9]{4}-[0-9]{2}-[0-9]{2}-pin-([0-9]+)\\.json$/\\1/p\' | sort | uniq -d',
+  'Вивід мусить бути порожнім (кожен надрукований `beer_id` має в гілці два файли рішень, і мердж виконав би старий першим) — інакше зупинка з цим виводом і без пушу.',
+  'і каже, що мердж цього PR усе одно виконав би кожен із них, тож PR треба закрити без мерджу',
+  // A merged decision runs whatever the state of its issue; a closed issue is never reopened.
+  'хоч би в якому стані було його issue (відкрите чи закрите)',
+  'і по кожному **закритому** issue, у якого є змерджений PR з рішенням',
+  '`closeout` не викликаєш і issue знову не відкриваєш ніколи',
+  // The "do not touch" rows of the main table never block what answers the owner's own act on a decision PR.
+  'Рядки 1–3 цієї таблиці («issue не брати й не чіпати») не зупиняють «Звірку рішень», пункт 1а і розбір PR з рішенням у пункті 1: для такого issue агент робить лише це й більше нічого.',
+  'Зупинки цієї таблиці (рядки 1 і 2), як і зупинки звірки міток, прогону не закінчують',
+  // A file missing on main is final only once the merge commit is known to be on main.
+  'git -C /home/user/wbb-main merge-base --is-ancestor <merge_commit_sha> origin/main',
 ])('the instruction states the decision rule: %s', (sentence) => {
   expect(flat).toContain(sentence);
+});
+
+// Item 1а sits right after item 1 and before closing: owner comments first, then merged decisions.
+test('the order of work lists item 1а between items 1 and 2', () => {
+  const order = instruction.slice(instruction.indexOf('Порядок (спека §4.2)'), instruction.indexOf('Новий PR (пункти 3 і 4)'));
+  expect([...order.matchAll(/^ *([0-9]+а?)\. /gm)].map((m) => m[1])).toEqual(['1', '1а', '2', '3', '4']);
+});
+
+// The rejected-pair check needs only brewery, name and bid: it runs before `hydrate` spends a call.
+test('the rejected-pair check comes before the hydrate call', () => {
+  const rejected = instruction.indexOf('   - Пару не відхилено раніше.');
+  const hydrate = instruction.indexOf('   - Цільове пиво з Untappd — **один** виклик `hydrate`');
+  expect([rejected > 0, hydrate > rejected]).toEqual([true, true]);
 });
 
 test.each([
@@ -362,6 +418,7 @@ test('the decision report header appears exactly once as a template line', () =>
 // The label reconciliation of decisions runs on its own table; its rows are pinned by their state cell.
 test.each([
   ['1', 'зупинка «рішення відхилено» (розділ 10а, крок 8)'],
+  ['2', 'зняти `agent:decision-review` і зупинка «мітка без PR агента» (без зняття мітки цей рядок спрацьовував би кожен прогін: таблиця діє й з `agent:needs-human`)'],
   ['3', 'поставити `agent:decision-review`'],
   ['4', 'зняти `agent:decision-review`'],
   ['5', 'нічого'],
@@ -423,4 +480,68 @@ test('a branch of the other agent is one its bridge may push', () => {
 
 test('the review-round replay is sized by the rows the issue has, not only by R', () => {
   expect(instruction.replace(/\s+/g, ' ')).toContain('Якщо `n` ≥ min(`R` з опису PR, `rowsTotal`)');
+});
+
+// The check script the agent writes from its heredoc decides whether a pin is proposed at all and
+// names the reason of a `decision_stale`. A typo in it would make every proposal impossible, or print
+// `check: ok` for a file the service refuses: it is run here, as written, against a database with the
+// real schema.
+const CHECK_OPEN = "cat > /tmp/wbb-agent/check-decision.cjs <<'EOF'\n";
+const checkScript = instruction.slice(
+  instruction.indexOf(CHECK_OPEN) + CHECK_OPEN.length,
+  instruction.indexOf('\nEOF\n', instruction.indexOf(CHECK_OPEN)),
+);
+
+const CHECK_BREWERY = 'Brokreacja Brewery';
+const CHECK_BID = 5039134;
+const OWNED_BID = 6648348;
+
+/** A migrated database: an orphan with two tap spellings, a row that owns OWNED_BID, a row already linked. */
+function checkWorld() {
+  const dir = makeTempDirectory('wbb-check-decision-');
+  const db = openDb(path.join(dir, 'snapshot.db'));
+  migrate(db);
+  const seed = (brewery: string, name: string, abv: number, untappdId: number | null) => seedBeer(db, {
+    untappd_id: untappdId, name, brewery, style: null, abv, rating_global: null,
+    normalized_name: name.toLowerCase(), normalized_brewery: brewery.toLowerCase(),
+  });
+  const orphan = seed(CHECK_BREWERY, 'TEST DRIVE', 0.5, null);
+  upsertMatch(db, CHECK_BREWERY, 'TEST DRIVE', orphan, 0.9);
+  upsertMatch(db, CHECK_BREWERY, 'TEST DRIVE ORANGE', orphan, 0.9);
+  const owner = seed('Mad Brew', 'Tomatol: Bulgogi', 6.5, OWNED_BID);
+  const linked = seed('Somebody Else', 'Another Beer', 5, 777);
+  db.close();
+  return { dir, orphan, owner, linked };
+}
+
+type World = ReturnType<typeof checkWorld>;
+
+const pinFile = (w: World) => ({
+  kind: 'pin',
+  id: `2026-12-05-pin-${w.orphan}`,
+  issue: 203,
+  beer: { id: w.orphan, brewery: CHECK_BREWERY, name: 'TEST DRIVE', abv: 0.5 },
+  links: [{ ontapRef: 'TEST DRIVE', breweryRef: CHECK_BREWERY }, { ontapRef: 'TEST DRIVE ORANGE', breweryRef: CHECK_BREWERY }],
+  target: { bid: CHECK_BID, brewery: 'Brokreacja', name: 'Test Drive' },
+  outcome: { kind: 'set' },
+});
+
+test.each([
+  ['a file that matches the row', 0, 'check: ok', (w: World) => pinFile(w)],
+  ['a merge into the row that owns the bid', 0, 'check: ok', (w: World) => ({ ...pinFile(w), target: { ...pinFile(w).target, bid: OWNED_BID }, outcome: { kind: 'merged', canonicalId: w.owner } })],
+  ['an ABV the row does not have', 1, 'check: beer.abv', (w: World) => ({ ...pinFile(w), beer: { ...pinFile(w).beer, abv: 0.6 } })],
+  ['a tap spelling missing from the links', 1, 'check: links', (w: World) => ({ ...pinFile(w), links: [pinFile(w).links[0]] })],
+  ['a set for a bid another row owns', 1, 'check: outcome', (w: World) => ({ ...pinFile(w), target: { ...pinFile(w).target, bid: OWNED_BID } })],
+  ['a row already linked to another beer', 1, 'check: beer.untappd_id', (w: World) => ({
+    ...pinFile(w), id: `2026-12-05-pin-${w.linked}`, beer: { id: w.linked, brewery: 'Somebody Else', name: 'Another Beer', abv: 5 }, links: [],
+  })],
+] as const)('the check script on %s exits %i with %s', (_name, code, line, file) => {
+  const w = checkWorld();
+  const decision = file(w);
+  const script = path.join(w.dir, 'check-decision.cjs');
+  const decisionPath = path.join(w.dir, `${decision.id}.json`);
+  writeFileSync(script, checkScript);
+  writeFileSync(decisionPath, JSON.stringify(decision));
+  const out = spawnSync('node', [script, path.join(w.dir, 'snapshot.db'), decisionPath, '203'], { cwd: root, encoding: 'utf8' });
+  expect([out.status, out.stdout, out.stderr]).toEqual([code, `${line}\n`, '']);
 });

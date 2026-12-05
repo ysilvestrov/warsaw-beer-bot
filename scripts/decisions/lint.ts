@@ -5,7 +5,9 @@
  *   (a) every `decisions/*.json` passes the service's own schema, with the id taken from its file name,
  *       and the directory holds nothing else but README.md;
  *   (b) with `--base <ref>`: a PR that adds, changes or deletes a decision file changes nothing outside
- *       `decisions/` — consent to a pin must never also be consent to code, or the other way round.
+ *       `decisions/` — consent to a pin must never also be consent to code, or the other way round;
+ *   (c) at most one decision file per `beer.id`: a redone decision carries a new date in its name, and a
+ *       superseded file left beside it would be executed first (files run in name order).
  *
  * Usage: npm run -s decisions:lint -- [--base <ref>]   (from the repository root)
  * Exit:  0 and `decisions: <n> file(s) ok`; 1 and one line per problem; 2 on bad arguments.
@@ -37,6 +39,7 @@ export function lintDirectory(root: string): { count: number; problems: string[]
   }
   let count = 0;
   const problems: string[] = [];
+  const fileOfBeer = new Map<number, string>();
   for (const name of names) {
     const path = `${DIR}/${name}`;
     if (path === README) continue;
@@ -58,11 +61,16 @@ export function lintDirectory(root: string): { count: number; problems: string[]
       problems.push(`${path}: not valid JSON`);
       continue;
     }
+    let beerId: number;
     try {
-      parseDecisionFile(raw, id);
+      beerId = parseDecisionFile(raw, id).beer.id;
     } catch (e) {
       problems.push(`${path}: ${(e as Error).message}`);
+      continue;
     }
+    const first = fileOfBeer.get(beerId);
+    if (first === undefined) fileOfBeer.set(beerId, path);
+    else problems.push(`${path}: decides beer ${beerId} again (${first}); at most one decision per beer in ${DIR}/`);
   }
   return { count, problems };
 }

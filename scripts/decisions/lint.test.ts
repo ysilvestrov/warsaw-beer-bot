@@ -77,6 +77,36 @@ describe('the decisions directory', () => {
       .toEqual({ code: 1, lines: ['decisions/2026-12-06-pin-37895.json: decision file: id: does not match the file name'] });
   });
 
+  // A redone decision gets a new date in its name: the superseded file left beside it would be run first
+  // (files run in name order) and pin the target the owner rejected.
+  it('two decision files for the same beer are refused, naming both', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    r.write('decisions/2026-12-07-pin-37895.json', decision('2026-12-07-pin-37895'));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({
+      code: 1,
+      lines: [`decisions/2026-12-07-pin-37895.json: decides beer 37895 again (decisions/${ID}.json); at most one decision per beer in decisions/`],
+    });
+  });
+
+  it('a third file for the same beer names the first one too', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    r.write('decisions/2026-12-06-pin-37895.json', decision('2026-12-06-pin-37895'));
+    r.write('decisions/2026-12-07-pin-37895.json', decision('2026-12-07-pin-37895'));
+    expect(lint({ root: r.dir, base: null, git: r.git }).lines).toEqual([
+      `decisions/2026-12-06-pin-37895.json: decides beer 37895 again (decisions/${ID}.json); at most one decision per beer in decisions/`,
+      `decisions/2026-12-07-pin-37895.json: decides beer 37895 again (decisions/${ID}.json); at most one decision per beer in decisions/`,
+    ]);
+  });
+
+  it('decision files for two different beers are ok', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    r.write('decisions/2026-12-05-pin-37896.json', decision('2026-12-05-pin-37896', 37896));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 0, lines: ['decisions: 2 file(s) ok'] });
+  });
+
   it.each([
     ['notes.txt'],
     ['2026-12-05-remap-1.json'],
