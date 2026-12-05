@@ -1,0 +1,168 @@
+import { decisionPath } from '../domain/decision-file';
+
+/**
+ * The proof that a decision file was consented to (spec docs/superpowers/specs/2026-12/
+ * 2026-12-05-agent-decisions-pin-design.md, «Операція `decide`», step 2): the file is on `main`, the
+ * last commit that touched it belongs to a PR merged into `main`, and that PR changed nothing outside
+ * `decisions/`. Read through GitHub's public REST API without a token, every read pinned to ONE sha of
+ * `main` taken by the first request — so the content and the PR that approved it are of the same
+ * revision, never a file replaced between two reads of a branch name.
+ *
+ * This module proves only the path through a PR, not who merged it (spec, П3). It does not check the
+ * content against the schema: that is the caller's (`decide`), which refuses it as `decision_invalid`.
+ * No cache between calls: every call reads GitHub again.
+ */
+
+export const REPO_API = 'https://api.github.com/repos/ysilvestrov/warsaw-beer-bot/';
+
+export type MergeProof =
+  | { ok: true; content: unknown; head: string; fileCommit: string; pullRequest: number; mergeCommit: string }
+  | { ok: false; reason: 'decision_not_merged' | 'github_unavailable' };
+
+export type GithubFetch = (url: string) => Promise<{ status: number; json: () => Promise<unknown> }>;
+
+const SHA = /^[0-9a-f]{40}$/;
+const PER_PAGE = 100;
+
+type Refusal = Extract<MergeProof, { ok: false }>;
+const NOT_MERGED: Refusal = { ok: false, reason: 'decision_not_merged' };
+const UNAVAILABLE: Refusal = { ok: false, reason: 'github_unavailable' };
+
+/** Thrown inside the proof to end it with a refusal; never escapes `proveMerged`. */
+class Stop extends Error {
+  constructor(readonly refusal: Refusal) { super(refusal.reason); }
+}
+const unavailable = (): never => { throw new Stop(UNAVAILABLE); };
+const notMerged = (): never => { throw new Stop(NOT_MERGED); };
+
+const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const sha = (v: unknown): string => (typeof v === 'string' && SHA.test(v) ? v : unavailable());
+
+/**
+ * One GET. A status the step names in `named` is returned as it is; 200 comes back with its body; any
+ * other status (403, 429, 5xx, …), a rejected fetch or a body that is not JSON is `github_unavailable`.
+ */
+async function get(fetch: GithubFetch, url: string, named: number[] = []): Promise<{ status: number; body: unknown }> {
+  let res: Awaited<ReturnType<GithubFetch>>;
+  try {
+    res = await fetch(url);
+  } catch {
+    return unavailable();
+  }
+  if (named.includes(res.status)) return { status: res.status, body: null };
+  if (res.status !== 200) return unavailable();
+  try {
+    return { status: 200, body: await res.json() };
+  } catch {
+    return unavailable();
+  }
+}
+
+function decodeContent(base64: string): unknown {
+  const text = Buffer.from(base64, 'base64').toString('utf8');
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+/** Every path the PR changed is under `decisions/`, renames by both names, and the decision file is one of them. */
+function onlyDecisions(files: unknown, path: string): boolean {
+  if (!Array.isArray(files)) return unavailable();
+  if (files.length >= PER_PAGE) return false; // a second page may exist, and it is not read
+  if (files.length === 0) return false;
+  const names = files.flatMap((f) => {
+    if (!isObject(f) || typeof f.filename !== 'string') return unavailable();
+    if (f.previous_filename !== undefined && typeof f.previous_filename !== 'string') return unavailable();
+    return f.previous_filename === undefined ? [f.filename] : [f.filename, f.previous_filename as string];
+  });
+  return names.every((n) => n.startsWith('decisions/')) && names.includes(path);
+}
+
+/** The PR merged into `main` that brought the commit, the newest by `merged_at` if several did. */
+function mergedIntoMain(pulls: unknown): { pullRequest: number; mergeCommit: string } {
+  if (!Array.isArray(pulls)) return unavailable();
+  const merged = pulls.flatMap((p) => {
+    if (!isObject(p) || !Number.isSafeInteger(p.number) || (p.number as number) <= 0) return unavailable();
+    if (p.merged_at !== null && typeof p.merged_at !== 'string') return unavailable();
+    if (!isObject(p.base) || typeof p.base.ref !== 'string') return unavailable();
+    if (p.merged_at === null || p.base.ref !== 'main') return [];
+    const at = Date.parse(p.merged_at as string);
+    if (Number.isNaN(at)) return unavailable();
+    return [{ at, pullRequest: p.number as number, mergeCommit: sha(p.merge_commit_sha) }];
+  });
+  if (merged.length === 0) return notMerged();
+  const newest = merged.reduce((a, b) => (b.at > a.at ? b : a));
+  return { pullRequest: newest.pullRequest, mergeCommit: newest.mergeCommit };
+}
+
+async function prove(path: string, fetch: GithubFetch): Promise<MergeProof> {
+  // 1. The head of main, this instant: every read below is pinned to it.
+  const tip = (await get(fetch, `${REPO_API}commits/main`)).body;
+  const head = sha(isObject(tip) ? tip.sha : undefined);
+
+  // 2. The file at that head.
+  const file = await get(fetch, `${REPO_API}contents/${path}?ref=${head}`, [404]);
+  if (file.status === 404) return NOT_MERGED;
+  if (Array.isArray(file.body)) return NOT_MERGED; // a directory listing
+  if (!isObject(file.body) || typeof file.body.type !== 'string') return unavailable();
+  if (file.body.type !== 'file') return NOT_MERGED;
+  // The contents API follows a symlink to a file and answers with the target's path: not this file.
+  if (typeof file.body.path !== 'string') return unavailable();
+  if (file.body.path !== path) return NOT_MERGED;
+  if (file.body.encoding !== 'base64' || typeof file.body.content !== 'string') return unavailable();
+  const content = decodeContent(file.body.content);
+
+  // 3. The last commit that touched the file, up to that head.
+  const history = (await get(fetch, `${REPO_API}commits?path=${path}&sha=${head}&per_page=1`)).body;
+  if (!Array.isArray(history)) return unavailable();
+  if (history.length === 0) return NOT_MERGED;
+  const fileCommit = sha(isObject(history[0]) ? history[0].sha : undefined);
+
+  // 4. The PR merged into main that brought that commit.
+  const { pullRequest, mergeCommit } = mergedIntoMain((await get(fetch, `${REPO_API}commits/${fileCommit}/pulls`)).body);
+
+  // 5. That PR changed nothing outside decisions/.
+  const files = (await get(fetch, `${REPO_API}pulls/${pullRequest}/files?per_page=${PER_PAGE}`)).body;
+  if (!onlyDecisions(files, path)) return NOT_MERGED;
+
+  return { ok: true, content, head, fileCommit, pullRequest, mergeCommit };
+}
+
+/**
+ * The merge proof of decision `id`. Throws, before any request, on an id that is not of the decision
+ * shape; every other failure is a refusal: `decision_not_merged` when GitHub answered and the answer is
+ * not a merged, decisions-only PR on main; `github_unavailable` when it did not answer usably.
+ */
+export async function proveMerged(id: string, deps: { fetch: GithubFetch }): Promise<MergeProof> {
+  const path = decisionPath(id);
+  try {
+    return await prove(path, deps.fetch);
+  } catch (e) {
+    if (e instanceof Stop) return e.refusal;
+    throw e;
+  }
+}
+
+/**
+ * The real fetch for `proveMerged`: GET only, no token, a timeout, no redirects followed, and a refusal
+ * (without touching the network) of any URL that does not resolve under this repository's API.
+ */
+export function githubFetch(timeoutMs: number): GithubFetch {
+  return async (url) => {
+    let resolved: string;
+    try {
+      resolved = new URL(url).href;
+    } catch {
+      throw new Error('githubFetch: not a URL');
+    }
+    if (!resolved.startsWith(REPO_API) || resolved !== url) throw new Error('githubFetch: refusing a URL outside the repository API');
+    return fetch(url, {
+      method: 'GET',
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { accept: 'application/vnd.github+json', 'user-agent': 'wbb-data-agent' },
+    });
+  };
+}
