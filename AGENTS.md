@@ -156,8 +156,13 @@ an agent's behalf must reference a recorded approval, and the approval is **a me
 else** — a closed PR, a reaction, a label or a comment is not consent; a comment means "do it
 differently". A curated pin travels as a file `decisions/<id>.json`: the PR that carries it carries
 nothing else, its description names the source beer with every tap spelling and the target beer,
-and after the merge the data-agent service executes it itself (`decide`) once every detail still
-matches the current state. A merged file is standing consent while it is on `main`: to revoke,
+and after the merge the data-agent service executes it with `decide` once every detail still
+matches the current state. `decide` is called by the next run of the triage-fixer agent, and only
+for the agent's **own** merged decision PRs; a decision file someone else put on `main` (the owner
+or another session) is valid consent for the service, but nothing calls it: until that is built, a
+session with the service token runs `npm run -s data-agent -- decide --id <id>`
+(`docs/data-agent.md` §5.1), or the file stays unexecuted. `decisions/` holds at most one file per
+beer row (`decisions:lint`). A merged file is standing consent while it is on `main`: to revoke,
 undo the pin and delete the file by a PR of its own. When proposing a new automated operation that
 writes to production, do not say "leave it to a human" — design how it runs against a merged
 approval.
