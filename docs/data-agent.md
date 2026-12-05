@@ -420,7 +420,7 @@ npm run -s data-agent -- <команда> …
 | закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 22 → чекати названий у stderr час і повторити, не закривати; 21 → не закривати; що робити, каже причина в stderr. `<commit> is not on origin/main — pass the merge commit …` і `git could not compare <commit> with origin/main (exit <n>) — run git fetch origin main …` → `git fetch origin main`, переконатися, що аргумент — `merge_commit_sha`, повторити **один** раз, далі коментар; `shallow clone — run git fetch --unshallow` → `git fetch --unshallow origin` і повторити один раз. Решта — залишити коментар (причину друкує stderr: `the service names no code revision …`, `git could not be started — is git installed?`, `git rev-parse failed (exit <n>) — is this a git checkout?`, `git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits`, `git timed out after 60 s — cannot compare commits`, `/healthz did not answer ok:true`, `git could not compare <commit> with <revision> (exit <n>) — is the commit fetched?` або, коли код уже містить коміт, `the fix is deployed, but /healthz gives no usable uptimeSeconds (<значення>) — the service is older than this check or broken`) |
 | `closeout` 0 | закривати issue лише при `ready: true`; після закриття — `closeout` ще раз і опублікувати результат |
 | `closeout` 0, `rows: []` і `ready: true` | не закривати: `inspectOrphanIssue` каже «готово» і для порожнього набору рядків. Перевірити номер issue й мітку `orphan-triage`; коментар і `agent:needs-human` |
-| `adjudicate` 0, `verdictId` не null (стадії 1–2) | одразу передати людині `verdictId` і `probedAt`: вікно застосування — 4 години від `probedAt` (§7). Що застосовано, видно в `closeout`: рядок стає `rescued` або `blocked` з причиною `unrescued replay is not a closeout disposition` |
+| `adjudicate` 0, `verdictId` не null | одразу `apply --verdict <verdictId>` (лише id, отриманий у цьому ж прогоні, з `codeRevision`, рівним ревізії з `deployed`). Якщо `apply` недоступний (`applyWritable` не `true`, код 19 чи сервіс без `apply`) — передати людині `verdictId` і `probedAt`: вікно застосування — 4 години від `probedAt` (§7). Що застосовано, видно у відповіді `apply` і в `closeout`: рядок стає `rescued` або `blocked` з причиною `unrescued replay is not a closeout disposition` |
 | 2 | виправити виклик; ніколи не повторювати без змін |
 | 10 | сервер не прийняв форму (розбіжність версій або `--limit` > 200): виправити, не повторювати |
 | 11 | skill зайнятий — можливо, твій власний `adjudicate` після дедлайну клієнта. Чекати ≥ 1 хв, не більше 3 повторів; `adjudicate` — з тим самим курсором, `apply` — з тим самим `verdictId` (від `apply` 11 означає й заблоковану `bot.db`; нічого не записано) |
@@ -720,7 +720,8 @@ wbb-data-agent`, лише якщо юніт встановлено (`systemctl c
 новішому коді до наступного рестарту. Після відкату за коміт, що приніс `dist/data-agent/`, старт
 юніта пропускається через `ConditionPathExists=/opt/warsaw-beer-bot/dist/data-agent/index.js` — без
 помилки й без циклу рестартів, а `systemctl restart` такого юніта — успішна порожня дія. Власного
-стану в БД сервіс на стадіях 1–2 не має.
+стану в БД сервіс не має: `apply` пише ті самі маркери, що й `npm run adjudicate -- --apply`, і
+старіший код їх читає як завжди; право запису (ACL) після відкату лишається, але користуватись ним нікому.
 
 **Відновлення `bot.db`.** `apply` відкриває БД за шляхом при кожному виклику, а `adjudicate` і
 `closeout` читають через хендл, відкритий при старті сервісу. Тож після відновлення `bot.db` (файл
