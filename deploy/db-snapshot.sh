@@ -145,7 +145,12 @@ cmd_restore() {
   # mode is all this script can copy (the installer, which needs them, cannot have run here).
   if [ -e "$db" ]; then
     if command -v getfacl > /dev/null 2>&1 && command -v setfacl > /dev/null 2>&1; then
-      getfacl -cp "$db" | setfacl --set-file=- "$tmp"
+      # A failed copy leaves no snapshot contents behind under the staging name (AI review round 2,
+      # finding 13): that one file goes, the live database stays.
+      if ! getfacl -cp "$db" | setfacl --set-file=- "$tmp"; then
+        rm -f -- "$tmp"
+        die "could not copy the ACL of $db onto the restored copy; $db was not replaced"
+      fi
     else
       chmod --reference="$db" "$tmp"
     fi

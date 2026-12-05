@@ -108,6 +108,10 @@ const DIR_GRANTED = 'user::rwx\ngroup::r-x\nother::r-x\n'
 const FILE_PLAIN = 'user::rw-\ngroup::r--\nother::r--\n\n';
 const FILE_GRANTED = 'user::rw-\nuser:nobody:rw-\ngroup::r--\nmask::rw-\nother::r--\n\n';
 
+/** How an error after the first ACL change ends: what may have changed, and that a re-run settles it. */
+const CHANGED = '. ACLs may already have been changed (the directory\'s default entry, user:nobody on the database files); '
+  + 're-running the installer completes the grant or reports what blocks it.';
+
 /** The tools the script needs before its grant step, without setfacl and getfacl. */
 function pathWithoutAcl(): string {
   const dir = makeTempDirectory('wbb-install-agent-noacl-');
@@ -478,7 +482,7 @@ describe('deploy/install-data-agent.sh', () => {
     test.each([
       ['bot.db is missing', (root: string) => root, '/var/lib/warsaw-beer-bot/bot.db is missing or not a regular file (a symlink or something else) — the bot creates it on its first start. The grant was not made.', false],
       ['bot.db is a symlink', (root: string) => symlinkSync(dbFile(root, 'real.db'), join(root, DB_DIR, 'bot.db')), '/var/lib/warsaw-beer-bot/bot.db is missing or not a regular file (a symlink or something else) — the bot creates it on its first start. The grant was not made.', false],
-      ['bot.db-wal is a symlink', (root: string) => symlinkSync(dbFile(root, 'real.db'), join(root, DB_DIR, 'bot.db-wal')), '/var/lib/warsaw-beer-bot/bot.db-wal is not a regular file (a symlink or something else) — the grant was not made.', true],
+      ['bot.db-wal is a symlink', (root: string) => symlinkSync(dbFile(root, 'real.db'), join(root, DB_DIR, 'bot.db-wal')), '/var/lib/warsaw-beer-bot/bot.db-wal is not a regular file (a symlink or something else). The grant was not made.', true],
     ])('refuses when %s, before any setfacl and before systemd', (_case, arrange, message, botDb) => {
       const r = rig({ botDb });
       arrange(r.root);
@@ -540,11 +544,51 @@ describe('deploy/install-data-agent.sh', () => {
       chmodSync(join(r.root, DB_DIR), 0o777);
       const before = [acl(join(r.root, DB_DIR)), acl(join(r.root, DB_DIR, 'bot.db'))];
       const res = install(r);
-      expect([res.code, res.stderr]).toEqual([1, 'FAIL grant: /var/lib/warsaw-beer-bot is writable by everyone (other::rwx) — the service could '
+      expect([res.code, res.stderr]).toEqual([1, 'FAIL grant: /var/lib/warsaw-beer-bot is writable by its group (group::rwx) — members of that group could '
+        + 'create or delete files there, or swap a database file between this script\'s check and its setfacl; remove it: sudo chmod g-w /var/lib/warsaw-beer-bot. The grant was not made.\n'
+        + 'FAIL grant: /var/lib/warsaw-beer-bot is writable by everyone (other::rwx) — the service could '
         + 'create or delete files there through the mode bits; remove it: sudo chmod o-w /var/lib/warsaw-beer-bot. The grant was not made.\n']);
       expect(res.calls).toEqual(['id -u wbb-data-agent', 'visudo -cf <R>/etc/sudoers.d/.wbb-data-agent.new']);
       expect(before).toEqual(['user::rwx\ngroup::rwx\nother::rwx\n\n', FILE_PLAIN]);
       expect([acl(join(r.root, DB_DIR)), acl(join(r.root, DB_DIR, 'bot.db'))]).toEqual(before);
+    });
+
+    // AI review round 2, finding 6: the owning group's write on the directory is a writer besides the
+    // bot's user and root, as other-write is.
+    test('a directory its group may write (0775) is refused before any setfacl, the ACLs unchanged', () => {
+      const r = rig();
+      chmodSync(join(r.root, DB_DIR), 0o775);
+      const before = [acl(join(r.root, DB_DIR)), acl(join(r.root, DB_DIR, 'bot.db'))];
+      const res = install(r);
+      expect([res.code, res.stderr]).toEqual([1, 'FAIL grant: /var/lib/warsaw-beer-bot is writable by its group (group::rwx) — members of that group could '
+        + 'create or delete files there, or swap a database file between this script\'s check and its setfacl; remove it: sudo chmod g-w /var/lib/warsaw-beer-bot. The grant was not made.\n']);
+      expect(res.calls).toEqual(['id -u wbb-data-agent', 'visudo -cf <R>/etc/sudoers.d/.wbb-data-agent.new']);
+      expect(before).toEqual(['user::rwx\ngroup::rwx\nother::r-x\n\n', FILE_PLAIN]);
+      expect([acl(join(r.root, DB_DIR)), acl(join(r.root, DB_DIR, 'bot.db'))]).toEqual(before);
+    });
+
+    // With a mask the group entry carries its effective rights after a tab: those are what count.
+    test('a group write the directory\'s mask lets through is refused; one the mask hides is not', () => {
+      const run = (spec: string) => {
+        const r = rig();
+        expect(spawnSync('setfacl', ['-m', spec, join(r.root, DB_DIR)]).status).toBe(0);
+        const res = install(r);
+        return [res.code, res.stderr];
+      };
+      expect({ letThrough: run('u:nobody:r-x,g::rwx,m::rw-'), hidden: run('u:nobody:r-x,g::rwx,m::r-x') }).toEqual({
+        letThrough: [1, 'FAIL grant: /var/lib/warsaw-beer-bot is writable by its group (group::rwx #effective:rw-) — members of that group could '
+          + 'create or delete files there, or swap a database file between this script\'s check and its setfacl; remove it: sudo chmod g-w /var/lib/warsaw-beer-bot. The grant was not made.\n'],
+        hidden: [0, ''],
+      });
+    });
+
+    test('a group write the directory gains during the run fails the read-back, before systemd', () => {
+      const r = rig();
+      const dir = join(r.root, DB_DIR);
+      const res = install(r, { setfaclHook: { on: '-d -m *', run: `/usr/bin/setfacl -m g::rwx '${dir}'` } });
+      expect([res.code, res.stderr]).toEqual([1, 'FAIL grant: /var/lib/warsaw-beer-bot is writable by its group (group::rwx) — members of that group could '
+        + 'create or delete files there, or swap a database file between this script\'s check and its setfacl; remove it: sudo chmod g-w /var/lib/warsaw-beer-bot\n']);
+      expect(res.calls.filter((c) => c.startsWith('systemctl'))).toEqual([]);
     });
 
     // AI review round 1, findings 2 and 5: `setfacl -m` recomputes the mask from every entry of the
@@ -658,6 +702,51 @@ describe('deploy/install-data-agent.sh', () => {
       expect([res.code, res.stderr]).toEqual([1, 'ERROR: setfacl -m u:nobody:rw- failed on /var/lib/warsaw-beer-bot/bot.db-wal, which still exists '
         + '(see its message above). The grant is incomplete; nothing was restarted.\n']);
       expect(res.calls.filter((c) => c.startsWith('systemctl'))).toEqual([]);
+    });
+
+    // AI review round 2, finding 8: a -wal found only by the scan after the default entry passes the
+    // same foreign-entry check before any setfacl on a database file.
+    test('a -wal with a masked named group that appears after the first check is refused before its setfacl, its ACL unchanged', () => {
+      const r = rig();
+      const wal = join(r.root, DB_DIR, 'bot.db-wal');
+      const res = install(r, { setfaclHook: { on: '-d -m *', run: `: > '${wal}'; chmod 644 '${wal}'; /usr/bin/setfacl -m g:daemon:rw-,m::r-- '${wal}'` } });
+      expect([res.code, res.stderr]).toEqual([1, 'FAIL grant: /var/lib/warsaw-beer-bot/bot.db-wal carries group:daemon:rw- besides user:nobody — this grant is made '
+        + 'only where nobody is the only named principal (setfacl -m recomputes the mask and could give that entry write); remove it '
+        + '(sudo setfacl -x group:daemon /var/lib/warsaw-beer-bot/bot.db-wal) or find out why it is there, then re-run' + CHANGED + '\n']);
+      expect(res.calls.filter((c) => c.startsWith('setfacl') || c.startsWith('systemctl'))).toEqual(['setfacl -d -m u:nobody:rw- <R>/var/lib/warsaw-beer-bot']);
+      expect([acl(wal), acl(join(r.root, DB_DIR, 'bot.db'))])
+        .toEqual(['user::rw-\ngroup::r--\ngroup:daemon:rw-\t#effective:r--\nmask::r--\nother::r--\n\n', FILE_PLAIN]);
+    });
+
+    // AI review round 2, finding 10: an ACL that could not be read is not an ACL without entries.
+    test('a getfacl that fails on bot.db before any change: ERROR, no setfacl, every ACL unchanged', () => {
+      const r = rig();
+      const res = install(r, { getfaclHook: { on: '*/bot.db', nth: 1, run: 'exit 3' } });
+      expect([res.code, res.stderr]).toEqual([1, 'ERROR: getfacl -cp /var/lib/warsaw-beer-bot/bot.db failed on a path that exists — '
+        + 'its ACL was not read (run it to see why). The grant was not made.\n']);
+      expect(res.calls).toEqual(['id -u wbb-data-agent', 'visudo -cf <R>/etc/sudoers.d/.wbb-data-agent.new']);
+      expect([acl(join(r.root, DB_DIR)), acl(join(r.root, DB_DIR, 'bot.db'))]).toEqual([DIR_PLAIN, FILE_PLAIN]);
+    });
+
+    // AI review round 2, findings 10 and 11: after a change, an error says what may have changed.
+    test('a getfacl that fails on bot.db in the read-back: ERROR saying ACLs may already have been changed, before systemd', () => {
+      const r = rig();
+      // bot.db's getfacl calls in a first run: the pre-check, the to-do scan, the to-do foreign check,
+      // the grant loop, the read-back's exposure check, then the read-back's own reading (the 6th).
+      const res = install(r, { getfaclHook: { on: '*/bot.db', nth: 6, run: 'exit 3' } });
+      expect([res.code, res.stderr]).toEqual([1, `ERROR: getfacl -cp /var/lib/warsaw-beer-bot/bot.db failed on a path that exists — its ACL was not read (run it to see why)${CHANGED}\n`]);
+      expect(res.calls.filter((c) => c.startsWith('setfacl') || c.startsWith('systemctl'))).toEqual([
+        'setfacl -d -m u:nobody:rw- <R>/var/lib/warsaw-beer-bot',
+        'setfacl -m u:nobody:rw- <R>/var/lib/warsaw-beer-bot/bot.db',
+      ]);
+    });
+
+    test('a -wal symlink that appears after the default entry is set: ERROR saying ACLs may already have been changed', () => {
+      const r = rig();
+      const target = dbFile(r.root, 'real.db');
+      const res = install(r, { setfaclHook: { on: '-d -m *', run: `ln -s '${target}' '${join(r.root, DB_DIR, 'bot.db-wal')}'` } });
+      expect([res.code, res.stderr]).toEqual([1, `ERROR: /var/lib/warsaw-beer-bot/bot.db-wal is not a regular file (a symlink or something else)${CHANGED}\n`]);
+      expect(acl(target)).toBe(FILE_PLAIN);
     });
 
     // AI review round 1, finding 7: the service's effective rights are rw- under a mask of rwx too.

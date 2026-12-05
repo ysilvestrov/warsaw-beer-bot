@@ -250,6 +250,25 @@ describe('db-snapshot.sh restore', () => {
     expect([r.code, tags(live), aclOf(live)]).toEqual([0, ['old'], liveAcl]);
   });
 
+  // AI review round 2, finding 13: the copy is made before its ACL; a failed ACL copy removes it.
+  it('a setfacl that fails: the database is not replaced and no restore-partial copy is left, 1', () => {
+    const dir = makeTempDirectory('wbb-snap-');
+    const live = join(dir, 'bot.db');
+    plainDb(live, ['new']);
+    plainDb(join(dir, 'old.db'), ['old']);
+    const pre = join(dir, 's', 'x-rollback-pre.db');
+    expect(snap('snapshot', join(dir, 'old.db'), pre).code).toBe(0);
+    const bin = makeTempDirectory('wbb-snap-bin-');
+    writeFileSync(join(bin, 'setfacl'), '#!/bin/bash\necho "setfacl: refused" >&2\nexit 1\n', { mode: 0o755 });
+    const files = readdirSync(dir).sort();
+
+    const r = snapWith({ ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` }, 'restore', pre, live);
+
+    expect([r.code, r.out, r.err, tags(live), readdirSync(dir).sort()]).toEqual([
+      1, '', `setfacl: refused\ndb-snapshot: could not copy the ACL of ${live} onto the restored copy; ${live} was not replaced\n`, ['new'], files,
+    ]);
+  });
+
   it('without getfacl/setfacl on PATH falls back to the replaced file\'s mode (664 stays 664)', () => {
     const dir = makeTempDirectory('wbb-snap-');
     const live = join(dir, 'bot.db');
