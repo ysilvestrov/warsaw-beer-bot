@@ -212,11 +212,15 @@ test('the PR template references the issue on a line of its own', () => {
 });
 
 // The second executor (Antigravity through scripts/agent-mcp) shares the labels but not the branches.
-// The form that captures the issue number is the same pattern.
-const otherAgentPatterns = [...new Set([...instruction.matchAll(/`?(\^agy\/issue-[^`"]+)[`"]/g)].map((m) => m[1].replace('([0-9]+)', '[0-9]+')))];
+// Two spellings: the matching one (term, jq filter) and the one that captures the issue number.
+const otherAgentPatterns = [...new Set([...instruction.matchAll(/`?(\^agy\/issue-[^`"]+)[`"]/g)].map((m) => m[1]))].sort();
 
-test('the other agent is told apart by one branch pattern, used in the term and in the listing', () => {
-  expect(otherAgentPatterns).toEqual(['^agy/issue-[0-9]+-']);
+test('the other agent is told apart by one branch pattern, in a matching and a capturing spelling', () => {
+  expect(otherAgentPatterns).toEqual(['^agy/issue-([0-9]+)-', '^agy/issue-[0-9]+-']);
+});
+
+test('the capturing spelling yields the issue number of an other-agent branch', () => {
+  expect(new RegExp(otherAgentPatterns[0]).exec('agy/issue-919-spec')![1]).toBe('919');
 });
 
 test.each([
@@ -225,7 +229,7 @@ test.each([
   ['claude/issue-732-spec', false, true],
   ['claude/issue-732-pinta-series-banner', false, true],
 ])('branch %s: other agent %s, this agent %s', (branch, other, own) => {
-  expect(new RegExp(otherAgentPatterns[0]).test(branch)).toBe(other);
+  expect(new RegExp(otherAgentPatterns[1]).test(branch)).toBe(other);
   expect(new RegExp(branchPattern).test(branch)).toBe(own);
 });
 
@@ -234,5 +238,5 @@ test('a branch of the other agent is one its bridge may push', () => {
 });
 
 test('the review-round replay is sized by the rows the issue has, not only by R', () => {
-  expect(instruction).toContain('Якщо `n` ≥ min(`R` з опису PR,\n   `rowsTotal`)');
+  expect(instruction.replace(/\s+/g, ' ')).toContain('Якщо `n` ≥ min(`R` з опису PR, `rowsTotal`)');
 });
