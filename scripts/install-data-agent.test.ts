@@ -239,7 +239,7 @@ describe('deploy/install-data-agent.sh', () => {
     });
   });
 
-  test('a second run finds everything in place: no setfacl, the same ACLs, and the running unit only enabled, not restarted', () => {
+  test('a second run finds everything in place: no setfacl, the same ACLs, and the running unit is restarted all the same', () => {
     const r = rig();
     dbFile(r.root, 'bot.db-wal');
     dbFile(r.root, 'bot.db-shm');
@@ -253,6 +253,7 @@ describe('deploy/install-data-agent.sh', () => {
       'systemctl daemon-reload',
       'systemctl is-active --quiet wbb-data-agent',
       'systemctl enable wbb-data-agent',
+      'systemctl restart wbb-data-agent',
       'systemctl is-active --quiet wbb-data-agent',
     ]);
     expect(res.stdout.split('\n').slice(4, 11)).toEqual([
@@ -261,7 +262,7 @@ describe('deploy/install-data-agent.sh', () => {
       'grant: already in place',
       'grant: verified with getfacl — nobody may write 3 existing database file(s), not the directory',
       'systemd: daemon-reload done',
-      'systemd: wbb-data-agent was already running; enabled; nothing changed in this run, so not restarted',
+      'systemd: wbb-data-agent was running; enabled and restarted',
       'systemd: wbb-data-agent is active',
     ]);
     expect(paths.map(acl)).toEqual(before);
@@ -285,7 +286,7 @@ describe('deploy/install-data-agent.sh', () => {
     expect(res.stdout.split('\n')[5]).toBe('unit: installed /etc/systemd/system/wbb-data-agent.service');
     // The grant was already in place: the changed unit file alone restarts the running unit.
     expect(res.calls.filter((c) => c.startsWith('setfacl') || c.startsWith('systemctl restart'))).toEqual(['systemctl restart wbb-data-agent']);
-    expect(res.stdout.split('\n')[11]).toBe('systemd: wbb-data-agent was running; enabled and restarted (the unit file or the grant changed in this run)');
+    expect(res.stdout.split('\n')[11]).toBe('systemd: wbb-data-agent was running; enabled and restarted');
   });
 
   test('an existing user without a group of its name fails before anything is installed', () => {

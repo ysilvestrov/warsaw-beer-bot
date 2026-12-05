@@ -99,8 +99,6 @@ else
   VISUDO=/usr/sbin/visudo
   GRANT_USER=$SVC_USER
 fi
-UNIT_CHANGED=0
-GRANT_CHANGED=0
 
 # 1. The code it runs must already be deployed.
 if [ ! -f "$R$ENTRY" ]; then
@@ -234,7 +232,6 @@ if [ -f "$R$UNIT_FILE" ] && [ ! -L "$R$UNIT_FILE" ] && cmp -s deploy/wbb-data-ag
   echo "unit: $UNIT_FILE already up to date"
 else
   install -m 0644 "${OWNER[@]}" deploy/wbb-data-agent.service "$R$UNIT_FILE"
-  UNIT_CHANGED=1
   echo "unit: installed $UNIT_FILE"
 fi
 
@@ -300,7 +297,6 @@ else
       echo "grant: $f — set user:$GRANT_USER:rw-"
     fi
   done
-  GRANT_CHANGED=1
 fi
 for f in "$DB-wal" "$DB-shm"; do
   if [ ! -e "$R$f" ]; then echo "grant: $f — does not exist; it will inherit from the directory's default ACL"; fi
@@ -324,18 +320,15 @@ done
 if [ "$grant_failed" = 1 ]; then exit 1; fi
 echo "grant: verified with getfacl — $GRANT_USER may write $((1 + ${#SIDE_FILES[@]})) existing database file(s), not the directory"
 
-# 7. Load and start it. A running unit is restarted only when this run changed its unit file or the
-# grant: ReadWritePaths= and new file rights apply to a new process only.
+# 7. Load and start it. A running unit is ALWAYS restarted: ReadWritePaths= and new file rights apply
+# to a new process only, an earlier run may have changed them and failed before this step, and after a
+# replaced bot.db the old process still reads the file it opened (docs/data-agent.md §8).
 systemctl daemon-reload
 echo "systemd: daemon-reload done"
 if systemctl is-active --quiet "$UNIT"; then
   systemctl enable "$UNIT"
-  if [ "$UNIT_CHANGED" = 1 ] || [ "$GRANT_CHANGED" = 1 ]; then
-    systemctl restart "$UNIT"
-    echo "systemd: $UNIT was running; enabled and restarted (the unit file or the grant changed in this run)"
-  else
-    echo "systemd: $UNIT was already running; enabled; nothing changed in this run, so not restarted"
-  fi
+  systemctl restart "$UNIT"
+  echo "systemd: $UNIT was running; enabled and restarted"
 else
   systemctl enable --now "$UNIT"
   echo "systemd: $UNIT enabled and started"

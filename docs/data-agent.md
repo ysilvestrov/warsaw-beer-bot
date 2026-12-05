@@ -79,7 +79,7 @@ Cloudflare на окремому хостнеймі.
 
 | № | Крок | Перевірка |
 |---|---|---|
-| 1 | З операторського чекауту на змердженому коміті: `sudo bash deploy/install-data-agent.sh` | рядки `grant: …` для теки й `bot.db`, далі `grant: verified with getfacl — wbb-data-agent may write N existing database file(s), not the directory` і `systemd: wbb-data-agent was running; enabled and restarted (the unit file or the grant changed in this run)` |
+| 1 | З операторського чекауту на змердженому коміті: `sudo bash deploy/install-data-agent.sh` | рядки `grant: …` для теки й `bot.db`, далі `grant: verified with getfacl — wbb-data-agent may write N existing database file(s), not the directory` і `systemd: wbb-data-agent was running; enabled and restarted` |
 | 2 | `sudo bash deploy/install-autodeploy.sh` — встановлена копія `/usr/local/bin/wbb-db-snapshot` змінилася (відновлення зберігає режим `bot.db`, §8); поки копія стара, автодеплой чекає й щодня про це каже | `cmp deploy/db-snapshot.sh /usr/local/bin/wbb-db-snapshot && echo same` → `same` |
 | 3 | `bash deploy/deploy.sh` з основного чекауту | у виводі немає рядка `WARNING:` про `wbb-data-agent` |
 | 4 | `bash scripts/data-agent-smoke.sh --issue <n>` | `ok   agent-card` (п'ять skills), `ok   bot-db-grant`, `ok   apply-writable`, останній рядок `all checks passed` |
@@ -101,9 +101,9 @@ Cloudflare на окремому хостнеймі.
   наявного файла — `user:wbb-data-agent:rw-` і `mask::rw-`, у теки **немає** доступового запису для
   сервісу з `w`. Розбіжність — `FAIL grant: <шлях> …`, код 1, до `daemon-reload`;
 - коли все вже так — `grant: already in place` і жодного `setfacl`;
-- запущений юніт перезапускається лише тоді, коли цей запуск змінив файл юніта або грант
-  (`ReadWritePaths=` і нові права бачить тільки новий процес); інакше — `nothing changed in this run,
-  so not restarted`.
+- запущений юніт перезапускається завжди (`ReadWritePaths=` і нові права бачить тільки новий
+  процес; попередній запуск міг змінити їх і впасти до цього кроку; після заміни `bot.db` старий
+  процес досі читає файл, який відкрив).
 
 Тека сервісу не стає записною: створити чи видалити файл у ній він не може, і членства в групі бота
 не дістає. Права власника бота грант не забирає: збій будь-якого кроку лишає бота як був. `ls -l`
