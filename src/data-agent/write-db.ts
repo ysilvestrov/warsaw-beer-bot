@@ -1,10 +1,10 @@
 import Database from 'better-sqlite3';
 import type { DB } from '../storage/db';
 
-// The data-agent's only writable handle on bot.db, and only the `apply` skill gets it: opened for
-// one call and closed at its end (src/data-agent/import-graph.test.ts holds who may import this).
-// No migrations, no `journal_mode`: the bot owns the schema and the journal; this handle only
-// writes rows through `applyVerdicts`. A file the service may not write still opens here: SQLite
+// The data-agent's only writable handle on bot.db, and only the `apply` and `decide` skills get it:
+// opened for one call and closed at its end (src/data-agent/import-graph.test.ts holds who may import
+// this). No migrations, no `journal_mode`: the bot owns the schema and the journal; this handle only
+// writes rows through `applyVerdicts` and `pinMatch`. A file the service may not write still opens here: SQLite
 // falls back to read-only, and the first write fails with SQLITE_READONLY, which `apply` refuses.
 //
 // busy_timeout 1000 ms, set here (better-sqlite3's default is 5000): this handle is synchronous on

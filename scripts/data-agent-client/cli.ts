@@ -42,6 +42,12 @@ export const REFUSAL_EXIT_CODES: Record<ClientRefusal, number> = {
   stale_verdict: 17,
   revision_mismatch: 18,
   db_not_writable: 19,
+  // `decide`; 20-22 belong to `deployed`.
+  decision_not_merged: 23,
+  decision_invalid: 24,
+  decision_stale: 25,
+  pin_would_not_hold: 26,
+  github_unavailable: 27,
 };
 
 /**

@@ -27,7 +27,7 @@ function executable(path: string, body: string): void {
 interface Rig { root: string; bin: string; tmp: string; log: string }
 
 const DB_DIR = 'var/lib/warsaw-beer-bot';
-const FIVE_SKILLS = '{"skills":[{"id":"snapshot"},{"id":"search"},{"id":"closeout"},{"id":"adjudicate"},{"id":"apply"}]}';
+const SIX_SKILLS = '{"skills":[{"id":"snapshot"},{"id":"search"},{"id":"closeout"},{"id":"adjudicate"},{"id":"apply"},{"id":"decide"}]}';
 
 /** Modes of the fixture's database files; `wal`/`shm` absent = the file does not exist. */
 interface DbFiles { botDb?: number; wal?: number; shm?: number; dirWritable?: boolean }
@@ -129,7 +129,7 @@ function smoke(r: Rig, args: string[] = [], stub: SmokeStub = {}) {
       SEARCH_STEP: String(stub.searchStep ?? 1),
       ID_EXIT: stub.userMissing ? '1' : '0',
       SUDO_NEEDS_PASSWORD: stub.sudoNeedsPassword ? '1' : '0',
-      CARD: stub.card ?? FIVE_SKILLS,
+      CARD: stub.card ?? SIX_SKILLS,
       APPLY_WRITABLE: stub.applyWritable ?? 'true',
       EMPTY_PAGE_FAILS: stub.emptyPageFails ? '1' : '0',
       // The operator's own shell may carry these; the stubs must see only what the script sets.
@@ -444,7 +444,13 @@ describe('scripts/data-agent-smoke.sh', () => {
   test('a card without apply (a service older than stage 3a) fails agent-card naming both lists', () => {
     const res = smoke(rig(), [], { card: '{"skills":[{"id":"snapshot"},{"id":"search"},{"id":"closeout"},{"id":"adjudicate"}]}' });
     expect(res.code).toBe(1);
-    expect(lines(res.stdout)[5]).toBe("FAIL agent-card: the card lists skills 'adjudicate,closeout,search,snapshot', expected 'adjudicate,apply,closeout,search,snapshot'");
+    expect(lines(res.stdout)[5]).toBe("FAIL agent-card: the card lists skills 'adjudicate,closeout,search,snapshot', expected 'adjudicate,apply,closeout,decide,search,snapshot'");
+  });
+
+  test('a card without decide (a service older than decisions by merge) fails agent-card naming both lists', () => {
+    const res = smoke(rig(), [], { card: '{"skills":[{"id":"snapshot"},{"id":"search"},{"id":"closeout"},{"id":"adjudicate"},{"id":"apply"}]}' });
+    expect(res.code).toBe(1);
+    expect(lines(res.stdout)[5]).toBe("FAIL agent-card: the card lists skills 'adjudicate,apply,closeout,search,snapshot', expected 'adjudicate,apply,closeout,decide,search,snapshot'");
   });
 
   test('bot-db-grant: with -wal and -shm present it checks writing each of the three files, then that the directory is NOT writable', () => {

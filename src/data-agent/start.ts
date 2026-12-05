@@ -7,12 +7,14 @@ import type { DB } from '../storage/db';
 import { openReadOnlyDb as openReadOnlyDbFile } from './db';
 import { openPinned } from './db-identity';
 import type { DataAgentEnv } from './env';
+import { githubFetch, proveMerged } from './merge-proof';
 import type { DeployedRevision } from './revision';
 import { createSearchBudget } from './search-budget';
 import { createDataAgentApp } from './server';
 import { adjudicateSkill } from './skills/adjudicate-skill';
 import { applySkill } from './skills/apply-skill';
 import { closeoutSkill } from './skills/closeout-skill';
+import { decideSkill } from './skills/decide-skill';
 import { searchSkill } from './skills/search-skill';
 import { snapshotSkill, sweepSnapshotDir } from './skills/snapshot-skill';
 import { createUntappdGate } from './untappd-gate';
@@ -22,6 +24,9 @@ import { openWritableDb } from './write-db';
 
 /** Longest an upstream request may take, headers and body together. */
 export const UPSTREAM_TIMEOUT_MS = 15_000;
+
+/** Longest one request to GitHub's API may take (`decide`'s merge proof). */
+export const GITHUB_TIMEOUT_MS = 10_000;
 
 export type SignalFetch = (url: string, init?: FetchInitLike & { signal?: AbortSignal }) => Promise<FetchResponseLike>;
 
@@ -134,9 +139,13 @@ export async function startDataAgent(
       db: readDb, gate, store, log, callsPerRow: env.DATA_AGENT_ADJUDICATE_CALLS_PER_ROW, codeRevision: revision, applyWritable,
     }),
     closeoutSkill({ db: readDb, codeRevision: revision }),
-    // The only writer: a writable handle per call, never at startup. Without write access on the
-    // host the service starts as before and `apply` refuses as db_not_writable.
+    // The two writers: a writable handle per call, never at startup. Without write access on the
+    // host the service starts as before and both refuse as db_not_writable.
     applySkill({ openWritable: () => openWritableDb(env.DATABASE_PATH), sameDatabase, store, codeRevision: revision, log }),
+    decideSkill({
+      readDb, openWritable: () => openWritableDb(env.DATABASE_PATH), sameDatabase,
+      prove: (id) => proveMerged(id, { fetch: githubFetch(GITHUB_TIMEOUT_MS) }), gate, codeRevision: revision, log,
+    }),
   ];
   const app = createDataAgentApp({
     token: env.DATA_AGENT_TOKEN, publicUrl: env.DATA_AGENT_PUBLIC_URL,

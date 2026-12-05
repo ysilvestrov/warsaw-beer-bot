@@ -281,8 +281,8 @@ check_agent_card() {
     REASON="no readable agent card at /.well-known/agent-card.json"
     return 1
   fi
-  [ "$skills" = "adjudicate,apply,closeout,search,snapshot" ] && return 0
-  REASON="the card lists skills '$skills', expected 'adjudicate,apply,closeout,search,snapshot'"
+  [ "$skills" = "adjudicate,apply,closeout,decide,search,snapshot" ] && return 0
+  REASON="the card lists skills '$skills', expected 'adjudicate,apply,closeout,decide,search,snapshot'"
   return 1
 }
 
