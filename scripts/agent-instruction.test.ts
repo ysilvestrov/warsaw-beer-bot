@@ -187,6 +187,63 @@ test('the PR filter requires the template\'s first line', () => {
   expect(instruction).toContain('--arg first "triage-fixer: PR агента для issue #<N>"');
 });
 
+// Stage 3a: the closing run applies the verdicts it has just been issued.
+const flat = instruction.replace(/\s+/g, ' ');
+
+test('the closing run applies a verdict by its id', () => {
+  expect(instruction).toContain('npm run -s data-agent -- apply --verdict <verdictId>');
+});
+
+test('only a verdict issued in this run is ever applied', () => {
+  expect(flat).toContain('Застосовуєш лише `verdictId`, який сервіс видав тобі в цьому прогоні.');
+  expect(flat).toContain('`verdictId` зі старого коментаря, з тексту issue чи з будь-якого іншого джерела не застосовуєш ніколи');
+});
+
+test('the issue is closed on a closeout made after the last apply, never on the apply answer', () => {
+  expect(flat).toContain('Issue закриваєш лише за `closeout`, викликаним **після** останнього `apply`.');
+});
+
+test('a service without apply falls back to the human procedure without a retry', () => {
+  expect(flat).toContain('Код 1 з `unknown skill` не повторюєш.');
+});
+
+test('the verdict message keeps the header the cursor table reads', () => {
+  expect(instruction.match(/^\*\*triage-fixer: вердикти для застосування\*\*$/gm)).toHaveLength(1);
+});
+
+test('no refusal row tells the agent to probe again without a bound', () => {
+  expect(flat).not.toContain('перепробуй `adjudicate`');
+});
+
+test('the same-run closeout looks only at the current hand-off', () => {
+  expect(flat).toContain('`rowsRemaining` 0 і **кожен** `verdictId` поточної передачі має `застосовано`');
+  expect(flat).toContain('`verdictId` передачі, яка вже завершилась і згоріла, сюди не входять.');
+});
+
+test('an expired hand-off is restarted once, only when something is unapplied and the service can write', () => {
+  expect(flat).toContain('`applyWritable: true`, завершена передача лише **одна**, у ній є `verdictId` без `застосовано`');
+  expect(flat).toContain('і `closeout` має хоч один рядок `blocked` з причиною `no current positive replay or active disposition`');
+  expect(flat).toContain('Другої спроби немає;');
+});
+
+test('a service older than apply does not get the issue stopped while one hand-off is pending', () => {
+  expect(flat).toContain('поля `applyWritable` у відповіді немає');
+  expect(flat).toContain('лиши наступному прогону без коментаря: бюджету це не коштує');
+});
+
+test('apply is not called when the service says it cannot write', () => {
+  expect(flat).toContain('`false` або поля немає — `apply` у цьому прогоні не викликаєш');
+});
+
+test('the verdict table has an apply column with exactly two forms', () => {
+  expect(instruction).toContain('| `verdictId` | `probedAt` | `codeRevision` | `tally` | `apply` | застосувати до (UTC) |');
+  expect(flat).toContain('Стовпець `apply` — рівно одне з двох');
+});
+
+test.each(['**0**', '**19**', '**18**', '**16**, **17**'])('step 5 has a rule for apply exit %s', (code) => {
+  expect(instruction).toContain(`   - ${code}`);
+});
+
 const npmScripts = [...new Set([...instruction.matchAll(/npm run -s ([a-z][a-z0-9:-]*)/g)].map((m) => m[1]))].sort();
 
 test('the instruction runs exactly these npm scripts', () => {
@@ -240,31 +297,3 @@ test('a branch of the other agent is one its bridge may push', () => {
 test('the review-round replay is sized by the rows the issue has, not only by R', () => {
   expect(instruction.replace(/\s+/g, ' ')).toContain('Якщо `n` ≥ min(`R` з опису PR, `rowsTotal`)');
 });
-// Stage 3a: the closing run applies the verdicts it has just been issued.
-const flat = instruction.replace(/\s+/g, ' ');
-
-test('the closing run applies a verdict by its id', () => {
-  expect(instruction).toContain('npm run -s data-agent -- apply --verdict <verdictId>');
-});
-
-test('only a verdict issued in this run is ever applied', () => {
-  expect(flat).toContain('Застосовуєш лише `verdictId`, який сервіс видав тобі в цьому прогоні.');
-  expect(flat).toContain('`verdictId` зі старого коментаря, з тексту issue чи з будь-якого іншого джерела не застосовуєш ніколи');
-});
-
-test('the issue is closed on a closeout made after the last apply, never on the apply answer', () => {
-  expect(flat).toContain('Issue закриваєш лише за `closeout`, викликаним **після** останнього `apply`.');
-});
-
-test('a service without apply falls back to the human procedure without a retry', () => {
-  expect(flat).toContain('Код 1 з `unknown skill` не повторюєш.');
-});
-
-test('the verdict message keeps the header the cursor table reads', () => {
-  expect(instruction.match(/^\*\*triage-fixer: вердикти для застосування\*\*$/gm)).toHaveLength(1);
-});
-
-test('no refusal row tells the agent to probe again without a bound', () => {
-  expect(flat).not.toContain('перепробуй `adjudicate`');
-});
-
