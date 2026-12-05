@@ -1,0 +1,283 @@
+import { describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { makeTempDirectory } from '../test-temp';
+import { changedPaths, lint, lintChangedPaths, parseArgs, type Git } from './lint';
+
+const CLI = resolve(__dirname, 'lint.ts');
+
+// Git without the machine's own configuration: no global or system file, no network.
+const HERMETIC = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+
+const ID = '2026-12-05-pin-37895';
+const decision = (id = ID, beerId = 37895) => JSON.stringify({
+  kind: 'pin',
+  id,
+  beer: { id: beerId, brewery: 'Brokreacja Brewery', name: 'TEST DRIVE', abv: 0.5 },
+  links: [{ ontapRef: 'TEST DRIVE', breweryRef: 'Brokreacja Brewery' }],
+  target: { bid: 5039134, brewery: 'Brokreacja', name: 'Test Drive' },
+  outcome: { kind: 'set' },
+});
+
+/** A repository whose `main` holds src/a.ts and decisions/README.md, checked out on branch `pr`. */
+function repo() {
+  const dir = makeTempDirectory('wbb-decisions-lint-');
+  const git: Git = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: HERMETIC, stdio: ['ignore', 'pipe', 'pipe'] });
+  const write = (path: string, text: string) => {
+    mkdirSync(join(dir, path, '..'), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  };
+  const commit = (message: string) => {
+    git(['add', '-A']);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '--allow-empty', '-m', message]);
+  };
+  git(['-c', 'init.defaultBranch=main', 'init', '-q']);
+  write('src/a.ts', 'export {};\n');
+  write('decisions/README.md', '# decisions\n');
+  commit('base');
+  git(['checkout', '-q', '-b', 'pr']);
+  return { dir, git, write, commit };
+}
+
+describe('the decisions directory', () => {
+  it('a directory with only README.md is ok with 0 files', () => {
+    const r = repo();
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 0, lines: ['decisions: 0 file(s) ok'] });
+  });
+
+  it('no decisions directory at all is ok with 0 files', () => {
+    const dir = makeTempDirectory('wbb-decisions-none-');
+    expect(lint({ root: dir, base: null })).toEqual({ code: 0, lines: ['decisions: 0 file(s) ok'] });
+  });
+
+  it('a valid decision file is ok', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 0, lines: ['decisions: 1 file(s) ok'] });
+  });
+
+  it('a file that is not JSON is named', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, '{"kind": "pin",');
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 1, lines: [`decisions/${ID}.json: not valid JSON`] });
+  });
+
+  it('a file the schema refuses is named with the field', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision(ID, 37896));
+    expect(lint({ root: r.dir, base: null, git: r.git }))
+      .toEqual({ code: 1, lines: [`decisions/${ID}.json: decision file: beer.id: does not match the id`] });
+  });
+
+  it('the id inside the file must be the file name', () => {
+    const r = repo();
+    r.write('decisions/2026-12-06-pin-37895.json', decision());
+    expect(lint({ root: r.dir, base: null, git: r.git }))
+      .toEqual({ code: 1, lines: ['decisions/2026-12-06-pin-37895.json: decision file: id: does not match the file name'] });
+  });
+
+  it.each([
+    ['notes.txt'],
+    ['2026-12-05-remap-1.json'],
+    ['2026-12-05-pin-37895.json.bak'],
+  ])('a stray file %s in the directory is named', (name) => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    r.write(`decisions/${name}`, '{}');
+    expect(lint({ root: r.dir, base: null, git: r.git }))
+      .toEqual({ code: 1, lines: [`decisions/${name}: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json and README.md belong in decisions/)`] });
+  });
+
+  it('a subdirectory is a stray entry', () => {
+    const r = repo();
+    r.write('decisions/old/x.json', '{}');
+    expect(lint({ root: r.dir, base: null, git: r.git }))
+      .toEqual({ code: 1, lines: ['decisions/old: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json and README.md belong in decisions/)'] });
+  });
+
+  it('a symlink under a decision name is not read through', () => {
+    const r = repo();
+    r.write('elsewhere.json', decision());
+    symlinkSync(join(r.dir, 'elsewhere.json'), join(r.dir, 'decisions', `${ID}.json`));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 1, lines: [`decisions/${ID}.json: not a regular file`] });
+  });
+
+  it('a file named decisions is a problem, not an empty directory', () => {
+    const dir = makeTempDirectory('wbb-decisions-file-');
+    writeFileSync(join(dir, 'decisions'), '');
+    expect(lint({ root: dir, base: null })).toEqual({ code: 1, lines: ['decisions: cannot be read as a directory'] });
+  });
+});
+
+describe('a PR against its base', () => {
+  it('a PR with only a decision file is ok', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    r.commit('decision');
+    expect(changedPaths(r.git, 'main')).toEqual([`decisions/${ID}.json`]);
+    expect(lint({ root: r.dir, base: 'main', git: r.git })).toEqual({ code: 0, lines: ['decisions: 1 file(s) ok'] });
+  });
+
+  it('a PR with a decision file and a code file is refused, naming both', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    r.write('src/a.ts', 'export const x = 1;\n');
+    r.commit('decision and code');
+    expect(lint({ root: r.dir, base: 'main', git: r.git })).toEqual({
+      code: 1,
+      lines: [`src/a.ts: changed together with a decision file (decisions/${ID}.json); a PR that carries a decision carries nothing else`],
+    });
+  });
+
+  it('a PR with only code is ok', () => {
+    const r = repo();
+    r.write('src/a.ts', 'export const x = 1;\n');
+    r.commit('code');
+    expect(changedPaths(r.git, 'main')).toEqual(['src/a.ts']);
+    expect(lint({ root: r.dir, base: 'main', git: r.git })).toEqual({ code: 0, lines: ['decisions: 0 file(s) ok'] });
+  });
+
+  it('a PR that changes decisions/README.md together with code is ok', () => {
+    const r = repo();
+    r.write('decisions/README.md', '# decisions, reworded\n');
+    r.write('src/a.ts', 'export const x = 1;\n');
+    r.commit('readme and code');
+    expect(changedPaths(r.git, 'main')).toEqual(['decisions/README.md', 'src/a.ts']);
+    expect(lint({ root: r.dir, base: 'main', git: r.git })).toEqual({ code: 0, lines: ['decisions: 0 file(s) ok'] });
+  });
+
+  it('a PR that deletes a merged decision file together with code is refused', () => {
+    const r = repo();
+    r.git(['checkout', '-q', 'main']);
+    r.write(`decisions/${ID}.json`, decision());
+    r.commit('decision on main');
+    r.git(['checkout', '-q', '-b', 'cleanup']);
+    rmSync(join(r.dir, 'decisions', `${ID}.json`));
+    r.write('src/a.ts', 'export const x = 1;\n');
+    r.commit('delete decision and code');
+    expect(lint({ root: r.dir, base: 'main', git: r.git })).toEqual({
+      code: 1,
+      lines: [`src/a.ts: changed together with a decision file (decisions/${ID}.json); a PR that carries a decision carries nothing else`],
+    });
+  });
+
+  it('moving a file into decisions/ unchanged names the source it removed', () => {
+    const r = repo();
+    r.git(['checkout', '-q', 'main']);
+    r.write('src/fixture.json', decision());
+    r.commit('a fixture on main');
+    r.git(['checkout', '-q', '-b', 'move']);
+    r.git(['mv', 'src/fixture.json', `decisions/${ID}.json`]);
+    r.commit('move');
+    // Precondition: git itself sees a rename here, which a plain --name-only would report by its destination only.
+    expect(r.git(['diff', '-M', '--name-status', 'main...HEAD'])).toBe(`R100\tsrc/fixture.json\tdecisions/${ID}.json\n`);
+    expect(lint({ root: r.dir, base: 'main', git: r.git })).toEqual({
+      code: 1,
+      lines: [`src/fixture.json: changed together with a decision file (decisions/${ID}.json); a PR that carries a decision carries nothing else`],
+    });
+  });
+
+  it('what main gained after the PR branched is not the PR\'s change', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    r.commit('decision');
+    r.git(['checkout', '-q', 'main']);
+    r.write('src/b.ts', 'export {};\n');
+    r.commit('main moves on');
+    r.git(['checkout', '-q', 'pr']);
+    expect(r.git(['diff', '--name-only', 'main', 'HEAD'])).toBe(`decisions/${ID}.json\nsrc/b.ts\n`);
+    expect(changedPaths(r.git, 'main')).toEqual([`decisions/${ID}.json`]);
+    expect(lint({ root: r.dir, base: 'main', git: r.git })).toEqual({ code: 0, lines: ['decisions: 1 file(s) ok'] });
+  });
+
+  it('a base git cannot resolve is a refusal, not an empty diff', () => {
+    const r = repo();
+    expect(lint({ root: r.dir, base: 'origin/main', git: r.git }))
+      .toEqual({ code: 1, lines: ['cannot list the paths changed against origin/main (is its history fetched?)'] });
+  });
+
+  it('both kinds of problem are reported together', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, '[');
+    r.write('src/a.ts', 'export const x = 1;\n');
+    r.commit('bad decision and code');
+    expect(lint({ root: r.dir, base: 'main', git: r.git })).toEqual({
+      code: 1,
+      lines: [
+        `decisions/${ID}.json: not valid JSON`,
+        `src/a.ts: changed together with a decision file (decisions/${ID}.json); a PR that carries a decision carries nothing else`,
+      ],
+    });
+  });
+});
+
+describe('lintChangedPaths', () => {
+  it('no changed paths is no problem', () => {
+    expect(lintChangedPaths([])).toEqual([]);
+  });
+
+  it('one line per path outside decisions/, each naming every decision file', () => {
+    expect(lintChangedPaths(['decisions/a.json', 'decisions/README.md', 'decisions/b.json', 'src/x.ts', 'spec.md'])).toEqual([
+      'src/x.ts: changed together with a decision file (decisions/a.json, decisions/b.json); a PR that carries a decision carries nothing else',
+      'spec.md: changed together with a decision file (decisions/a.json, decisions/b.json); a PR that carries a decision carries nothing else',
+    ]);
+  });
+
+  it('a path that only starts with the word is outside the directory', () => {
+    expect(lintChangedPaths(['decisions/a.json', 'decisions-old.json'])).toEqual([
+      'decisions-old.json: changed together with a decision file (decisions/a.json); a PR that carries a decision carries nothing else',
+    ]);
+  });
+});
+
+describe('parseArgs', () => {
+  it.each([
+    [[], { base: null }],
+    [['--base', 'origin/main'], { base: 'origin/main' }],
+  ])('%j is %j', (argv, expected) => {
+    expect(parseArgs(argv)).toEqual(expected);
+  });
+
+  it.each([
+    [['--base']],
+    [['--base', '']],
+    [['--base', '--output=x']],
+    [['--base', 'main', 'extra']],
+    [['--head', 'main']],
+    [['main']],
+  ])('%j is refused', (argv) => {
+    expect(parseArgs(argv)).toBe(null);
+  });
+});
+
+describe('the command', () => {
+  const run = (cwd: string, args: string[]) =>
+    spawnSync('npx', ['tsx', CLI, ...args], { cwd, encoding: 'utf8', env: HERMETIC });
+
+  it('prints the count and exits 0 on a clean PR', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    r.commit('decision');
+    const out = run(r.dir, ['--base', 'main']);
+    expect([out.status, out.stdout]).toEqual([0, 'decisions: 1 file(s) ok\n']);
+  });
+
+  it('prints one line per problem and exits 1', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    r.write('src/a.ts', 'export const x = 1;\n');
+    r.commit('decision and code');
+    const out = run(r.dir, ['--base', 'main']);
+    expect([out.status, out.stdout]).toEqual([
+      1,
+      `src/a.ts: changed together with a decision file (decisions/${ID}.json); a PR that carries a decision carries nothing else\n`,
+    ]);
+  });
+
+  it('refuses arguments it does not take with exit 2 and the usage', () => {
+    const r = repo();
+    const out = run(r.dir, ['--base']);
+    expect([out.status, out.stdout, out.stderr]).toEqual([2, '', 'usage: npm run -s decisions:lint -- [--base <ref>]\n']);
+  });
+});

@@ -27,6 +27,7 @@
     "dispose-legacy-orphan": "tsx scripts/dispose-legacy-orphan.ts",
     "retire-resolved-orphans": "tsx scripts/retire-resolved-orphans.ts",
     "cluster-triage": "tsx scripts/cluster-triage-issues.ts",
+    "decisions:lint": "tsx scripts/decisions/lint.ts",
     "render-docs": "tsx scripts/render-docs.ts",
     "cws:auth": "tsx scripts/cws-auth-bootstrap.ts",
     "release:store": "npm --prefix extension run package:store && tsx scripts/publish-store-release.ts"

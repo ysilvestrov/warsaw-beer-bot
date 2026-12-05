@@ -45,6 +45,8 @@
     "scripts/data-agent-client/remote-search.test.ts",
     // Triage fixer: the replay a fix PR attaches as proof of what it changed on a production snapshot.
     "scripts/replay/**/*",
+    // Decisions by merge: the CI check of decision files (a merge of one is consent to a production write).
+    "scripts/decisions/**/*",
     // Triage fixer: the data-agent's install, env example and host smoke test, run against stubs.
     "scripts/install-data-agent.test.ts",
     "scripts/data-agent-env-example.test.ts",

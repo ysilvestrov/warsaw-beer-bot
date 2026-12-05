@@ -26,7 +26,7 @@
       "extension/src/**/*.css",
       ".github/workflows/*.yml"
     ],
-    "ignore": ["package-lock.json", "**/*.md", "docs/**"],
+    "ignore": ["package-lock.json", "**/*.md", "docs/**", "decisions/**"],
     "bodyExclude": [
       "**/*.test.ts",
       "tests/**/*.ts",
