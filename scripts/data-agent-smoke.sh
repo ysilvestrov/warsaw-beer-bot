@@ -9,8 +9,8 @@
 # `skip <name> (<how to enable>)`, which is neither ok nor FAIL. Exit 0 only when no check failed; a
 # failing check never stops the ones after it.
 #
-# Right after a restart of the unit it waits up to 20 s for /healthz before the checks that need the
-# port (a just-restarted service listens about a second later).
+# Right after a restart of the unit it asks /healthz up to 21 times, a second apart, before the checks
+# that need the port (a just-restarted service listens about a second later).
 #
 # What it never does: start, stop or restart any unit, start a second instance of the service, write
 # to the bot's database (read-only checks only; the write checks are `test -w`, not writes), print the
@@ -248,18 +248,21 @@ check_env_file() {
 # the unit, and the process listens about a second later. Run right after either, the first HTTP
 # checks met a closed port and failed though nothing was wrong (measured 2026-12-05: 4 FAILs, gone on
 # the next run). Every later check runs after this one, so the wait is taken once.
-HEALTHZ_WAIT_SECONDS=20
+# The bound is a number of attempts, each capped at 1 s (the later --max-time overrides http_code's
+# 10 s), with a 1 s sleep between them: at most 21 s of requests plus 20 s of sleeps, also against a
+# port that accepts the connection and never answers.
+HEALTHZ_RETRIES=20
 
 check_healthz() {
-  local code waited=0
+  local code tried=0
   while :; do
-    code=$(http_code "http://127.0.0.1:$PORT/healthz")
+    code=$(http_code --max-time 1 "http://127.0.0.1:$PORT/healthz")
     [ "$code" = 200 ] && return 0
-    [ "$waited" -ge "$HEALTHZ_WAIT_SECONDS" ] && break
+    [ "$tried" -ge "$HEALTHZ_RETRIES" ] && break
     sleep 1
-    waited=$((waited + 1))
+    tried=$((tried + 1))
   done
-  REASON="GET http://127.0.0.1:$PORT/healthz answered '${code}' for ${HEALTHZ_WAIT_SECONDS} s, expected 200"
+  REASON="GET http://127.0.0.1:$PORT/healthz answered '${code}' on each of $((HEALTHZ_RETRIES + 1)) attempts, one a second, expected 200"
   return 1
 }
 

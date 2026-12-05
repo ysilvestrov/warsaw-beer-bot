@@ -73,6 +73,7 @@ function rig(envText: string = ENV_TEXT, files: DbFiles = {}): Rig {
     // LOCAL_HEALTHZ is a space-separated sequence of answers, one per call; the last one repeats.
     '      http://127.0.0.1:3111/healthz)',
     '        n=$(cat "$WBB_HOST_ROOT/.healthz-calls" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$WBB_HOST_ROOT/.healthz-calls"',
+    '        echo "$*" > "$WBB_HOST_ROOT/.healthz-args"',
     '        set -- $LOCAL_HEALTHZ; [ "$n" -gt "$#" ] && n=$#; echo -n "${!n}" ;;',
     '      http://127.0.0.1:3111/a2a/jsonrpc) echo -n 401 ;;',
     `      ${PUBLIC}/healthz) echo -n 200 ;;`,
@@ -212,6 +213,14 @@ describe('scripts/data-agent-smoke.sh', () => {
     expect([res.code, healthzCalls(r), sleeps(r)]).toEqual([0, '1', []]);
   });
 
+  test('each healthz attempt is capped at one second: the last --max-time on the command line is 1', () => {
+    const r = rig();
+    smoke(r);
+    expect(readFileSync(join(r.root, '.healthz-args'), 'utf8').trim()).toBe(
+      "-sS -o /dev/null -w %{http_code} --max-time 10 --max-time 1 http://127.0.0.1:3111/healthz",
+    );
+  });
+
   test('a service that has just been restarted is waited for: closed port twice, then 200 — ok after two 1 s sleeps', () => {
     const r = rig();
     const res = smoke(r, [], { localHealthz: '000 000 200' });
@@ -224,7 +233,7 @@ describe('scripts/data-agent-smoke.sh', () => {
     const r = rig();
     const res = smoke(r, [], { localHealthz: '000' });
     expect(res.code).toBe(1);
-    expect(lines(res.stdout)[3]).toBe('FAIL healthz: GET http://127.0.0.1:3111/healthz answered \'000\' for 20 s, expected 200');
+    expect(lines(res.stdout)[3]).toBe('FAIL healthz: GET http://127.0.0.1:3111/healthz answered \'000\' on each of 21 attempts, one a second, expected 200');
     expect([healthzCalls(r), sleeps(r)]).toEqual(['21', Array.from({ length: 20 }, () => 'sleep 1')]);
   });
 
@@ -242,7 +251,7 @@ describe('scripts/data-agent-smoke.sh', () => {
       'ok   unit-active',
       'ok   single-instance',
       'ok   env-file',
-      'FAIL healthz: GET http://127.0.0.1:3111/healthz answered \'500\' for 20 s, expected 200',
+      'FAIL healthz: GET http://127.0.0.1:3111/healthz answered \'500\' on each of 21 attempts, one a second, expected 200',
       ...BASE_OK.slice(4),
       ...ALL_SKIPPED,
       ...TAIL(r),
