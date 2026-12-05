@@ -262,7 +262,7 @@ check_healthz() {
     sleep 1
     tried=$((tried + 1))
   done
-  REASON="GET http://127.0.0.1:$PORT/healthz answered '${code}' on each of $((HEALTHZ_RETRIES + 1)) attempts, one a second, expected 200"
+  REASON="GET http://127.0.0.1:$PORT/healthz did not answer 200 in $((HEALTHZ_RETRIES + 1)) attempts (the last answered '${code}')"
   return 1
 }
 

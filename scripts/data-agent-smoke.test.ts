@@ -233,7 +233,7 @@ describe('scripts/data-agent-smoke.sh', () => {
     const r = rig();
     const res = smoke(r, [], { localHealthz: '000' });
     expect(res.code).toBe(1);
-    expect(lines(res.stdout)[3]).toBe('FAIL healthz: GET http://127.0.0.1:3111/healthz answered \'000\' on each of 21 attempts, one a second, expected 200');
+    expect(lines(res.stdout)[3]).toBe('FAIL healthz: GET http://127.0.0.1:3111/healthz did not answer 200 in 21 attempts (the last answered \'000\')');
     expect([healthzCalls(r), sleeps(r)]).toEqual(['21', Array.from({ length: 20 }, () => 'sleep 1')]);
   });
 
@@ -251,7 +251,7 @@ describe('scripts/data-agent-smoke.sh', () => {
       'ok   unit-active',
       'ok   single-instance',
       'ok   env-file',
-      'FAIL healthz: GET http://127.0.0.1:3111/healthz answered \'500\' on each of 21 attempts, one a second, expected 200',
+      'FAIL healthz: GET http://127.0.0.1:3111/healthz did not answer 200 in 21 attempts (the last answered \'500\')',
       ...BASE_OK.slice(4),
       ...ALL_SKIPPED,
       ...TAIL(r),
