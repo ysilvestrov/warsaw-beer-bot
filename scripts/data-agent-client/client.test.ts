@@ -352,6 +352,7 @@ test('adjudicate through the real server returns a UUID verdict id whose file is
   });
   const skill = adjudicateSkill({
     db, gate, store: createVerdictStore(stateDir), log: pino({ level: 'silent' }), sleep: async () => {}, callsPerRow: 8, codeRevision: null,
+    applyWritable: () => false,
   });
   const agent = await start({ stateDir, extraSkills: [skill] });
   const result = await runSkill(agent.base, TOKEN, { skill: 'adjudicate', issue: 697 }, { pollMs: 20 });

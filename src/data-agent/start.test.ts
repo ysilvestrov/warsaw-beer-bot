@@ -124,6 +124,24 @@ test('the production skill list is snapshot, search, adjudicate, closeout and ap
   expect(card.skills.map((s) => s.id)).toEqual(['snapshot', 'search', 'adjudicate', 'closeout', 'apply']);
 });
 
+// Mode-based: assumes a non-root gate (root passes every W_OK check).
+test('startup logs one line saying whether apply could write the database: true for a writable file, false for mode 0444', async () => {
+  const startupLine = async (readOnly: boolean) => {
+    const lines: string[] = [];
+    const e = env();
+    chmodSync(e.DATABASE_PATH, readOnly ? 0o444 : 0o644);
+    const agent = await startDataAgent(e, pino({ level: 'info' }, { write: (l: string) => { lines.push(l); } }), null);
+    await agent.close();
+    return lines.map((l) => JSON.parse(l) as Record<string, unknown>)
+      .filter((l) => l.msg === 'data-agent: apply write access')
+      .map(({ level, applyWritable }) => ({ level, applyWritable }));
+  };
+  expect({ writable: await startupLine(false), readOnly: await startupLine(true) }).toEqual({
+    writable: [{ level: 30, applyWritable: true }],
+    readOnly: [{ level: 30, applyWritable: false }],
+  });
+});
+
 // `apply` opens its writable handle per call, never at startup: a service without write access on
 // the host starts as before (and `apply` refuses as db_not_writable).
 test('a database file the service may only read (mode 0444) starts the service, and health answers', async () => {

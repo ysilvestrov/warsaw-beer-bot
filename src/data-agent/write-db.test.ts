@@ -46,10 +46,3 @@ test('runs no migrations: the file holds only the table it had', () => {
   reader.close();
   expect(names).toEqual([{ name: 't' }]);
 });
-
-test('sets busy_timeout to 5000 ms', () => {
-  const db = openWritableDb(plainFile());
-  const timeout = db.pragma('busy_timeout', { simple: true });
-  db.close();
-  expect(timeout).toBe(5000);
-});

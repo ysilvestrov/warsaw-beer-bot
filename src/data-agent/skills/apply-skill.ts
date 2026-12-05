@@ -1,6 +1,7 @@
 import type pino from 'pino';
 import { z } from 'zod';
-import { applyVerdicts, isVerdictFileStale, verdictFileAgeMs, type SkipReason } from '../../jobs/adjudicate-apply';
+import { applyVerdicts, isVerdictFileStale, type SkipReason } from '../../jobs/adjudicate-apply';
+import { tallyVerdicts } from '../../jobs/adjudicate-issue-rows';
 import type { DB } from '../../storage/db';
 import type { DeployedRevision } from '../revision';
 import type { VerdictStore } from '../verdict-store';
@@ -23,6 +24,12 @@ export interface ApplyAnswer {
   rescuedMarked: number;
   rescuedAlreadyMarked: number;
   skipped: { beerId: number; reason: SkipReason }[];
+  /**
+   * The file's own tally. `inconclusive` and `already_marked` verdicts are never written, so they
+   * appear in no counter above: `rescued = rescuedMarked + rescuedAlreadyMarked + skipped rescued`,
+   * the same for `unrescued`, and the other two got nothing by design.
+   */
+  tally: ReturnType<typeof tallyVerdicts>;
   codeRevision: DeployedRevision;
 }
 
@@ -69,11 +76,11 @@ export function applySkill(deps: {
         return { kind: 'refused', reason };
       };
       const appliedAt = now().toISOString();
-      if (verdictFileAgeMs(file, appliedAt) < 0 || isVerdictFileStale(file, appliedAt)) return refuse('stale_verdict');
-      if (deps.codeRevision === null || file.code_revision === undefined || file.code_revision === null
-        || file.code_revision !== deps.codeRevision) {
-        return refuse('revision_mismatch');
-      }
+      // Stale covers a file from the future too (a negative age).
+      if (isVerdictFileStale(file, appliedAt)) return refuse('stale_verdict');
+      // Once the service's revision is a string, `!==` refuses an absent or null field as well;
+      // two unknowns are not the same revision.
+      if (deps.codeRevision === null || file.code_revision !== deps.codeRevision) return refuse('revision_mismatch');
       let db: DB | undefined;
       let report: ReturnType<typeof applyVerdicts>;
       try {
@@ -95,6 +102,7 @@ export function applySkill(deps: {
         marked: report.marked, alreadyMarked: report.alreadyMarked,
         rescuedMarked: report.rescuedMarked, rescuedAlreadyMarked: report.rescuedAlreadyMarked,
         skipped: report.skipped.map((s) => ({ beerId: s.beer_id, reason: s.reason })),
+        tally: tallyVerdicts(file.verdicts),
         codeRevision: deps.codeRevision,
       };
       return {

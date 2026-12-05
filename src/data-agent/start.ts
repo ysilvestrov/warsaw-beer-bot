@@ -16,6 +16,7 @@ import { searchSkill } from './skills/search-skill';
 import { snapshotSkill, sweepSnapshotDir } from './skills/snapshot-skill';
 import { createUntappdGate } from './untappd-gate';
 import { createVerdictStore, sweepVerdictDir, VERDICT_MAX_AGE_MS } from './verdict-store';
+import { isApplyWritable } from './writable-probe';
 import { openWritableDb } from './write-db';
 
 /** Longest an upstream request may take, headers and body together. */
@@ -115,12 +116,18 @@ export async function startDataAgent(
     (reason) => { log.warn(`data-agent: search budget file is ${reason}, today's searches are refused`); },
   );
   const gate = createUntappdGate({ upstream, db: readDb, budget, pauseMs: env.DATA_AGENT_SEARCH_PAUSE_MS });
+  // Whether `apply` could write bot.db, by access(W_OK) inside this unit's namespace: logged once
+  // here and reported in every `adjudicate` answer, so the host's grant is provable for free.
+  const applyWritable = () => isApplyWritable(env.DATABASE_PATH);
+  log.info({ applyWritable: applyWritable() }, 'data-agent: apply write access');
   // The production skill list: the only place skills are added.
   const skills = [
     snapshotSkill({ openSource, stateDir: env.DATA_AGENT_STATE_DIR, publicUrl: env.DATA_AGENT_PUBLIC_URL,
       reuseSeconds: env.DATA_AGENT_SNAPSHOT_REUSE_SECONDS }),
     searchSkill({ gate }),
-    adjudicateSkill({ db: readDb, gate, store, log, callsPerRow: env.DATA_AGENT_ADJUDICATE_CALLS_PER_ROW, codeRevision: revision }),
+    adjudicateSkill({
+      db: readDb, gate, store, log, callsPerRow: env.DATA_AGENT_ADJUDICATE_CALLS_PER_ROW, codeRevision: revision, applyWritable,
+    }),
     closeoutSkill({ db: readDb, codeRevision: revision }),
     // The only writer: a writable handle per call, never at startup. Without write access on the
     // host the service starts as before and `apply` refuses as db_not_writable.

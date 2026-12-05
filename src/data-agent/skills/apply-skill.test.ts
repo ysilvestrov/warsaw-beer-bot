@@ -106,7 +106,8 @@ describe('applying a verdict file this service issued', () => {
             $case: 'data',
             value: {
               verdictId, issue: 732, probedAt: PROBED_AT, appliedAt: '2026-12-05T09:00:00.000Z',
-              marked: 1, alreadyMarked: 0, rescuedMarked: 1, rescuedAlreadyMarked: 0, skipped: [], codeRevision: REV,
+              marked: 1, alreadyMarked: 0, rescuedMarked: 1, rescuedAlreadyMarked: 0, skipped: [],
+              tally: { rescued: 1, unrescued: 1, inconclusive: 0, already_marked: 0 }, codeRevision: REV,
             },
           },
           metadata: undefined, filename: '', mediaType: 'application/json',
@@ -116,6 +117,44 @@ describe('applying a verdict file this service issued', () => {
         { beer_id: f.ids.atak, rescued_issue: 732, rescued_bid: 101, unrescued_at: null, unrescued_issue: null },
         { beer_id: f.ids.unknown, rescued_issue: null, rescued_bid: null, unrescued_at: '2026-12-05T09:00:00.000Z', unrescued_issue: 732 },
       ],
+    });
+  });
+
+  // `apply` never writes an inconclusive or an already_marked verdict: the answer's tally is the
+  // only place a caller sees how many verdicts of the file got nothing by design.
+  test('a file with one verdict of each kind: the answer names all four, and only the two written ones change the database', async () => {
+    const f = fixture();
+    const extra = { inconclusive: 0, marked: 0 };
+    f.write((w) => {
+      extra.inconclusive = addLinkedRow(w, 'Browar X', 'Upstream down', 5.5, 732);
+      extra.marked = addLinkedRow(w, 'Browar Y', 'Marked before', 4.0, 732);
+    });
+    const untouched = () => f.read((db) => db.prepare('SELECT * FROM enrich_failures WHERE beer_id IN (?, ?) ORDER BY beer_id')
+      .all(extra.inconclusive, extra.marked));
+    const before = untouched();
+    const verdictId = f.store.save(f.file732({
+      verdicts: [
+        rescued(f.ids.atak, 'Pinta', 'Atak Chmielu', 6.1),
+        unrescued(f.ids.unknown, 'Mad Brew', 'Still unknown'),
+        { beer_id: extra.inconclusive, brewery: 'Browar X', name: 'Upstream down', verdict: 'inconclusive', lookup_count: 0, lookup_at: null, rearm_count: 0 },
+        { beer_id: extra.marked, brewery: 'Browar Y', name: 'Marked before', verdict: 'already_marked', lookup_count: 0, lookup_at: null, rearm_count: 0 },
+      ],
+    }));
+    const outcome = await f.dispatch({ verdictId });
+    const written = f.read((db) => db.prepare(
+      'SELECT beer_id, rescued_issue, unrescued_issue FROM enrich_failures WHERE beer_id IN (?, ?) ORDER BY beer_id',
+    ).all(f.ids.atak, f.ids.unknown));
+    expect({ answer: data(outcome), written, untouched: untouched() }).toEqual({
+      answer: {
+        verdictId, issue: 732, probedAt: PROBED_AT, appliedAt: '2026-12-05T09:00:00.000Z',
+        marked: 1, alreadyMarked: 0, rescuedMarked: 1, rescuedAlreadyMarked: 0, skipped: [],
+        tally: { rescued: 1, unrescued: 1, inconclusive: 1, already_marked: 1 }, codeRevision: REV,
+      },
+      written: [
+        { beer_id: f.ids.atak, rescued_issue: 732, unrescued_issue: null },
+        { beer_id: f.ids.unknown, rescued_issue: null, unrescued_issue: 732 },
+      ],
+      untouched: before,
     });
   });
 
@@ -271,6 +310,53 @@ describe('a database the service cannot write', () => {
     const verdictId = f.store.save(f.file732());
     expect({ outcome: await f.dispatch({ verdictId }), closed: closed.count })
       .toEqual({ outcome: { kind: 'refused', reason }, closed: 1 });
+  });
+
+  // A write that committed stays a completed call when the handle then fails to close.
+  test('a close that throws after a committed write: completed with the exact counts, the markers are in the database, one warn line', async () => {
+    const lines: string[] = [];
+    const logStream = new Writable({ write(chunk, _enc, done) { lines.push(String(chunk)); done(); } });
+    const f = fixture({
+      logStream,
+      openWritable: (path) => {
+        const db = openWritableDb(path);
+        const realClose = db.close.bind(db);
+        db.close = () => { realClose(); throw new Error('close failed'); };
+        return db;
+      },
+    });
+    const verdictId = f.store.save(f.file732());
+    const outcome = await f.dispatch({ verdictId });
+    const rows = f.read((db) => db.prepare(
+      'SELECT beer_id, rescued_issue, unrescued_issue FROM enrich_failures WHERE issue_number = 732 ORDER BY beer_id',
+    ).all());
+    const warns = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.level === 40)
+      .map(({ msg, verdictId: id }) => ({ msg, id }));
+    expect({
+      kind: outcome.kind,
+      counts: (({ marked, alreadyMarked, rescuedMarked, rescuedAlreadyMarked, skipped }) => ({ marked, alreadyMarked, rescuedMarked, rescuedAlreadyMarked, skipped }))(data(outcome)),
+      rows, warns,
+    }).toEqual({
+      kind: 'completed',
+      counts: { marked: 1, alreadyMarked: 0, rescuedMarked: 1, rescuedAlreadyMarked: 0, skipped: [] },
+      rows: [
+        { beer_id: f.ids.atak, rescued_issue: 732, unrescued_issue: null },
+        { beer_id: f.ids.unknown, rescued_issue: null, unrescued_issue: 732 },
+      ],
+      warns: [{ msg: 'data-agent: apply could not close its handle', id: verdictId }],
+    });
+  });
+
+  test('a close that throws after a refused write leaves the refusal as the outcome', async () => {
+    const f = fixture({
+      openWritable: () => ({
+        prepare: () => ({}),
+        transaction: () => () => { throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }); },
+        close: () => { throw new Error('close failed'); },
+      }) as unknown as DB,
+    });
+    const verdictId = f.store.save(f.file732());
+    expect(await f.dispatch({ verdictId })).toEqual({ kind: 'refused', reason: 'busy' });
   });
 
   test('any other error fails the call, and the handle is closed', async () => {

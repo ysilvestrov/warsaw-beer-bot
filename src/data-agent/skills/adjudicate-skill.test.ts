@@ -74,7 +74,7 @@ function gateOf(search: HydratingSearch, remaining: BudgetRemaining = { search: 
 function fixture(opts: {
   seed?: (db: Writer) => void; budget?: number; reserve?: number; callsPerRow?: number;
   spend?: (budget: SearchBudget) => void; canary?: SearchResult[]; gate?: UntappdGate;
-  codeRevision?: string | null;
+  codeRevision?: string | null; applyWritable?: () => boolean;
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'wbb-adjudicate-'));
   const path = join(dir, 'bot.db');
@@ -94,6 +94,7 @@ function fixture(opts: {
   const skill = adjudicateSkill({
     db, gate, store, log: silent, now: () => NOW, sleep: async () => {}, callsPerRow: opts.callsPerRow ?? 8,
     codeRevision: opts.codeRevision === undefined ? REV : opts.codeRevision,
+    applyWritable: opts.applyWritable ?? (() => true),
   });
   const registry = createSkillRegistry([skill]);
   const dispatch = (request: Record<string, unknown>) => registry.dispatch({ skill: 'adjudicate', ...request }, ctx);
@@ -134,6 +135,7 @@ test('a rescued and an unrescued row: one verdict file is stored and only its su
             budgetRemaining: { search: 96, adjudicate: 96 },
             codeRevision: REV,
             callsPerRow: 8,
+            applyWritable: true,
           },
         },
         metadata: undefined, filename: '', mediaType: 'application/json',
@@ -143,10 +145,10 @@ test('a rescued and an unrescued row: one verdict file is stored and only its su
   });
 });
 
-test('the data part carries no verdicts, only the twelve summary keys', async () => {
+test('the data part carries no verdicts, only the thirteen summary keys', async () => {
   const outcome = await fixture().dispatch({ issue: 697 });
   expect(Object.keys(completedData(outcome)).sort()).toEqual([
-    'budgetRemaining', 'callsPerRow', 'codeRevision', 'issue', 'nextAfterBeerId', 'probed', 'probedAt', 'rowsRemaining', 'rowsTotal', 'summary', 'tally', 'verdictId',
+    'applyWritable', 'budgetRemaining', 'callsPerRow', 'codeRevision', 'issue', 'nextAfterBeerId', 'probed', 'probedAt', 'rowsRemaining', 'rowsTotal', 'summary', 'tally', 'verdictId',
   ]);
 });
 
@@ -167,6 +169,34 @@ test.each([
       { verdictId: null, codeRevision },
       { verdictId: null, codeRevision },
     ]);
+});
+
+test.each([
+  ['can write', true],
+  ['cannot write', false],
+])('when the service %s the database, each of the three answer branches says so as applyWritable', async (_label, writable) => {
+  const refusingGate = gateOf({
+    search: async (q) => { if (q === CANARY_QUERY) return [GUINNESS]; throw new GateRefused('budget_exhausted'); },
+    hydrateByBid: async () => new Map<number, HydratedBeer | null>(),
+  });
+  const applyWritable = () => writable;
+  const storedRun = completedData(await fixture({ applyWritable }).dispatch({ issue: 697 }));
+  const emptyIssue = completedData(await fixture({ applyWritable }).dispatch({ issue: 698 }));
+  const nothingProbed = completedData(await fixture({ applyWritable, gate: refusingGate }).dispatch({ issue: 697 }));
+  expect([storedRun, emptyIssue, nothingProbed].map((d) => ({ summary: d.summary, applyWritable: d.applyWritable })))
+    .toEqual([
+      { summary: 'probed 2 rows for issue 697: 1 rescued / 1 unrescued / 0 inconclusive / 0 already marked', applyWritable: writable },
+      { summary: 'no rows to probe', applyWritable: writable },
+      { summary: 'no rows probed', applyWritable: writable },
+    ]);
+});
+
+test('applyWritable is asked at each call, not once: a grant between two calls shows in the second answer', async () => {
+  const answers = [false, true];
+  const f = fixture({ applyWritable: () => answers.shift() ?? false });
+  const first = completedData(await f.dispatch({ issue: 698 })).applyWritable;
+  const second = completedData(await f.dispatch({ issue: 698 })).applyWritable;
+  expect([first, second]).toEqual([false, true]);
 });
 
 test('the stored file passes parseVerdictFile and holds each row\'s verdict', async () => {
@@ -256,7 +286,7 @@ test('a gate that refuses every lookup after the canary stores nothing and is no
     data: {
       verdictId: null, issue: 697, probedAt: null, tally: { rescued: 0, unrescued: 0, inconclusive: 0, already_marked: 0 },
       summary: 'no rows probed', rowsTotal: 2, probed: 0, rowsRemaining: 2, nextAfterBeerId: 0,
-      budgetRemaining: { search: 100, adjudicate: 100 }, codeRevision: REV, callsPerRow: 8,
+      budgetRemaining: { search: 100, adjudicate: 100 }, codeRevision: REV, callsPerRow: 8, applyWritable: true,
     },
     stored: [],
   });
@@ -379,7 +409,7 @@ describe('an empty page costs nothing', () => {
         $case: 'data',
         value: {
           verdictId: null, issue, probedAt: null, tally: { rescued: 0, unrescued: 0, inconclusive: 0, already_marked: 0 },
-          summary: 'no rows to probe', rowsTotal: 0, probed: 0, rowsRemaining: 0, nextAfterBeerId: null, budgetRemaining, codeRevision: REV, callsPerRow: 8,
+          summary: 'no rows to probe', rowsTotal: 0, probed: 0, rowsRemaining: 0, nextAfterBeerId: null, budgetRemaining, codeRevision: REV, callsPerRow: 8, applyWritable: true,
         },
       },
       metadata: undefined, filename: '', mediaType: 'application/json',
@@ -590,7 +620,7 @@ test('a lookup never takes the closing canary\'s last slot, and the row it could
     data: {
       verdictId: null, issue: 699, probedAt: null, tally: { rescued: 0, unrescued: 0, inconclusive: 0, already_marked: 0 },
       summary: 'no rows probed', rowsTotal: 1, probed: 0, rowsRemaining: 1, nextAfterBeerId: 0,
-      budgetRemaining: { search: 0, adjudicate: 0 }, codeRevision: REV, callsPerRow: 1,
+      budgetRemaining: { search: 0, adjudicate: 0 }, codeRevision: REV, callsPerRow: 1, applyWritable: true,
     },
     queries: [CANARY_QUERY, 'Pinta Ultra Ciemna Strona Mocy', CANARY_QUERY],
     // Left after each call's slot: one slot was left for the closing canary, and it took it.

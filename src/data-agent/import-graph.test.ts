@@ -165,6 +165,19 @@ describe('data-agent runtime import graph', () => {
     expect(uses).toEqual(['openWritableDb']);
   });
 
+  // The opener has one call site, but the closure built there could still be handed to a second
+  // skill. The whole word `openWritable` (not `openWritableDb`) is the skill's dependency: it may
+  // live only in the apply skill and in start.ts, and start.ts builds it exactly once, inline.
+  const OPEN_WRITABLE_RE = /\bopenWritable\b/g;
+  test('openWritable is named, among the reached files, only in the apply skill and start.ts', () => {
+    expect(reached.filter((p) => sourceOf(p).match(OPEN_WRITABLE_RE) !== null))
+      .toEqual(['src/data-agent/skills/apply-skill.ts', 'src/data-agent/start.ts']);
+  });
+
+  test('start.ts names openWritable exactly once', () => {
+    expect(sourceOf('src/data-agent/start.ts').match(OPEN_WRITABLE_RE)).toEqual(['openWritable']);
+  });
+
   test('no reached file loads a module through a non-literal import( or require(', () => {
     expect(reached.filter((p) => NON_LITERAL_LOAD_RE.test(sourceOf(p)))).toEqual([]);
   });

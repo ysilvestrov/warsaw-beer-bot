@@ -47,6 +47,13 @@ export interface AdjudicateAnswer {
    * own sizing. A caller sizes its run from this value, not from the documented default.
    */
   callsPerRow: number;
+  /**
+   * Whether `apply` could write bot.db at the moment of this answer, by the file system's own
+   * account (src/data-agent/writable-probe.ts): the free check that the host's grant reached the
+   * running service. Asked again at every answer. True does not promise a write (the database may
+   * be locked); false means `apply` would refuse as db_not_writable.
+   */
+  applyWritable: boolean;
 }
 
 const answer = (value: AdjudicateAnswer): SkillOutcome => ({
@@ -96,6 +103,8 @@ export function adjudicateSkill(deps: {
   /** Gate calls budgeted for one row (DATA_AGENT_ADJUDICATE_CALLS_PER_ROW). */
   callsPerRow: number;
   codeRevision: DeployedRevision;
+  /** Asked at every answer: whether `apply` could write bot.db now (`isApplyWritable`). */
+  applyWritable: () => boolean;
   /** The probe's pause between rows; the gate paces the searches themselves. Tests pass a no-op. */
   sleep?: (ms: number) => Promise<void>;
 }): SkillDef<AdjudicateInput> {
@@ -118,6 +127,7 @@ export function adjudicateSkill(deps: {
         return answer({
           verdictId: null, issue: input.issue, probedAt: null, tally: tallyVerdicts([]), summary: 'no rows to probe',
           rowsTotal: 0, probed: 0, rowsRemaining: 0, nextAfterBeerId: null, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision, callsPerRow: deps.callsPerRow,
+          applyWritable: deps.applyWritable(),
         });
       }
       const search = deps.gate.forClass('adjudicate');
@@ -177,6 +187,7 @@ export function adjudicateSkill(deps: {
         return answer({
           verdictId: null, issue: input.issue, probedAt: null, tally: tallyVerdicts([]), summary: 'no rows probed',
           rowsTotal, probed: 0, rowsRemaining, nextAfterBeerId, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision, callsPerRow: deps.callsPerRow,
+          applyWritable: deps.applyWritable(),
         });
       }
       const verdictId = deps.store.save(file);
@@ -185,6 +196,7 @@ export function adjudicateSkill(deps: {
       return answer({
         verdictId, issue: file.issue, probedAt: file.probed_at, tally, summary: summarizeProbe(file),
         rowsTotal, probed, rowsRemaining, nextAfterBeerId, budgetRemaining: deps.gate.remaining(), codeRevision: deps.codeRevision, callsPerRow: deps.callsPerRow,
+        applyWritable: deps.applyWritable(),
       });
     },
   };
