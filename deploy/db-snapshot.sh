@@ -136,11 +136,20 @@ cmd_restore() {
   [ "$want" = "$got" ] || die "checksum mismatch for $snap: want $want, got $got"
   tmp="$db.restore-partial"
   cp "$snap" "$tmp"
-  # The replaced file's mode goes with it. The data-agent's write on bot.db is a POSIX ACL entry whose
-  # mask shows as the group bits: a fresh copy is created with the snapshot's mode, its inherited ACL
-  # masked to r--, and `apply` would refuse db_not_writable after every restore. With an ACL present,
-  # chmod sets the mask, so copying the old mode restores rw- (plan 2026-12-05 stage 3a harness).
-  if [ -e "$db" ]; then chmod --reference="$db" "$tmp"; fi
+  # The replaced file's ACL goes with it, entry for entry. The data-agent's write on bot.db is a POSIX
+  # ACL entry whose mask shows as the group bits: a fresh copy is created with the snapshot's mode, its
+  # inherited ACL masked, and `apply` would refuse db_not_writable after every restore (plan 2026-12-05
+  # stage 3a harness). Copying only the mode (chmod --reference) would set the mask for EVERY inherited
+  # entry, one of the directory's default ACL the live file never carried included (AI review round 1,
+  # finding 5); --set-file replaces the copy's whole ACL with the live one. Without the acl tools the
+  # mode is all this script can copy (the installer, which needs them, cannot have run here).
+  if [ -e "$db" ]; then
+    if command -v getfacl > /dev/null 2>&1 && command -v setfacl > /dev/null 2>&1; then
+      getfacl -cp "$db" | setfacl --set-file=- "$tmp"
+    else
+      chmod --reference="$db" "$tmp"
+    fi
+  fi
   mv -f "$tmp" "$db"
   rm -f "$db-wal" "$db-shm"
   echo "restored $db from $snap"

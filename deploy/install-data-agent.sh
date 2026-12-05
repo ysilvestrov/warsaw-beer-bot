@@ -25,8 +25,12 @@
 #      access entry on each of the three that exists. The directory itself never becomes writable for
 #      the service (it cannot create or delete a file there), the service joins no group of the bot's,
 #      and the files are named one by one (bot.db.pre-v22 lives in the same directory). Needs
-#      setfacl/getfacl (package acl); refuses a bot.db that is missing or not a regular file. Then
-#      reads the result back with getfacl and FAILs naming the path on any difference. A failure here
+#      setfacl/getfacl (package acl); refuses a bot.db that is missing or not a regular file; refuses,
+#      before any setfacl, a directory others may write (other::w) and any named ACL entry other than
+#      the service's own user entry on the directory (access or default) or the database files — the
+#      grant is designed for a directory where the service is the only named principal (AI review
+#      round 1, findings 1, 2). The default entry is set first, the -wal/-shm scan comes after it. Then
+#      reads the result back with getfacl, scanning again, and FAILs naming the path on any difference. A failure here
 #      leaves the bot with its owner's rights: nothing of the bot's is taken away;
 #   7. systemctl daemon-reload; systemctl enable --now wbb-data-agent — or, when it was already running
 #      and the unit file or the grant changed in this run, enable + restart (ReadWritePaths= and the
@@ -242,18 +246,79 @@ acl_of() { getfacl -cp "$1" 2>/dev/null || true; }
 # and so does not match: the mask is checked through that, too.
 acl_has() { local line; while IFS= read -r line; do [ "$line" = "$2" ] && return 0; done <<< "$1"; return 1; }
 dir_default_ok() { acl_has "$(acl_of "$R$DB_DIR")" "default:user:$GRANT_USER:rw-"; }
-file_access_ok() {
-  local acl
-  acl=$(acl_of "$1")
-  acl_has "$acl" "user:$GRANT_USER:rw-" && acl_has "$acl" "mask::rw-"
-}
-# Whether the service has an access entry with w on the directory itself (it must not).
-dir_writable_entry() {
-  local line
+# The service's own entry, unrestricted, and a mask that lets at least rw- through (rwx too: another
+# entry of the group class may use execute, and the service's effective rights are still rw-).
+acl_access_ok() {
+  local line mask_ok=1
+  acl_has "$1" "user:$GRANT_USER:rw-" || return 1
   while IFS= read -r line; do
-    case "$line" in "user:$GRANT_USER:"?w*) return 0 ;; esac
-  done <<< "$(acl_of "$R$DB_DIR")"
-  return 1
+    case "$line" in mask::rw?) mask_ok=0 ;; esac
+  done <<< "$1"
+  return "$mask_ok"
+}
+file_access_ok() { acl_access_ok "$(acl_of "$1")"; }
+# The named entries of ACL text ($1), access and default, other than the service's own user entry,
+# one per line without the effective-rights comment. This grant is designed for a directory where the
+# service is the ONLY named principal: `setfacl -m` recomputes the mask from every entry of the group
+# class, so beside another named entry it could unmask that entry's write.
+foreign_entries() {
+  local line entry rest tag qualifier
+  while IFS= read -r line; do
+    entry=${line%%$'\t'*}
+    rest=${entry#default:}
+    tag=${rest%%:*}
+    rest=${rest#*:}
+    qualifier=${rest%%:*}
+    case "$tag" in user | group) ;; *) continue ;; esac
+    if [ -z "$qualifier" ]; then continue; fi
+    if [ "$tag" = user ] && [ "$qualifier" = "$GRANT_USER" ]; then continue; fi
+    printf '%s\n' "$entry"
+  done <<< "$1"
+}
+# FAIL lines (stderr) for everything that would let a principal other than the bot's user and root
+# write in the directory, or that makes this grant unsafe to compute: a write entry for the service on
+# the directory itself, an `other` entry with w (the mode bits alone would let the service create or
+# delete files there), and any other named entry on the directory (access or default) or on the
+# database files given as arguments (each a path under $R that exists). Returns 1 when it printed any.
+# $SUFFIX ends each line.
+exposure_failures() {
+  local f acl entry failed=0 dir_acl
+  dir_acl=$(acl_of "$R$DB_DIR")
+  while IFS= read -r entry; do
+    case "$entry" in "user:$GRANT_USER:"?w*)
+      echo "FAIL grant: $DB_DIR gives $GRANT_USER write on the directory itself — it could create or delete files there; remove it: sudo setfacl -x u:$GRANT_USER $DB_DIR$SUFFIX" >&2
+      failed=1 ;;
+    esac
+    case "$entry" in other::?w?)
+      echo "FAIL grant: $DB_DIR is writable by everyone ($entry) — the service could create or delete files there through the mode bits; remove it: sudo chmod o-w $DB_DIR$SUFFIX" >&2
+      failed=1 ;;
+    esac
+  done <<< "$dir_acl"
+  for f in "$DB_DIR" "$@"; do
+    if [ "$f" = "$DB_DIR" ]; then acl=$dir_acl; else acl=$(acl_of "$R$f"); fi
+    while IFS= read -r entry; do
+      if [ -z "$entry" ]; then continue; fi
+      echo "FAIL grant: $f carries $entry besides user:$GRANT_USER — this grant is made only where $GRANT_USER is the only named principal (setfacl -m recomputes the mask and could give that entry write); remove it (sudo setfacl -x ${entry%:*} $f) or find out why it is there, then re-run$SUFFIX" >&2
+      failed=1
+    done <<< "$(foreign_entries "$acl")"
+  done
+  return "$failed"
+}
+# The -wal/-shm that exist now, as regular files, into SIDE_FILES; a symlink or something else is
+# refused. A check, then a use by path, as root — and that is acceptable here: the directory is
+# writable only by the bot's user and root (exposure_failures refuses an `other` write and any other
+# named entry), so the only party that could swap a path between the check and setfacl is the bot's
+# user, who already owns the database.
+scan_side_files() {
+  local f
+  SIDE_FILES=()
+  for f in "$DB-wal" "$DB-shm"; do
+    if [ -L "$R$f" ] || { [ -e "$R$f" ] && [ ! -f "$R$f" ]; }; then
+      echo "ERROR: $f is not a regular file (a symlink or something else) — the grant was not made." >&2
+      exit 1
+    fi
+    if [ -f "$R$f" ]; then SIDE_FILES+=("$f"); fi
+  done
 }
 if ! command -v setfacl > /dev/null 2>&1 || ! command -v getfacl > /dev/null 2>&1; then
   echo "ERROR: setfacl/getfacl not found — install them: sudo apt-get install acl, then re-run. The grant was not made." >&2
@@ -267,58 +332,72 @@ if [ -L "$R$DB" ] || [ ! -f "$R$DB" ]; then
   echo "ERROR: $DB is missing or not a regular file (a symlink or something else) — the bot creates it on its first start. The grant was not made." >&2
   exit 1
 fi
-SIDE_FILES=()
-for f in "$DB-wal" "$DB-shm"; do
-  if [ -L "$R$f" ] || { [ -e "$R$f" ] && [ ! -f "$R$f" ]; }; then
-    echo "ERROR: $f is not a regular file (a symlink or something else) — the grant was not made." >&2
-    exit 1
-  fi
-  if [ -f "$R$f" ]; then SIDE_FILES+=("$f"); fi
+scan_side_files
+# Before any setfacl: refused here, nothing was changed.
+SUFFIX=". The grant was not made."
+if ! exposure_failures "$DB" "${SIDE_FILES[@]}"; then exit 1; fi
+# The directory's default entry FIRST, then the scan: a -wal/-shm SQLite creates from here on inherits
+# the entry, and one created before it is in the scan below.
+default_was_ok=0
+if dir_default_ok; then
+  default_was_ok=1
+else
+  setfacl -d -m "u:$GRANT_USER:rw-" "$R$DB_DIR"
+  echo "grant: $DB_DIR — default ACL set (files created in it inherit user:$GRANT_USER:rw-)"
+fi
+scan_side_files
+TODO=()
+for f in "$DB" "${SIDE_FILES[@]}"; do
+  if ! file_access_ok "$R$f"; then TODO+=("$f"); fi
 done
-grant_in_place() {
-  local f
-  dir_default_ok || return 1
-  for f in "$DB" "${SIDE_FILES[@]}"; do file_access_ok "$R$f" || return 1; done
-}
-if grant_in_place; then
+if [ "$default_was_ok" = 1 ] && [ "${#TODO[@]}" = 0 ]; then
   echo "grant: already in place"
 else
-  if dir_default_ok; then
-    echo "grant: $DB_DIR — default ACL already in place"
-  else
-    setfacl -d -m "u:$GRANT_USER:rw-" "$R$DB_DIR"
-    echo "grant: $DB_DIR — default ACL set (files created in it inherit user:$GRANT_USER:rw-)"
-  fi
+  if [ "$default_was_ok" = 1 ]; then echo "grant: $DB_DIR — default ACL already in place"; fi
   for f in "$DB" "${SIDE_FILES[@]}"; do
-    if file_access_ok "$R$f"; then
-      echo "grant: $f — already in place"
+    if ! file_access_ok "$R$f"; then
+      if setfacl -m "u:$GRANT_USER:rw-" "$R$f"; then
+        echo "grant: $f — set user:$GRANT_USER:rw-"
+      elif [ ! -e "$R$f" ]; then
+        # SQLite removes -wal/-shm on its last close: gone between the scan and setfacl.
+        echo "grant: $f — gone before its ACL was set"
+      else
+        echo "ERROR: setfacl -m u:$GRANT_USER:rw- failed on $f, which still exists (see its message above). The grant is incomplete; nothing was restarted." >&2
+        exit 1
+      fi
     else
-      setfacl -m "u:$GRANT_USER:rw-" "$R$f"
-      echo "grant: $f — set user:$GRANT_USER:rw-"
+      echo "grant: $f — already in place"
     fi
   done
 fi
-for f in "$DB-wal" "$DB-shm"; do
-  if [ ! -e "$R$f" ]; then echo "grant: $f — does not exist; it will inherit from the directory's default ACL"; fi
-done
-# Read back, never assumed.
+# Read back, never assumed — and with a fresh scan: a -wal/-shm that appeared since is verified too
+# (it inherited the default entry, or was granted above), and one that vanished is not a failure.
+SUFFIX=""
 grant_failed=0
+verified=0
 if ! dir_default_ok; then
   echo "FAIL grant: $DB_DIR has no default:user:$GRANT_USER:rw- (getfacl -cp $DB_DIR)" >&2
   grant_failed=1
 fi
-if dir_writable_entry; then
-  echo "FAIL grant: $DB_DIR gives $GRANT_USER write on the directory itself — it could create or delete files there; remove it: sudo setfacl -x u:$GRANT_USER $DB_DIR" >&2
-  grant_failed=1
-fi
-for f in "$DB" "${SIDE_FILES[@]}"; do
-  if ! file_access_ok "$R$f"; then
-    echo "FAIL grant: $f lacks user:$GRANT_USER:rw- with mask::rw- (getfacl -cp $f)" >&2
+scan_side_files
+if ! exposure_failures "$DB" "${SIDE_FILES[@]}"; then grant_failed=1; fi
+for f in "$DB" "$DB-wal" "$DB-shm"; do
+  if [ "$f" != "$DB" ] && [ ! -e "$R$f" ]; then
+    echo "grant: $f — does not exist; it will inherit from the directory's default ACL"
+    continue
+  fi
+  acl=$(acl_of "$R$f")
+  if acl_access_ok "$acl"; then
+    verified=$((verified + 1))
+  elif [ "$f" != "$DB" ] && [ ! -e "$R$f" ]; then
+    echo "grant: $f — gone during the read-back; it will inherit from the directory's default ACL"
+  else
+    echo "FAIL grant: $f lacks user:$GRANT_USER:rw- with a mask of at least rw- (getfacl -cp $f)" >&2
     grant_failed=1
   fi
 done
 if [ "$grant_failed" = 1 ]; then exit 1; fi
-echo "grant: verified with getfacl — $GRANT_USER may write $((1 + ${#SIDE_FILES[@]})) existing database file(s), not the directory"
+echo "grant: verified with getfacl — $GRANT_USER may write $verified existing database file(s), not the directory"
 
 # 7. Load and start it. A running unit is ALWAYS restarted: ReadWritePaths= and new file rights apply
 # to a new process only, an earlier run may have changed them and failed before this step, and after a

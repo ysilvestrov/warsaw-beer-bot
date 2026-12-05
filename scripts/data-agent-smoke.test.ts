@@ -432,13 +432,23 @@ describe('scripts/data-agent-smoke.sh', () => {
     expect(lines(res.stdout)[6]).toBe(`FAIL bot-db-grant: ${reason}`);
   });
 
-  test('applyWritable false on the empty page fails apply-writable with what to re-run; nothing else fails', () => {
-    const res = smoke(rig(), ['--issue', '42'], { applyWritable: 'false' });
+  // AI review round 1, finding 9: only the JSON boolean passes; the string "true" is a broken contract.
+  test.each([
+    ['false', 'false', "'false'"],
+    ['the string "true"', '"true"', '\'"true"\''],
+    ['null', 'null', "'null'"],
+  ])('applyWritable %s on the empty page fails apply-writable with what to re-run; nothing else fails', (_case, applyWritable, shown) => {
+    const res = smoke(rig(), ['--issue', '42'], { applyWritable });
     expect(res.code).toBe(1);
     expect(lines(res.stdout).filter((l) => l.startsWith('FAIL'))).toEqual([
-      "FAIL apply-writable: the service answered applyWritable 'false', expected true — apply would refuse db_not_writable; "
+      `FAIL apply-writable: the service answered applyWritable ${shown}, expected true — apply would refuse db_not_writable; `
         + 're-run: sudo bash deploy/install-data-agent.sh (it grants, verifies and restarts the unit)',
     ]);
+  });
+
+  test('applyWritable true (the JSON boolean) on the empty page passes apply-writable', () => {
+    const res = smoke(rig(), ['--issue', '42'], { applyWritable: 'true' });
+    expect(lines(res.stdout).filter((l) => l.includes('apply-writable'))).toEqual(['ok   apply-writable']);
   });
 
   test('an empty page that failed leaves apply-writable nothing to read: it says so instead of reading the refusal', () => {

@@ -118,6 +118,14 @@ json_field() {
     process.stdout.write(v === null || v === undefined ? "" : String(v));' "$1"
 }
 
+# A top-level field of the JSON document on stdin as JSON text (`true`, `"true"`, `null`); a missing
+# field prints nothing. Unlike json_field it keeps the type: the boolean and the string differ.
+json_literal() {
+  node -e '
+    const v = JSON.parse(require("fs").readFileSync(0, "utf8"))[process.argv[1]];
+    process.stdout.write(v === undefined ? "" : JSON.stringify(v));' "$1"
+}
+
 # The skill ids of an agent card on stdin, sorted and comma-joined.
 card_skills() {
   node -e '
@@ -391,7 +399,8 @@ check_adjudicate_empty() {
 check_apply_writable() {
   local writable
   if [ -z "$EMPTY_PAGE" ]; then REASON="no empty-page answer to read (adjudicate-empty failed)"; return 1; fi
-  writable=$(json_field applyWritable < "$EMPTY_PAGE" 2>/dev/null || true)
+  # The JSON boolean only: json_field would print the string "true" as the same shell text.
+  writable=$(json_literal applyWritable < "$EMPTY_PAGE" 2>/dev/null || true)
   [ "$writable" = true ] && return 0
   REASON="the service answered applyWritable '${writable}', expected true — apply would refuse db_not_writable; re-run: sudo bash deploy/install-data-agent.sh (it grants, verifies and restarts the unit)"
   return 1

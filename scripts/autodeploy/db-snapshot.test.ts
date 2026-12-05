@@ -1,7 +1,7 @@
 import { makeTempDirectory } from '../test-temp';
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync, readdirSync, copyFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, statSync, symlinkSync, writeFileSync, readdirSync, copyFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
@@ -13,9 +13,22 @@ import Database from 'better-sqlite3';
 const SCRIPT = resolve(__dirname, '../../deploy/db-snapshot.sh');
 
 function snap(...args: string[]): { code: number | null; out: string; err: string } {
-  const r = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8' });
+  return snapWith(process.env, ...args);
+}
+
+function snapWith(env: NodeJS.ProcessEnv, ...args: string[]): { code: number | null; out: string; err: string } {
+  const r = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8', env });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
+
+/** A PATH with what `restore` runs, and no getfacl/setfacl. */
+function pathWithoutAclTools(): string {
+  const dir = makeTempDirectory('wbb-snap-noacl-');
+  for (const tool of ['bash', 'tr', 'sha256sum', 'cut', 'cp', 'chmod', 'mv', 'rm']) symlinkSync(`/usr/bin/${tool}`, join(dir, tool));
+  return dir;
+}
+
+const aclOf = (p: string) => spawnSync('getfacl', ['-cp', p], { encoding: 'utf8' }).stdout;
 
 function sha(p: string): string {
   return createHash('sha256').update(readFileSync(p)).digest('hex');
@@ -208,12 +221,48 @@ describe('db-snapshot.sh restore', () => {
     expect(snap('snapshot', join(dir, 'old.db'), pre).code).toBe(0);
     chmodSync(pre, 0o600);
 
+    expect(aclOf(live)).toBe('user::rw-\nuser:nobody:rw-\ngroup::r--\nmask::rw-\nother::r--\n\n');
+
     const r = snap('restore', pre, live);
 
     expect(r.code).toBe(0);
-    // group::--- is the temp directory's own (0700) default; mask::rw- is what lets the service write.
-    expect(spawnSync('getfacl', ['-cp', live], { encoding: 'utf8' }).stdout)
-      .toBe('user::rw-\nuser:nobody:rw-\ngroup::---\nmask::rw-\nother::r--\n\n');
+    // The live file's ACL, copied entry for entry: mask::rw- is what lets the service write.
+    expect(aclOf(live)).toBe('user::rw-\nuser:nobody:rw-\ngroup::r--\nmask::rw-\nother::r--\n\n');
+  });
+
+  // AI review round 1, finding 5: the copy inherits the directory's default ACL, every entry masked;
+  // copying only the mode would widen the mask for an entry the live file never had.
+  it('gives an entry of the directory\'s default ACL that the live file lacks nothing: the live ACL is copied, not its mode', () => {
+    const dir = makeTempDirectory('wbb-snap-');
+    const live = join(dir, 'bot.db');
+    plainDb(live, ['new']);
+    expect(spawnSync('setfacl', ['-m', 'u:nobody:rw-', live]).status).toBe(0);
+    expect(spawnSync('setfacl', ['-d', '-m', 'u:nobody:rw-,g:daemon:rw-', dir]).status).toBe(0);
+    plainDb(join(dir, 'old.db'), ['old']);
+    const pre = join(dir, 's', 'x-rollback-pre.db');
+    expect(snap('snapshot', join(dir, 'old.db'), pre).code).toBe(0);
+    chmodSync(pre, 0o600);
+    const liveAcl = aclOf(live);
+    expect(liveAcl).toBe('user::rw-\nuser:nobody:rw-\ngroup::r--\nmask::rw-\nother::r--\n\n');
+
+    const r = snap('restore', pre, live);
+
+    expect([r.code, tags(live), aclOf(live)]).toEqual([0, ['old'], liveAcl]);
+  });
+
+  it('without getfacl/setfacl on PATH falls back to the replaced file\'s mode (664 stays 664)', () => {
+    const dir = makeTempDirectory('wbb-snap-');
+    const live = join(dir, 'bot.db');
+    plainDb(live, ['new']);
+    chmodSync(live, 0o664);
+    plainDb(join(dir, 'old.db'), ['old']);
+    const pre = join(dir, 's', 'x-rollback-pre.db');
+    expect(snap('snapshot', join(dir, 'old.db'), pre).code).toBe(0);
+    chmodSync(pre, 0o600);
+
+    const r = snapWith({ ...process.env, PATH: pathWithoutAclTools() }, 'restore', pre, live);
+
+    expect([r.code, r.err, tags(live), statSync(live).mode & 0o777]).toEqual([0, '', ['old'], 0o664]);
   });
 
   it('refuses a snapshot whose checksum does not match, leaving the database untouched', () => {

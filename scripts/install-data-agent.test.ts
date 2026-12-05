@@ -22,13 +22,15 @@ function executable(path: string, body: string): void {
   chmodSync(path, 0o755);
 }
 
-interface Rig { root: string; bin: string; log: string }
+interface Rig { root: string; bin: string; aclBin: string; log: string }
 
 const DB_DIR = 'var/lib/warsaw-beer-bot';
 
 function rig(host: { deployed?: boolean; envFile?: boolean; envText?: string; botDb?: boolean } = {}): Rig {
   const root = makeTempDirectory('wbb-install-agent-root-');
   const bin = makeTempDirectory('wbb-install-agent-bin-');
+  // setfacl/getfacl wrappers live apart, so a run "without the ACL tools" can leave them off PATH.
+  const aclBin = makeTempDirectory('wbb-install-agent-aclbin-');
   const log = join(bin, 'calls.log');
   writeFileSync(log, '');
   if (host.deployed ?? true) {
@@ -59,10 +61,21 @@ function rig(host: { deployed?: boolean; envFile?: boolean; envText?: string; bo
   ].join('\n'));
   executable(join(bin, 'getent'), 'exit "$GROUP_EXISTS_EXIT"');
   // SETFACL_NOOP=1: a setfacl that claims success and changes nothing (the read-back must catch it).
-  executable(join(bin, 'setfacl'), [
+  // SETFACL_HOOK_ON (a bash pattern matched against the argv) runs SETFACL_HOOK_RUN first: a file
+  // SQLite creates or removes at exactly that moment.
+  executable(join(aclBin, 'setfacl'), [
     'echo "setfacl $*" >> "$CALL_LOG"',
+    'if [ -n "$SETFACL_HOOK_ON" ] && [[ "$*" == $SETFACL_HOOK_ON ]]; then eval "$SETFACL_HOOK_RUN"; fi',
     '[ "$SETFACL_NOOP" = 1 ] && exit 0',
     'exec /usr/bin/setfacl "$@"',
+  ].join('\n'));
+  // The GETFACL_HOOK_NTH-th getfacl whose argv matches GETFACL_HOOK_ON runs GETFACL_HOOK_RUN first.
+  executable(join(aclBin, 'getfacl'), [
+    'if [ -n "$GETFACL_HOOK_ON" ] && [[ "$*" == $GETFACL_HOOK_ON ]]; then',
+    '  n=$(( $(cat "$CALL_LOG.g" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CALL_LOG.g"',
+    '  if [ "$n" = "$GETFACL_HOOK_NTH" ]; then eval "$GETFACL_HOOK_RUN"; fi',
+    'fi',
+    'exec /usr/bin/getfacl "$@"',
   ].join('\n'));
   executable(join(bin, 'visudo'), 'echo "visudo $*" >> "$CALL_LOG"\nexit "$VISUDO_EXIT"');
   executable(join(bin, 'systemctl'), [
@@ -73,7 +86,7 @@ function rig(host: { deployed?: boolean; envFile?: boolean; envText?: string; bo
     '  read -r -a seq <<< "$ACTIVE_SEQ"; exit "${seq[$n]}"',
     'fi',
   ].join('\n'));
-  return { root, bin, log };
+  return { root, bin, aclBin, log };
 }
 
 /** A regular file in the fixture's database directory, mode 644 (what the bot's umask 022 gives). */
@@ -102,14 +115,22 @@ function pathWithoutAcl(): string {
   return dir;
 }
 
-function install(r: Rig, stub: { userExists?: boolean; stat?: string; dirStat?: string; sudoersStat?: string; unitStat?: string; groupExists?: boolean; visudoExit?: number; activeSeq?: string; asRoot?: boolean; setfaclNoop?: boolean; noAclTools?: boolean } = {}) {
+interface Hook { on: string; run: string }
+
+function install(r: Rig, stub: { userExists?: boolean; stat?: string; dirStat?: string; sudoersStat?: string; unitStat?: string; groupExists?: boolean; visudoExit?: number; activeSeq?: string; asRoot?: boolean; setfaclNoop?: boolean; noAclTools?: boolean; setfaclHook?: Hook; getfaclHook?: Hook & { nth: number } } = {}) {
   writeFileSync(r.log, '');
   writeFileSync(`${r.log}.n`, '0');
+  writeFileSync(`${r.log}.g`, '0');
   const res = spawnSync('bash', [SCRIPT], {
     encoding: 'utf8',
     env: {
       ...process.env,
-      PATH: stub.noAclTools ? `${r.bin}:${pathWithoutAcl()}` : `${r.bin}:${process.env.PATH ?? ''}`,
+      PATH: stub.noAclTools ? `${r.bin}:${pathWithoutAcl()}` : `${r.bin}:${r.aclBin}:${process.env.PATH ?? ''}`,
+      SETFACL_HOOK_ON: stub.setfaclHook?.on ?? '',
+      SETFACL_HOOK_RUN: stub.setfaclHook?.run ?? '',
+      GETFACL_HOOK_ON: stub.getfaclHook?.on ?? '',
+      GETFACL_HOOK_RUN: stub.getfaclHook?.run ?? '',
+      GETFACL_HOOK_NTH: String(stub.getfaclHook?.nth ?? 0),
       WBB_GRANT_USER: 'nobody',
       SETFACL_NOOP: stub.setfaclNoop ? '1' : '0',
       // Without the host root the script is in production mode and must refuse a non-root caller.
@@ -497,20 +518,165 @@ describe('deploy/install-data-agent.sh', () => {
       expect(res.code).toBe(1);
       expect(res.stderr).toBe([
         'FAIL grant: /var/lib/warsaw-beer-bot has no default:user:nobody:rw- (getfacl -cp /var/lib/warsaw-beer-bot)',
-        'FAIL grant: /var/lib/warsaw-beer-bot/bot.db lacks user:nobody:rw- with mask::rw- (getfacl -cp /var/lib/warsaw-beer-bot/bot.db)',
+        'FAIL grant: /var/lib/warsaw-beer-bot/bot.db lacks user:nobody:rw- with a mask of at least rw- (getfacl -cp /var/lib/warsaw-beer-bot/bot.db)',
         '',
       ].join('\n'));
       expect(res.calls.filter((c) => c.startsWith('systemctl'))).toEqual([]);
     });
 
-    test('a write entry for the service on the directory itself fails the read-back: it could create or delete files there', () => {
+    test('a write entry for the service on the directory itself is refused before any setfacl: it could create or delete files there', () => {
       const r = rig();
       expect(spawnSync('setfacl', ['-m', 'u:nobody:rwx', join(r.root, DB_DIR)]).status).toBe(0);
       const res = install(r);
       expect(res.code).toBe(1);
       expect(res.stderr).toBe('FAIL grant: /var/lib/warsaw-beer-bot gives nobody write on the directory itself — it could create or delete files there; '
-        + 'remove it: sudo setfacl -x u:nobody /var/lib/warsaw-beer-bot\n');
+        + 'remove it: sudo setfacl -x u:nobody /var/lib/warsaw-beer-bot. The grant was not made.\n');
+      expect(res.calls.filter((c) => c.startsWith('systemctl') || c.startsWith('setfacl'))).toEqual([]);
+    });
+
+    // AI review round 1, finding 1: the mode bits alone make the directory writable for the service.
+    test('a directory everyone may write (0777) is refused before any setfacl, the ACLs unchanged', () => {
+      const r = rig();
+      chmodSync(join(r.root, DB_DIR), 0o777);
+      const before = [acl(join(r.root, DB_DIR)), acl(join(r.root, DB_DIR, 'bot.db'))];
+      const res = install(r);
+      expect([res.code, res.stderr]).toEqual([1, 'FAIL grant: /var/lib/warsaw-beer-bot is writable by everyone (other::rwx) — the service could '
+        + 'create or delete files there through the mode bits; remove it: sudo chmod o-w /var/lib/warsaw-beer-bot. The grant was not made.\n']);
+      expect(res.calls).toEqual(['id -u wbb-data-agent', 'visudo -cf <R>/etc/sudoers.d/.wbb-data-agent.new']);
+      expect(before).toEqual(['user::rwx\ngroup::rwx\nother::rwx\n\n', FILE_PLAIN]);
+      expect([acl(join(r.root, DB_DIR)), acl(join(r.root, DB_DIR, 'bot.db'))]).toEqual(before);
+    });
+
+    // AI review round 1, findings 2 and 5: `setfacl -m` recomputes the mask from every entry of the
+    // group class, so beside another named entry it could give that entry write.
+    test.each([
+      ['a named group on bot.db, masked to r--', 'bot.db', ['-m', 'g:daemon:rw-,m::r--'],
+        'FAIL grant: /var/lib/warsaw-beer-bot/bot.db carries group:daemon:rw- besides user:nobody',
+        'sudo setfacl -x group:daemon /var/lib/warsaw-beer-bot/bot.db'],
+      ['a named group in the directory\'s default ACL', '', ['-d', '-m', 'g:daemon:rw-'],
+        'FAIL grant: /var/lib/warsaw-beer-bot carries default:group:daemon:rw- besides user:nobody',
+        'sudo setfacl -x default:group:daemon /var/lib/warsaw-beer-bot'],
+      ['a named user on the directory', '', ['-m', 'u:daemon:r-x'],
+        'FAIL grant: /var/lib/warsaw-beer-bot carries user:daemon:r-x besides user:nobody',
+        'sudo setfacl -x user:daemon /var/lib/warsaw-beer-bot'],
+      ['a named group on an existing -wal', 'bot.db-wal', ['-m', 'g:daemon:r--'],
+        'FAIL grant: /var/lib/warsaw-beer-bot/bot.db-wal carries group:daemon:r-- besides user:nobody',
+        'sudo setfacl -x group:daemon /var/lib/warsaw-beer-bot/bot.db-wal'],
+    ])('%s: refused before any setfacl, every ACL unchanged', (_case, target, args, head, fix) => {
+      const r = rig();
+      dbFile(r.root, 'bot.db-wal');
+      const paths = ['', '/bot.db', '/bot.db-wal'].map((p) => join(r.root, DB_DIR) + p);
+      expect(spawnSync('setfacl', [...args, join(r.root, DB_DIR, target)]).status).toBe(0);
+      const before = paths.map(acl);
+      const res = install(r);
+      expect([res.code, res.stderr]).toEqual([1, `${head} — this grant is made only where nobody is the only named principal `
+        + `(setfacl -m recomputes the mask and could give that entry write); remove it (${fix}) or find out why it is there, then re-run. The grant was not made.\n`]);
+      expect(res.calls).toEqual(['id -u wbb-data-agent', 'visudo -cf <R>/etc/sudoers.d/.wbb-data-agent.new']);
+      expect(paths.map(acl)).toEqual(before);
+    });
+
+    // AI review round 1, finding 4: the default entry comes first, the scan after it.
+    test('a -wal SQLite creates just before the default entry is set is found by the scan and granted', () => {
+      const r = rig();
+      const wal = join(r.root, DB_DIR, 'bot.db-wal');
+      const res = install(r, { setfaclHook: { on: '-d -m *', run: `: > '${wal}'; chmod 644 '${wal}'` } });
+      expect(res.code).toBe(0);
+      expect(res.calls.filter((c) => c.startsWith('setfacl'))).toEqual([
+        'setfacl -d -m u:nobody:rw- <R>/var/lib/warsaw-beer-bot',
+        'setfacl -m u:nobody:rw- <R>/var/lib/warsaw-beer-bot/bot.db',
+        'setfacl -m u:nobody:rw- <R>/var/lib/warsaw-beer-bot/bot.db-wal',
+      ]);
+      expect(res.stdout.split('\n').slice(6, 11)).toEqual([
+        'grant: /var/lib/warsaw-beer-bot — default ACL set (files created in it inherit user:nobody:rw-)',
+        'grant: /var/lib/warsaw-beer-bot/bot.db — set user:nobody:rw-',
+        'grant: /var/lib/warsaw-beer-bot/bot.db-wal — set user:nobody:rw-',
+        'grant: /var/lib/warsaw-beer-bot/bot.db-shm — does not exist; it will inherit from the directory\'s default ACL',
+        'grant: verified with getfacl — nobody may write 2 existing database file(s), not the directory',
+      ]);
+      expect(acl(wal)).toBe(FILE_GRANTED);
+    });
+
+    test('a -wal that appears after the scan is verified by the read-back: inherited, it counts', () => {
+      const r = rig();
+      const wal = join(r.root, DB_DIR, 'bot.db-wal');
+      const res = install(r, { setfaclHook: { on: '-m u:nobody:rw- */bot.db', run: `: > '${wal}'` } });
+      expect(res.code).toBe(0);
+      expect(res.stdout.split('\n').slice(6, 10)).toEqual([
+        'grant: /var/lib/warsaw-beer-bot — default ACL set (files created in it inherit user:nobody:rw-)',
+        'grant: /var/lib/warsaw-beer-bot/bot.db — set user:nobody:rw-',
+        'grant: /var/lib/warsaw-beer-bot/bot.db-shm — does not exist; it will inherit from the directory\'s default ACL',
+        'grant: verified with getfacl — nobody may write 2 existing database file(s), not the directory',
+      ]);
+      // Created under the default entry with mode 666 requested: user:nobody:rw- and mask::rw-.
+      expect(acl(wal)).toBe('user::rw-\nuser:nobody:rw-\ngroup::r-x\t#effective:r--\nmask::rw-\nother::r--\n\n');
+    });
+
+    test('a -wal that appears after the scan with its mask narrowed fails the read-back, naming it, before systemd', () => {
+      const r = rig();
+      const wal = join(r.root, DB_DIR, 'bot.db-wal');
+      const res = install(r, { setfaclHook: { on: '-m u:nobody:rw- */bot.db', run: `: > '${wal}'; chmod 644 '${wal}'` } });
+      expect([res.code, res.stderr]).toEqual([1, 'FAIL grant: /var/lib/warsaw-beer-bot/bot.db-wal lacks user:nobody:rw- with a mask of at least rw- '
+        + '(getfacl -cp /var/lib/warsaw-beer-bot/bot.db-wal)\n']);
       expect(res.calls.filter((c) => c.startsWith('systemctl'))).toEqual([]);
+    });
+
+    test('a -wal that vanishes between the scan and its setfacl is reported as gone, not a crash; it will inherit', () => {
+      const r = rig();
+      const wal = dbFile(r.root, 'bot.db-wal');
+      const res = install(r, { setfaclHook: { on: '-m u:nobody:rw- */bot.db-wal', run: `rm -f '${wal}'` } });
+      expect(res.code).toBe(0);
+      expect(res.stdout.split('\n').slice(6, 12)).toEqual([
+        'grant: /var/lib/warsaw-beer-bot — default ACL set (files created in it inherit user:nobody:rw-)',
+        'grant: /var/lib/warsaw-beer-bot/bot.db — set user:nobody:rw-',
+        'grant: /var/lib/warsaw-beer-bot/bot.db-wal — gone before its ACL was set',
+        'grant: /var/lib/warsaw-beer-bot/bot.db-wal — does not exist; it will inherit from the directory\'s default ACL',
+        'grant: /var/lib/warsaw-beer-bot/bot.db-shm — does not exist; it will inherit from the directory\'s default ACL',
+        'grant: verified with getfacl — nobody may write 1 existing database file(s), not the directory',
+      ]);
+    });
+
+    test('a -wal that vanishes between the read-back\'s existence check and its getfacl is reported as gone', () => {
+      const r = rig();
+      const wal = dbFile(r.root, 'bot.db-wal');
+      expect(install(r).code).toBe(0);
+      // The -wal's getfacl calls in a run with everything in place: the pre-check, the to-do scan, the
+      // read-back's exposure check, then the read-back's own reading (the 4th).
+      const res = install(r, { activeSeq: '0 0', getfaclHook: { on: '*/bot.db-wal', nth: 4, run: `rm -f '${wal}'` } });
+      expect(res.code).toBe(0);
+      expect(res.stdout.split('\n').slice(6, 10)).toEqual([
+        'grant: already in place',
+        'grant: /var/lib/warsaw-beer-bot/bot.db-wal — gone during the read-back; it will inherit from the directory\'s default ACL',
+        'grant: /var/lib/warsaw-beer-bot/bot.db-shm — does not exist; it will inherit from the directory\'s default ACL',
+        'grant: verified with getfacl — nobody may write 1 existing database file(s), not the directory',
+      ]);
+    });
+
+    test('a setfacl that fails on a -wal that still exists: ERROR naming it, before systemd', () => {
+      const r = rig();
+      dbFile(r.root, 'bot.db-wal');
+      const res = install(r, { setfaclHook: { on: '-m u:nobody:rw- */bot.db-wal', run: 'exit 5' } });
+      expect([res.code, res.stderr]).toEqual([1, 'ERROR: setfacl -m u:nobody:rw- failed on /var/lib/warsaw-beer-bot/bot.db-wal, which still exists '
+        + '(see its message above). The grant is incomplete; nothing was restarted.\n']);
+      expect(res.calls.filter((c) => c.startsWith('systemctl'))).toEqual([]);
+    });
+
+    // AI review round 1, finding 7: the service's effective rights are rw- under a mask of rwx too.
+    test('a mask of rwx (bot.db with group::rwx) passes the read-back', () => {
+      const r = rig();
+      chmodSync(join(r.root, DB_DIR, 'bot.db'), 0o674);
+      const res = install(r);
+      expect(res.code).toBe(0);
+      expect(acl(join(r.root, DB_DIR, 'bot.db'))).toBe('user::rw-\nuser:nobody:rw-\ngroup::rwx\nmask::rwx\nother::r--\n\n');
+      expect(res.stdout.split('\n')[10]).toBe('grant: verified with getfacl — nobody may write 1 existing database file(s), not the directory');
+    });
+
+    test.each(['r--', '-w-'])('a mask of %s fails the read-back, naming bot.db', (mask) => {
+      const r = rig();
+      expect(spawnSync('setfacl', ['-d', '-m', 'u:nobody:rw-', join(r.root, DB_DIR)]).status).toBe(0);
+      expect(spawnSync('setfacl', ['-m', `u:nobody:rw-,m::${mask}`, join(r.root, DB_DIR, 'bot.db')]).status).toBe(0);
+      const res = install(r, { setfaclNoop: true });
+      expect([res.code, res.stderr]).toEqual([1, 'FAIL grant: /var/lib/warsaw-beer-bot/bot.db lacks user:nobody:rw- with a mask of at least rw- '
+        + '(getfacl -cp /var/lib/warsaw-beer-bot/bot.db)\n']);
     });
   });
 });
