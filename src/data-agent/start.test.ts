@@ -147,12 +147,12 @@ test('verdict files older than a week are swept before the service listens, youn
 });
 
 // The one pin of the production skill list (it grows with each skill a task adds).
-test('the production skill list is snapshot, search, adjudicate, closeout and apply', async () => {
+test('the production skill list is snapshot, search, adjudicate, closeout, apply and decide', async () => {
   const agent = await startDataAgent(env(), log, null);
   const port = (agent.server.address() as AddressInfo).port;
   const card = await (await fetch(`http://127.0.0.1:${port}/.well-known/agent-card.json`)).json() as { skills: { id: string }[] };
   await agent.close();
-  expect(card.skills.map((s) => s.id)).toEqual(['snapshot', 'search', 'adjudicate', 'closeout', 'apply']);
+  expect(card.skills.map((s) => s.id)).toEqual(['snapshot', 'search', 'adjudicate', 'closeout', 'apply', 'decide']);
 });
 
 // Mode-based: assumes a non-root gate (root passes every W_OK check).

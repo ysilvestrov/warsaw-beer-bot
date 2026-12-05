@@ -1,5 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { openDb } from '../src/storage/db';
+import { upsertMatch } from '../src/storage/match_links';
+import { migrate } from '../src/storage/schema';
+import { seedBeer } from '../src/storage/seed-beer.testing';
+import { makeTempDirectory } from './test-temp';
 import { DEPLOYED_EXIT_CODES, REFUSAL_EXIT_CODES, SETTLE_SECONDS } from './data-agent-client/cli';
 import { STALE_VERDICT_FILE_MS } from '../src/jobs/adjudicate-apply';
 import { isAllowedAgentBranch } from './agent-mcp/core';
@@ -85,6 +91,10 @@ test.each([
   ['коментарі «чекає бюджету» на одну гілку', 'не більше 3'],
   ['спроби фіксу на одне issue', 'не більше 3'],
   ['спроби спеки на одне issue', 'не більше 3'],
+  ['PR з рішеннями за прогін', 'не більше 1'],
+  ['рішення в одному PR з рішеннями', 'не більше 5'],
+  ['прогони, у яких `decide` для одного рішення не дав кінцевої відповіді', 'не більше 6'],
+  ['гілки рішень на одне issue', 'не більше 99 (найбільший суфікс `-99`)'],
 ])('the instruction states the limit %s as %s', (label, value) => {
   expect(secondCell(label)).toBe(value);
 });
@@ -130,12 +140,19 @@ test.each([
   'extension/package.json', 'package-lock.json', '.npmrc', 'extension/.npmrc', '.gitignore', 'vitest.config.ts',
   'extension/vitest.config.ts', 'tsconfig.json', 'tsconfig.scripts.json', 'extension/tsconfig.json', 'src/storage/migrations/0001.sql',
   'scripts/migrations/contract-lint.ts', 'src/storage/schema.ts',
+  'scripts/decisions/lint.ts', 'src/domain/decision-file.ts', 'decisions/README.md', 'src/data-agent/merge-proof.ts',
 ])('the protected-path check matches %s', (file) => {
   expect(protectedPatterns.some((re) => re.test(file))).toBe(true);
 });
 
+// The decision files themselves are written by the agent: the directory as a whole is not protected.
+test('the protected-path list does not protect the decisions directory as a whole', () => {
+  expect(heredoc.split('\n')).not.toContain('^decisions/');
+});
+
 // The fix surface stays open: a protected list that matched these would stop every fix.
-test.each(['src/domain/untappd-lookup.ts', 'src/domain/untappd-lookup.test.ts', 'spec.md', 'docs/superpowers/specs/2026-12/x-design.md'])(
+test.each(['src/domain/untappd-lookup.ts', 'src/domain/untappd-lookup.test.ts', 'spec.md', 'docs/superpowers/specs/2026-12/x-design.md',
+  'decisions/2026-12-05-pin-37895.json'])(
   'the protected-path check leaves %s open',
   (file) => {
     expect(protectedPatterns.some((re) => re.test(file))).toBe(false);
@@ -163,6 +180,14 @@ test.each([
   ['claude/issue-12-a-b-c-d-e', false],
   ['claude/issue-12-Alias-pair', false],
   ['claude/issue-x-alias-pair', false],
+  ['claude/issue-203-decision', true],
+  ['claude/issue-203-decision-2', true],
+  ['claude/issue-203-decision-17', true],
+  ['claude/issue-203-decision-99', true],
+  ['claude/issue-203-decision-0', false],
+  ['claude/issue-203-decision-1', false],
+  ['claude/issue-203-decision-100', false],
+  ['claude/issue-203-decision-2-3', false],
 ])('the branch pattern classifies %s as %s', (name, ok) => {
   expect(new RegExp(branchPattern).test(name)).toBe(ok);
 });
@@ -244,19 +269,178 @@ test.each(['**0**', '**19**', '**18**', '**16**, **17**'])('step 5 has a rule fo
   expect(instruction).toContain(`   - ${code}`);
 });
 
+// Decisions by merge (section 10а): the agent proposes a pin as a decision PR and runs `decide` after
+// the owner's merge. The PR path check is defined once, in the Terms, and used by the push check.
+const decisionPathPattern = /\*\*PR з рішенням\*\*[\s\S]*?`(\^decisions\/[^`]+)`/.exec(instruction)![1];
+
+test('the decision-PR path check greps with the pattern of the Terms', () => {
+  expect(instruction).toContain(`grep -v -E '${decisionPathPattern}' /tmp/wbb-agent/changed.txt`);
+});
+
+test.each([
+  ['decisions/2026-12-05-pin-37895.json', true],
+  ['decisions/README.md', false],
+  ['decisions/x/2026-12-05-pin-1.json', false],
+  ['decisions/2026-12-05-pin-1.json.bak', false],
+  ['src/x.ts', false],
+])('the decision-PR path pattern classifies %s as %s', (file, ok) => {
+  expect(new RegExp(decisionPathPattern).test(file)).toBe(ok);
+});
+
+test.each([
+  '`target` — лише з відповіді `hydrate`',
+  'код 1 від `decide` у прогоні не повторюється',
+  'Один PR з рішеннями на прогін, не більше п\'яти рішень у PR',
+  'Пункт діє й тоді, коли на issue стоїть `agent:needs-human`',
+  'На порожньому наборі рядків issue не закриваєш',
+  'Мердж дозволяє цей пін щоразу, коли стан збігається з файлом; щоб відкликати — видали файл окремим PR.',
+  'не закриваєш PR — PR закриває лише власник',
+  // Standing consent: the only thing between a pin undone by hand and its re-execution.
+  '`decide` ніколи не викликаєш для файла, якого немає на `main`, і для рішення, яке вже має кінцеву відповідь у звіті (крок 6)',
+  // A merged decision PR is never read as a fix: no label from the main table, no closing, no `deployed`.
+  '(PR з рішенням і гілки рішень сюди не входять: «завершено» для них читається з власного коментаря, ніколи з мітки)',
+  'змерджений PR з рішенням сюди не потрапляє ніколи (з ним на хост нічого не їде, і `deployed` відповідав би 20 завжди)',
+  'Змерджений PR з рішенням сюди не потрапляє ніколи: з ним на хост нічого не їде, і `deployed` відповідав би 20 завжди;',
+  // The budget bound of a run and the two stops that end the retries of one decision.
+  'Перший код, крім 0, 23, 24, 25, 26 і 28, обриває виклики `decide` цього прогону',
+  'Якщо в звіті вже був `target_unavailable` для цього рішення з попереднього прогону — замість цього `зупинка: target_unavailable двічі (bid <target.bid>)`',
+  'Коли `Спроб` досягає ліміту прогонів без кінцевої відповіді (розділ 2), відповідь стає `зупинка: <ліміт> прогонів без кінцевої відповіді (остання: <причина>)`',
+  'Рішення, для якого в цьому прогоні `decide` не викликано, бо виклики обірвало раніше рішення (у звіті лишається попередня відповідь чи `не викликано`), — `Спроб` не росте.',
+  '**редагує цей самий коментар**, а не пише новий',
+  'Усі **нові** зупинки цього прогону (разом із зупинкою кроку 7; зупинку, яку вже записано в попередньому прогоні, не повторюєш) — **один** коментар-зупинка',
+  // The pre-checks of a proposal: the agent never asks for consent the service would refuse.
+  'Потрібно: рівно один рядок, `untappd_id` порожній, `abv` не порожній',
+  '`active_dispositions` 0.',
+  '`merged` без жодного лінку — не пропонуєш: сервіс відмовить `pin_would_not_hold`',
+  'git -C /home/user/wbb-main ls-tree --name-only origin/main decisions/ | grep -E -- \'-pin-<beer_id>\\.json$\'',
+  'Для issue немає **іншого** відкритого PR з рішенням (список розділу 3); у раунді кроку 4 PR, який переробляється, не рахується.',
+  '[$r[] | select(.brewery == $c[0].brewery and .name == $c[0].name and .bid == $c[0].bid)] | length\' ``` Потрібно `0`; інше — пропозиції немає.',
+  'Побудований файл (крок 2) проходить скрипт перевірки: `check: ok`. Лише тоді',
+  // A redone decision replaces its file: two files for one row would both be merged, the old one run first.
+  'Пройшли — **спершу прибери файл, який переробляєш**: `git -C /home/user/wt-<N> rm decisions/<старий id>.json`',
+  'коли власник просить інший рядок — старий файл теж прибираєш',
+  'Стару пару (рядок → старий bid) запиши рядком `Відхилено: <рядок>` у коментар розбору',
+  'git -C /home/user/wt-<N> ls-files decisions/ | sed -n -E \'s/^decisions\\/[0-9]{4}-[0-9]{2}-[0-9]{2}-pin-([0-9]+)\\.json$/\\1/p\' | sort | uniq -d',
+  'Вивід мусить бути порожнім (кожен надрукований `beer_id` має в гілці два файли рішень, і мердж виконав би старий першим) — інакше зупинка з цим виводом і без пушу.',
+  'і каже, що мердж цього PR усе одно виконав би кожен із них, тож PR треба закрити без мерджу',
+  // A merged decision runs whatever the state of its issue; a closed issue is never reopened.
+  'хоч би в якому стані було його issue (відкрите чи закрите)',
+  'і по кожному **закритому** issue, у якого є змерджений PR з рішенням',
+  '`closeout` не викликаєш і issue знову не відкриваєш ніколи',
+  // The "do not touch" rows of the main table never block what answers the owner's own act on a decision PR.
+  'Рядки 1–3 цієї таблиці («issue не брати й не чіпати») не зупиняють «Звірку рішень», пункт 1а і розбір PR з рішенням у пункті 1: для такого issue агент робить лише це й більше нічого.',
+  'Зупинки цієї таблиці (рядки 1 і 2), як і зупинки звірки міток, прогону не закінчують',
+  // A file missing on main is final only once the merge commit is known to be on main.
+  'git -C /home/user/wbb-main merge-base --is-ancestor <merge_commit_sha> origin/main',
+])('the instruction states the decision rule: %s', (sentence) => {
+  expect(flat).toContain(sentence);
+});
+
+// Item 1а sits right after item 1 and before closing: owner comments first, then merged decisions.
+test('the order of work lists item 1а between items 1 and 2', () => {
+  const order = instruction.slice(instruction.indexOf('Порядок (спека §4.2)'), instruction.indexOf('Новий PR (пункти 3 і 4)'));
+  expect([...order.matchAll(/^ *([0-9]+а?)\. /gm)].map((m) => m[1])).toEqual(['1', '1а', '2', '3', '4']);
+});
+
+// The rejected-pair check needs only brewery, name and bid: it runs before `hydrate` spends a call.
+test('the rejected-pair check comes before the hydrate call', () => {
+  const rejected = instruction.indexOf('   - Пару не відхилено раніше.');
+  const hydrate = instruction.indexOf('   - Цільове пиво з Untappd — **один** виклик `hydrate`');
+  expect([rejected > 0, hydrate > rejected]).toEqual([true, true]);
+});
+
+test.each([
+  'npm run -s data-agent -- decide --id <id>',
+  'npm run -s data-agent -- hydrate --bids <bid>',
+  'npm run -s decisions:lint -- --base origin/main',
+])('the instruction runs %s', (command) => {
+  expect(instruction).toContain(command);
+});
+
+// `decide` repeats only `busy`: an exit 1 may hide a write that happened, and the next run learns it
+// from `already_applied` instead of spending another Untappd slot now.
+const decideLoop = instruction.split('\n').filter((line) => line.startsWith('n11=0; while :; do npm run -s data-agent -- decide'));
+
+test('the decide retry form exists once and repeats busy only', () => {
+  expect(decideLoop).toHaveLength(1);
+  expect(decideLoop[0]).toContain(`if [ "$rc" -eq ${REFUSAL_EXIT_CODES.busy} ] && [ "$n11" -lt 3 ]; then`);
+  expect(decideLoop[0]).not.toContain('"$rc" -eq 1 ]');
+});
+
+// Every answer `decide` can give the client is classified exactly once: final, not yet, or stop. The
+// reasons are the ones the service's decide skill can refuse with, named here (not derived) so a new
+// reason the skill gains fails until it is classified.
+const decideReasons = [
+  'invalid_input', 'busy', 'circuit_open', 'budget_exhausted', 'unknown', 'db_not_writable',
+  'decision_not_merged', 'decision_invalid', 'decision_stale', 'pin_would_not_hold', 'github_unavailable', 'target_unavailable',
+] as const;
+const decideTable = instruction.slice(
+  instruction.indexOf('Кожен код `decide` класифіковано рівно один раз:'),
+  instruction.indexOf('**Кінцева** відповідь — остаточна для цього рішення'),
+);
+const decideRows = [...decideTable.matchAll(/^ *\| (\d+) \| ([^|]+) \| (кінцева|ще не виконано|зупинка) \| /gm)]
+  .map((m) => ({ code: Number(m[1]), answer: m[2], cls: m[3] }));
+const classesByCode = new Map<number, Set<string>>();
+for (const row of decideRows) classesByCode.set(row.code, (classesByCode.get(row.code) ?? new Set()).add(row.cls));
+
+test('the decide table classifies exactly the codes decide can end with', () => {
+  expect([...classesByCode.keys()].sort((a, b) => a - b)).toEqual(
+    [0, 1, ...decideReasons.map((r) => REFUSAL_EXIT_CODES[r])].sort((a, b) => a - b),
+  );
+});
+
+test.each([...classesByCode.entries()].map(([code, classes]) => [code, [...classes]] as const))(
+  'decide exit %i has exactly one class',
+  (_code, classes) => {
+    expect(classes).toHaveLength(1);
+  },
+);
+
+test.each(decideReasons.map((r) => [r, REFUSAL_EXIT_CODES[r]] as const))('the decide row for %s carries exit code %i', (reason, code) => {
+  expect(decideRows.filter((row) => row.code === code).map((row) => row.answer)).toEqual([`\`${reason}\``]);
+});
+
+test.each([
+  [0, 'кінцева'], [REFUSAL_EXIT_CODES.decision_not_merged, 'кінцева'], [REFUSAL_EXIT_CODES.decision_invalid, 'кінцева'],
+  [REFUSAL_EXIT_CODES.decision_stale, 'кінцева'], [REFUSAL_EXIT_CODES.pin_would_not_hold, 'кінцева'],
+  [REFUSAL_EXIT_CODES.github_unavailable, 'ще не виконано'], [REFUSAL_EXIT_CODES.target_unavailable, 'ще не виконано'],
+  [REFUSAL_EXIT_CODES.circuit_open, 'ще не виконано'], [REFUSAL_EXIT_CODES.budget_exhausted, 'ще не виконано'],
+  [REFUSAL_EXIT_CODES.busy, 'ще не виконано'], [REFUSAL_EXIT_CODES.db_not_writable, 'ще не виконано'], [1, 'ще не виконано'],
+  [REFUSAL_EXIT_CODES.invalid_input, 'зупинка'], [REFUSAL_EXIT_CODES.unknown, 'зупинка'],
+])('decide exit %i is classified as %s', (code, cls) => {
+  expect([...classesByCode.get(code)!]).toEqual([cls]);
+});
+
+test('the decision report header appears exactly once as a template line', () => {
+  expect(instruction.match(/^\*\*triage-fixer: рішення виконано\*\*$/gm)).toHaveLength(1);
+});
+
+// The label reconciliation of decisions runs on its own table; its rows are pinned by their state cell.
+test.each([
+  ['1', 'зупинка «рішення відхилено» (розділ 10а, крок 8)'],
+  ['2', 'зняти `agent:decision-review` і зупинка «мітка без PR агента» (без зняття мітки цей рядок спрацьовував би кожен прогін: таблиця діє й з `agent:needs-human`)'],
+  ['3', 'поставити `agent:decision-review`'],
+  ['4', 'зняти `agent:decision-review`'],
+  ['5', 'нічого'],
+])('the decision reconciliation row %s acts: %s', (n, action) => {
+  const rows = instruction.split('\n').filter((line) => line.startsWith(`| ${n} | `) && line.includes('рішен'));
+  expect(rows).toHaveLength(1);
+  expect(rows[0].split('|')[3].trim()).toBe(action);
+});
+
 const npmScripts = [...new Set([...instruction.matchAll(/npm run -s ([a-z][a-z0-9:-]*)/g)].map((m) => m[1]))].sort();
 
 test('the instruction runs exactly these npm scripts', () => {
-  expect(npmScripts).toEqual(['data-agent', 'replay:diff', 'replay:issue', 'replay:issue-diff', 'replay:links']);
+  expect(npmScripts).toEqual(['data-agent', 'decisions:lint', 'replay:diff', 'replay:issue', 'replay:issue-diff', 'replay:links']);
 });
 
 test.each(npmScripts)('npm script %s exists in package.json', (name) => {
   expect(packageScripts).toContain(name);
 });
 
-test('the instruction names exactly the three agent labels', () => {
+test('the instruction names exactly the four agent labels', () => {
   expect([...new Set(instruction.match(/\bagent:[a-z][a-z-]*/g))].sort()).toEqual(
-    ['agent:in-progress', 'agent:needs-human', 'agent:spec-review'],
+    ['agent:decision-review', 'agent:in-progress', 'agent:needs-human', 'agent:spec-review'],
   );
 });
 
@@ -296,4 +480,68 @@ test('a branch of the other agent is one its bridge may push', () => {
 
 test('the review-round replay is sized by the rows the issue has, not only by R', () => {
   expect(instruction.replace(/\s+/g, ' ')).toContain('Якщо `n` ≥ min(`R` з опису PR, `rowsTotal`)');
+});
+
+// The check script the agent writes from its heredoc decides whether a pin is proposed at all and
+// names the reason of a `decision_stale`. A typo in it would make every proposal impossible, or print
+// `check: ok` for a file the service refuses: it is run here, as written, against a database with the
+// real schema.
+const CHECK_OPEN = "cat > /tmp/wbb-agent/check-decision.cjs <<'EOF'\n";
+const checkScript = instruction.slice(
+  instruction.indexOf(CHECK_OPEN) + CHECK_OPEN.length,
+  instruction.indexOf('\nEOF\n', instruction.indexOf(CHECK_OPEN)),
+);
+
+const CHECK_BREWERY = 'Brokreacja Brewery';
+const CHECK_BID = 5039134;
+const OWNED_BID = 6648348;
+
+/** A migrated database: an orphan with two tap spellings, a row that owns OWNED_BID, a row already linked. */
+function checkWorld() {
+  const dir = makeTempDirectory('wbb-check-decision-');
+  const db = openDb(path.join(dir, 'snapshot.db'));
+  migrate(db);
+  const seed = (brewery: string, name: string, abv: number, untappdId: number | null) => seedBeer(db, {
+    untappd_id: untappdId, name, brewery, style: null, abv, rating_global: null,
+    normalized_name: name.toLowerCase(), normalized_brewery: brewery.toLowerCase(),
+  });
+  const orphan = seed(CHECK_BREWERY, 'TEST DRIVE', 0.5, null);
+  upsertMatch(db, CHECK_BREWERY, 'TEST DRIVE', orphan, 0.9);
+  upsertMatch(db, CHECK_BREWERY, 'TEST DRIVE ORANGE', orphan, 0.9);
+  const owner = seed('Mad Brew', 'Tomatol: Bulgogi', 6.5, OWNED_BID);
+  const linked = seed('Somebody Else', 'Another Beer', 5, 777);
+  db.close();
+  return { dir, orphan, owner, linked };
+}
+
+type World = ReturnType<typeof checkWorld>;
+
+const pinFile = (w: World) => ({
+  kind: 'pin',
+  id: `2026-12-05-pin-${w.orphan}`,
+  issue: 203,
+  beer: { id: w.orphan, brewery: CHECK_BREWERY, name: 'TEST DRIVE', abv: 0.5 },
+  links: [{ ontapRef: 'TEST DRIVE', breweryRef: CHECK_BREWERY }, { ontapRef: 'TEST DRIVE ORANGE', breweryRef: CHECK_BREWERY }],
+  target: { bid: CHECK_BID, brewery: 'Brokreacja', name: 'Test Drive' },
+  outcome: { kind: 'set' },
+});
+
+test.each([
+  ['a file that matches the row', 0, 'check: ok', (w: World) => pinFile(w)],
+  ['a merge into the row that owns the bid', 0, 'check: ok', (w: World) => ({ ...pinFile(w), target: { ...pinFile(w).target, bid: OWNED_BID }, outcome: { kind: 'merged', canonicalId: w.owner } })],
+  ['an ABV the row does not have', 1, 'check: beer.abv', (w: World) => ({ ...pinFile(w), beer: { ...pinFile(w).beer, abv: 0.6 } })],
+  ['a tap spelling missing from the links', 1, 'check: links', (w: World) => ({ ...pinFile(w), links: [pinFile(w).links[0]] })],
+  ['a set for a bid another row owns', 1, 'check: outcome', (w: World) => ({ ...pinFile(w), target: { ...pinFile(w).target, bid: OWNED_BID } })],
+  ['a row already linked to another beer', 1, 'check: beer.untappd_id', (w: World) => ({
+    ...pinFile(w), id: `2026-12-05-pin-${w.linked}`, beer: { id: w.linked, brewery: 'Somebody Else', name: 'Another Beer', abv: 5 }, links: [],
+  })],
+] as const)('the check script on %s exits %i with %s', (_name, code, line, file) => {
+  const w = checkWorld();
+  const decision = file(w);
+  const script = path.join(w.dir, 'check-decision.cjs');
+  const decisionPath = path.join(w.dir, `${decision.id}.json`);
+  writeFileSync(script, checkScript);
+  writeFileSync(decisionPath, JSON.stringify(decision));
+  const out = spawnSync('node', [script, path.join(w.dir, 'snapshot.db'), decisionPath, '203'], { cwd: root, encoding: 'utf8' });
+  expect([out.status, out.stdout, out.stderr]).toEqual([code, `${line}\n`, '']);
 });

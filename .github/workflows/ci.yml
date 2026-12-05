@@ -31,7 +31,13 @@ jobs:
             dir: extension
             node: 24
     steps:
+      # Full history: the root leg's decision-file check diffs the PR against the merge base
+      # with its base branch (`origin/<base>...HEAD`), which a depth-1 checkout does not have
+      # ("no merge base"), and fetch-depth 0 is also what fetches refs/remotes/origin/<base>.
+      # Unconditional rather than a matrix expression: `cond && 0 || 1` is always 1 (0 is falsy).
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       # Both legs run the version production runs. This is not a convention: it is
       # asserted by scripts/workflow-node-version.test.ts against engines.node.
@@ -44,6 +50,24 @@ jobs:
       - name: Install
         run: npm ci
         working-directory: ${{ matrix.dir }}
+
+      # Decisions by merge (spec docs/superpowers/specs/2026-12/2026-12-05-agent-decisions-pin-design.md):
+      # every decisions/*.json passes the service's schema, and on a PR a decision file never travels
+      # with anything outside decisions/. HEAD on a PR is its merge ref; the three-dot diff against
+      # the base counts only the PR's own changes even when the base has moved on since. On a push
+      # there is no PR to judge, only the files. The base goes through env, never into the script text.
+      - name: Decision files
+        if: matrix.name == 'root'
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            npm run -s decisions:lint -- --base "origin/$BASE_REF"
+          else
+            npm run -s decisions:lint
+          fi
 
       - name: Typecheck
         run: npm run typecheck

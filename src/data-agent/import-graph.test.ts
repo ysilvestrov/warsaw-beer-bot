@@ -4,8 +4,8 @@ import { dirname, relative, resolve, sep } from 'node:path';
 // The data-agent sits next to the production database and is reachable from the internet. Its
 // runtime import graph must never reach the bot's env loader (it would demand the bot's secrets)
 // nor `openDb` (the bot's writable opener, which also migrates). bot.db is opened by
-// `openReadOnlyDb`, and for writing only by `openWritableDb`, which only start.ts wires, once, into
-// the `apply` skill.
+// `openReadOnlyDb`, and for writing only by `openWritableDb`, which only start.ts wires, into the
+// `apply` and `decide` skills — one inline closure each.
 const ROOT = resolve(__dirname, '..', '..');
 const ENTRY = resolve(__dirname, 'index.ts');
 
@@ -120,9 +120,10 @@ describe('runtimeSpecifiers on padded literal calls', () => {
 });
 
 describe('data-agent runtime import graph', () => {
-  test('the walk reaches the server, the skill registry, the apply skill and the three database openers', () => {
+  test('the walk reaches the server, the skill registry, the apply and decide skills and the three database openers', () => {
     expect([
       'src/data-agent/server.ts', 'src/data-agent/skills/registry.ts', 'src/data-agent/skills/apply-skill.ts',
+      'src/data-agent/skills/decide-skill.ts',
       'src/data-agent/db.ts', 'src/data-agent/snapshot.ts', 'src/data-agent/write-db.ts',
     ].filter((p) => !reached.includes(p))).toEqual([]);
   });
@@ -148,8 +149,8 @@ describe('data-agent runtime import graph', () => {
     expect(loaders).toEqual(OPENER_FILES);
   });
 
-  // bot.db is written by exactly one function, `apply`: start.ts is the one module that loads the
-  // write opener, and it calls it in exactly one place, the `apply` skill's `openWritable`.
+  // bot.db is written by exactly two skills, `apply` and `decide`: start.ts is the one module that
+  // loads the write opener, and it calls it in exactly two places, each skill's `openWritable`.
   test('among the reached files, only start.ts loads the write opener', () => {
     expect(loadersOf(WRITE_OPENER)).toEqual(['src/data-agent/start.ts']);
   });
@@ -158,24 +159,24 @@ describe('data-agent runtime import graph', () => {
     expect(containing('openWritableDb')).toEqual(['src/data-agent/start.ts', WRITE_OPENER]);
   });
 
-  test('start.ts names openWritableDb exactly once outside its import line', () => {
+  test('start.ts names openWritableDb exactly twice outside its import line', () => {
     const uses = sourceOf('src/data-agent/start.ts').split('\n')
       .filter((line) => !/^\s*import\b/.test(line))
       .flatMap((line) => [...line.matchAll(/openWritableDb/g)].map((m) => m[0]));
-    expect(uses).toEqual(['openWritableDb']);
+    expect(uses).toEqual(['openWritableDb', 'openWritableDb']);
   });
 
-  // The opener has one call site, but the closure built there could still be handed to a second
+  // The opener has two call sites, but a closure built there could still be handed to a third
   // skill. The whole word `openWritable` (not `openWritableDb`) is the skill's dependency: it may
-  // live only in the apply skill and in start.ts, and start.ts builds it exactly once, inline.
+  // live only in the apply and decide skills and in start.ts, which builds it exactly twice, inline.
   const OPEN_WRITABLE_RE = /\bopenWritable\b/g;
-  test('openWritable is named, among the reached files, only in the apply skill and start.ts', () => {
+  test('openWritable is named, among the reached files, only in the apply and decide skills and start.ts', () => {
     expect(reached.filter((p) => sourceOf(p).match(OPEN_WRITABLE_RE) !== null))
-      .toEqual(['src/data-agent/skills/apply-skill.ts', 'src/data-agent/start.ts']);
+      .toEqual(['src/data-agent/skills/apply-skill.ts', 'src/data-agent/skills/decide-skill.ts', 'src/data-agent/start.ts']);
   });
 
-  test('start.ts names openWritable exactly once', () => {
-    expect(sourceOf('src/data-agent/start.ts').match(OPEN_WRITABLE_RE)).toEqual(['openWritable']);
+  test('start.ts names openWritable exactly twice', () => {
+    expect(sourceOf('src/data-agent/start.ts').match(OPEN_WRITABLE_RE)).toEqual(['openWritable', 'openWritable']);
   });
 
   test('no reached file loads a module through a non-literal import( or require(', () => {

@@ -1,0 +1,190 @@
+import { describe, expect, it } from 'vitest';
+import { DECISION_ID_RE, decisionPath, parseDecisionFile } from './decision-file';
+
+const ID = '2026-12-05-pin-37895';
+
+// The example of the spec («Файл рішення»), verbatim.
+const example = () => ({
+  kind: 'pin',
+  id: '2026-12-05-pin-37895',
+  issue: 203,
+  beer: { id: 37895, brewery: 'Brokreacja Brewery', name: 'TEST DRIVE', abv: 0.5 },
+  links: [
+    { ontapRef: 'TEST DRIVE', breweryRef: 'Brokreacja Brewery' },
+    { ontapRef: 'TEST DRIVE ORANGE', breweryRef: 'Brokreacja Brewery' },
+  ],
+  target: { bid: 5039134, brewery: 'Brokreacja', name: 'Test Drive' },
+  outcome: { kind: 'set' },
+});
+
+const err = (...problems: string[]) => new Error(problems.map((p) => `decision file: ${p}`).join('; '));
+
+describe('DECISION_ID_RE and decisionPath', () => {
+  it.each([ID, '2026-01-31-pin-1'])('%s is a decision id with its path', (id) => {
+    expect(DECISION_ID_RE.test(id)).toBe(true);
+    expect(decisionPath(id)).toBe(`decisions/${id}.json`);
+  });
+
+  it.each([
+    ['a path traversal', '../2026-12-05-pin-1'],
+    ['a trailing extension', '2026-12-05-pin-1.json'],
+    ['a different kind', '2026-12-05-remap-1'],
+    ['no beer id', '2026-12-05-pin-'],
+    ['a two-digit year', '26-12-05-pin-1'],
+    ['a trailing newline', '2026-12-05-pin-1\n'],
+    ['an empty id', ''],
+  ])('%s is not a decision id, and has no path', (_name, id) => {
+    expect(DECISION_ID_RE.test(id)).toBe(false);
+    expect(() => decisionPath(id)).toThrow(new Error('decision file: id: invalid'));
+  });
+});
+
+describe('parseDecisionFile', () => {
+  it('the example of the spec passes as it is', () => {
+    expect(parseDecisionFile(example(), ID)).toEqual(example());
+  });
+
+  it('issue is optional', () => {
+    const { issue: _issue, ...withoutIssue } = example();
+    expect(parseDecisionFile(withoutIssue, ID)).toEqual(withoutIssue);
+  });
+
+  it('abv may be null', () => {
+    const file = { ...example(), beer: { ...example().beer, abv: null } };
+    expect(parseDecisionFile(file, ID).beer.abv).toBe(null);
+  });
+
+  it('an empty links list passes the schema (the service decides whether such a pin holds)', () => {
+    expect(parseDecisionFile({ ...example(), links: [] }, ID).links).toEqual([]);
+  });
+
+  it('a link without a brewery (breweryRef "") passes, as match_links stores it', () => {
+    const links = [{ ontapRef: 'Pear taste', breweryRef: '' }];
+    expect(parseDecisionFile({ ...example(), links }, ID).links).toEqual(links);
+  });
+
+  it('a merge into another row passes', () => {
+    const outcome = { kind: 'merged', canonicalId: 25291 };
+    expect(parseDecisionFile({ ...example(), outcome }, ID).outcome).toEqual(outcome);
+  });
+
+  // Each required field, taken out of an otherwise valid file.
+  it.each([
+    ['kind', (f: any) => { delete f.kind; }],
+    ['id', (f: any) => { delete f.id; }],
+    ['beer', (f: any) => { delete f.beer; }],
+    ['beer.id', (f: any) => { delete f.beer.id; }],
+    ['beer.brewery', (f: any) => { delete f.beer.brewery; }],
+    ['beer.name', (f: any) => { delete f.beer.name; }],
+    ['beer.abv', (f: any) => { delete f.beer.abv; }],
+    ['links', (f: any) => { delete f.links; }],
+    ['links.1.ontapRef', (f: any) => { delete f.links[1].ontapRef; }],
+    ['links.0.breweryRef', (f: any) => { delete f.links[0].breweryRef; }],
+    ['target', (f: any) => { delete f.target; }],
+    ['target.bid', (f: any) => { delete f.target.bid; }],
+    ['target.brewery', (f: any) => { delete f.target.brewery; }],
+    ['target.name', (f: any) => { delete f.target.name; }],
+    ['outcome', (f: any) => { delete f.outcome; }],
+    ['outcome.kind', (f: any) => { delete f.outcome.kind; }],
+  ])('a missing %s is named', (field, drop) => {
+    const file = example();
+    drop(file);
+    expect(() => parseDecisionFile(file, ID)).toThrow(err(`${field}: missing`));
+  });
+
+  it('merged without canonicalId names outcome.canonicalId', () => {
+    expect(() => parseDecisionFile({ ...example(), outcome: { kind: 'merged' } }, ID))
+      .toThrow(err('outcome.canonicalId: missing'));
+  });
+
+  // A field beyond the schema, on every level.
+  it.each([
+    ['extra', (f: any) => { f.extra = 1; }],
+    ['beer.untappdId', (f: any) => { f.beer.untappdId = 1; }],
+    ['links.0.confidence', (f: any) => { f.links[0].confidence = 1; }],
+    ['target.style', (f: any) => { f.target.style = 'Lager'; }],
+    ['outcome.canonicalId', (f: any) => { f.outcome.canonicalId = 1; }],
+    ['outcome.redirected', (f: any) => { f.outcome = { kind: 'merged', canonicalId: 25291, redirected: 2 }; }],
+  ])('an extra field %s is not allowed', (field, add) => {
+    const file = example();
+    add(file);
+    expect(() => parseDecisionFile(file, ID)).toThrow(err(`${field}: not allowed`));
+  });
+
+  it.each([
+    ['kind is not pin', (f: any) => { f.kind = 'remap'; }, 'kind'],
+    ['id is not of the decision shape', (f: any) => { f.id = '2026-12-05-pin-37895.json'; }, 'id'],
+    ['issue is zero', (f: any) => { f.issue = 0; }, 'issue'],
+    ['issue is a string', (f: any) => { f.issue = '203'; }, 'issue'],
+    ['beer.abv is a string', (f: any) => { f.beer.abv = '0.5'; }, 'beer.abv'],
+    ['beer.name is empty', (f: any) => { f.beer.name = ''; }, 'beer.name'],
+    ['links.0.ontapRef is empty', (f: any) => { f.links[0].ontapRef = ''; }, 'links.0.ontapRef'],
+    ['links is an object', (f: any) => { f.links = {}; }, 'links'],
+    ['target.bid is 0', (f: any) => { f.target.bid = 0; }, 'target.bid'],
+    ['target.bid is negative', (f: any) => { f.target.bid = -5039134; }, 'target.bid'],
+    ['target.bid is fractional', (f: any) => { f.target.bid = 5039134.5; }, 'target.bid'],
+    ['target.bid is beyond a safe integer', (f: any) => { f.target.bid = 2 ** 53; }, 'target.bid'],
+    ['target.bid is a string', (f: any) => { f.target.bid = '5039134'; }, 'target.bid'],
+    ['target.brewery is empty', (f: any) => { f.target.brewery = ''; }, 'target.brewery'],
+    ['outcome.kind is unknown', (f: any) => { f.outcome = { kind: 'remap' }; }, 'outcome.kind'],
+    ['canonicalId is 0', (f: any) => { f.outcome = { kind: 'merged', canonicalId: 0 }; }, 'outcome.canonicalId'],
+  ])('%s is invalid', (_name, spoil, field) => {
+    const file = example();
+    spoil(file);
+    expect(() => parseDecisionFile(file, ID)).toThrow(err(`${field}: invalid`));
+  });
+
+  it.each([
+    ['null', null],
+    ['an array', []],
+    ['a string', 'not json'],
+  ])('%s is not a decision file', (_name, raw) => {
+    expect(() => parseDecisionFile(raw, ID)).toThrow(err('(file): invalid'));
+  });
+
+  it('every problem of one file is named, in one error', () => {
+    const file: any = example();
+    delete file.beer.name;
+    file.target.bid = 0;
+    file.note = 'x';
+    expect(() => parseDecisionFile(file, ID)).toThrow(err('beer.name: missing', 'target.bid: invalid', 'note: not allowed'));
+  });
+
+  it('an id other than the file name is refused', () => {
+    expect(() => parseDecisionFile(example(), '2026-12-06-pin-37895')).toThrow(err('id: does not match the file name'));
+  });
+
+  it('an id that ends in another beer id is refused', () => {
+    const file = { ...example(), id: '2026-12-05-pin-37896' };
+    expect(() => parseDecisionFile(file, '2026-12-05-pin-37896')).toThrow(err('beer.id: does not match the id'));
+  });
+
+  it('a beer id written with a leading zero in the id is another id', () => {
+    const file = { ...example(), id: '2026-12-05-pin-037895' };
+    expect(() => parseDecisionFile(file, '2026-12-05-pin-037895')).toThrow(err('beer.id: does not match the id'));
+  });
+
+  it('a pair twice in links is refused, naming the repeat', () => {
+    const links = [...example().links, { ontapRef: 'TEST DRIVE', breweryRef: 'Brokreacja Brewery' }];
+    expect(() => parseDecisionFile({ ...example(), links }, ID)).toThrow(err('links.2: duplicates an earlier pair'));
+  });
+
+  it('the same tap name under two breweries is two pairs, not a duplicate', () => {
+    const links = [{ ontapRef: 'TEST DRIVE', breweryRef: 'Brokreacja Brewery' }, { ontapRef: 'TEST DRIVE', breweryRef: '' }];
+    expect(parseDecisionFile({ ...example(), links }, ID).links).toEqual(links);
+  });
+
+  it('a merge into the row itself is refused', () => {
+    expect(() => parseDecisionFile({ ...example(), outcome: { kind: 'merged', canonicalId: 37895 } }, ID))
+      .toThrow(err('outcome.canonicalId: equals beer.id'));
+  });
+
+  it('no message repeats a value of the file', () => {
+    const file: any = example();
+    file.beer.name = 42;
+    file.target.brewery = '';
+    file.note = 'leak-me';
+    expect(() => parseDecisionFile(file, ID))
+      .toThrow(new Error('decision file: beer.name: invalid; decision file: target.brewery: invalid; decision file: note: not allowed'));
+  });
+});
