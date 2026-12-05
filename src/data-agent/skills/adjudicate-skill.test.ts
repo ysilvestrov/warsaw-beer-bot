@@ -181,6 +181,24 @@ test('the stored file passes parseVerdictFile and holds each row\'s verdict', as
   ]);
 });
 
+// `apply` compares this field with the revision it runs, so the stored file must carry exactly
+// the revision the service read at start, and an explicit null when it read none.
+test.each([
+  ['a revision', REV, REV],
+  ['no revision', null, null],
+])('with %s read at start, the stored file names it as code_revision', async (_label, codeRevision, expected) => {
+  const f = fixture({ codeRevision });
+  const id = completedData(await f.dispatch({ issue: 697 })).verdictId as string;
+  expect(f.store.load(id)!.code_revision).toBe(expected);
+});
+
+test('the stored file holds code_revision as a key even when it is null', async () => {
+  const f = fixture({ codeRevision: null });
+  const id = completedData(await f.dispatch({ issue: 697 })).verdictId as string;
+  const raw = JSON.parse(readFileSync(join(f.stateDir, 'verdicts', `${id}.json`), 'utf8')) as Record<string, unknown>;
+  expect(Object.keys(raw).sort()).toEqual(['code_revision', 'issue', 'probed_at', 'verdicts']);
+});
+
 test('a run on a database opened read-only completes, so the probe writes nothing', async () => {
   const outcome = await fixture().dispatch({ issue: 697 });
   expect(outcome.kind).toBe('completed');

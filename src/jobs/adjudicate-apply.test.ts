@@ -298,6 +298,55 @@ describe('applyVerdicts', () => {
   });
 });
 
+// Stage 3a: the data-agent's verdict file names the commit that probed it. The field is optional,
+// so the runner's files and older releases' files parse as before, and the previous release
+// (which does not know the field) applies a new file unchanged.
+describe('code_revision in the verdict file', () => {
+  const SHA = '0123456789abcdef0123456789abcdef01234567';
+
+  it.each([
+    ['without the field', fileFor([])],
+    ['with null', { ...fileFor([]), code_revision: null }],
+    ['with a 40-hex commit', { ...fileFor([]), code_revision: SHA }],
+  ])('accepts a file %s and returns it unchanged', (_label, file) => {
+    expect(parseVerdictFile(file)).toEqual(file);
+  });
+
+  it.each([
+    ['the word dirty', 'dirty'],
+    ['39 hex characters', SHA.slice(0, 39)],
+    ['41 hex characters', `${SHA}0`],
+    ['upper-case hex', SHA.toUpperCase()],
+    ['a number', 1234567],
+    ['an empty string', ''],
+  ])('rejects %s as code_revision', (_label, codeRevision) => {
+    expect(() => parseVerdictFile({ ...fileFor([]), code_revision: codeRevision }))
+      .toThrow('verdict file: `code_revision` must be a 40-hex commit or null');
+  });
+
+  it.each([
+    ['without code_revision', {}],
+    ['with code_revision', { code_revision: SHA }],
+  ])('a file %s is applied the same: one rescued and one unrescued marker, the same report', (_label, extra) => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    orphanWithIssue(db, 2, 576);
+    const file = parseVerdictFile({ ...fileFor([
+      { beer_id: 1, brewery: 'Mad Brew', name: 'Row 1', verdict: 'rescued', lookup_count: 0, lookup_at: null, rearm_count: 0, bid: 3615616, abv: null, real_failure_count: 1 },
+      { beer_id: 2, brewery: 'Mad Brew', name: 'Row 2', verdict: 'unrescued', lookup_count: 0, lookup_at: null, rearm_count: 0 },
+    ]), ...extra });
+    expect(applyVerdicts(db, file, '2026-09-02T11:00:00.000Z')).toEqual({
+      marked: 1, alreadyMarked: 0, rescuedMarked: 1, rescuedAlreadyMarked: 0, skipped: [],
+    });
+    expect(db.prepare(
+      'SELECT beer_id, rescued_issue, rescued_bid, unrescued_at, unrescued_issue FROM enrich_failures ORDER BY beer_id',
+    ).all()).toEqual([
+      { beer_id: 1, rescued_issue: 576, rescued_bid: 3615616, unrescued_at: null, unrescued_issue: null },
+      { beer_id: 2, rescued_issue: null, rescued_bid: null, unrescued_at: '2026-09-02T11:00:00.000Z', unrescued_issue: 576 },
+    ]);
+  });
+});
+
 describe('verdict-file staleness (#576 I3)', () => {
   const file = fileFor([{ beer_id: 1, brewery: 'x', name: 'y', verdict: 'unrescued', lookup_count: 0, lookup_at: null , rearm_count: 0}]);
 

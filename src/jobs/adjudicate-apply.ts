@@ -15,6 +15,12 @@ export function parseVerdictFile(raw: unknown): VerdictFile {
     throw new Error('verdict file: `probed_at` must be a valid timestamp');
   }
   if (!Array.isArray(f.verdicts)) throw new Error('verdict file: `verdicts` must be an array');
+  // Optional, so files without it (the runner's, older releases') parse as before. When present
+  // it is either a commit or an explicit "unknown"; anything else is a file we do not understand.
+  if (Object.hasOwn(f, 'code_revision') && f.code_revision !== null
+    && (typeof f.code_revision !== 'string' || !/^[0-9a-f]{40}$/.test(f.code_revision))) {
+    throw new Error('verdict file: `code_revision` must be a 40-hex commit or null');
+  }
   const seen = new Set<number>();
   for (const v of f.verdicts) {
     if (!Number.isInteger(v?.beer_id)) throw new Error('verdict file: verdict without an integer `beer_id`');

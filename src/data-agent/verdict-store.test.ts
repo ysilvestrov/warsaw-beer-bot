@@ -24,6 +24,15 @@ test('save returns a UUID and load returns an equal file', () => {
   expect({ uuid: UUID_RE.test(id), loaded: store.load(id) }).toEqual({ uuid: true, loaded: FILE });
 });
 
+test.each([
+  ['a commit', '0123456789abcdef0123456789abcdef01234567'],
+  ['null', null],
+])('a file whose code_revision is %s loads back with it', (_label, codeRevision) => {
+  const store = createVerdictStore(stateDir());
+  const file: VerdictFile = { ...FILE, code_revision: codeRevision };
+  expect(store.load(store.save(file))).toEqual({ ...FILE, code_revision: codeRevision });
+});
+
 test('a new store on the same directory reads what an earlier one saved', () => {
   const dir = stateDir();
   const id = createVerdictStore(dir).save(FILE);
@@ -84,6 +93,7 @@ test.each([
   ['broken JSON', '{"issue": 697,'],
   ['JSON that is not a verdict file', '{"issue": 697, "probed_at": "2026-12-01T09:00:00.000Z"}'],
   ['a verdict with an unknown kind', JSON.stringify({ ...FILE, verdicts: [{ ...FILE.verdicts[1], verdict: 'maybe' }] })],
+  ['a code_revision that is not a 40-hex commit', JSON.stringify({ ...FILE, code_revision: 'dirty' })],
 ])('a stored file holding %s loads as null', (_label, text) => {
   const dir = stateDir();
   const id = '11111111-1111-4111-8111-111111111111';

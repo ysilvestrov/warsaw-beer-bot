@@ -164,7 +164,8 @@ export function adjudicateSkill(deps: {
       }, input.issue);
       if (out.status === 'circuit_open') return { kind: 'refused', reason: 'circuit_open' };
       if (out.status === 'canary_failed') return { kind: 'refused', reason: canaryRefusal ?? 'canary_failed' };
-      const file = { ...out.file, verdicts: keptBefore(out.file.verdicts, refusedAt) };
+      // The file names the code that probed it, so `apply` can refuse it after another deploy.
+      const file = { ...out.file, verdicts: keptBefore(out.file.verdicts, refusedAt), code_revision: deps.codeRevision };
       const probed = file.verdicts.length;
       // Verdicts follow the probe's `ORDER BY b.id`, so the last is the largest id. A run that kept
       // no row keeps the cursor it came with: `null` must only ever mean that nothing remains,
