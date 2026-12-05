@@ -34,7 +34,7 @@ export interface DecideAnswer {
  * `decision_stale` refusal, never sent to the caller, never with a value.
  */
 export type StaleField =
-  | 'beer.id' | 'beer.brewery' | 'beer.name' | 'beer.abv' | 'links' | 'disposition' | 'outcome'
+  | 'beer.id' | 'beer.brewery' | 'beer.name' | 'beer.abv' | 'beer.untappd_id' | 'links' | 'disposition' | 'outcome'
   | 'target.brewery' | 'target.name';
 
 /** What the database says about a decision (spec, «Операція `decide`», steps 4–6). */
@@ -88,16 +88,21 @@ function examine(db: DB, d: PinDecision): State {
   if (beer.brewery !== d.beer.brewery) return { kind: 'stale', field: 'beer.brewery' };
   if (beer.name !== d.beer.name) return { kind: 'stale', field: 'beer.name' };
   if (beer.abv !== d.beer.abv) return { kind: 'stale', field: 'beer.abv' };
+  // The human approved "this orphan → target", not "replace Untappd beer X by target": a row linked to
+  // another bid since (enrich cron, check-in sync, a published shop bid) is not the row of the file.
+  if (beer.untappd_id !== null && beer.untappd_id !== d.target.bid) return { kind: 'stale', field: 'beer.untappd_id' };
+  if (findActiveDispositionForBeer(db, d.beer.id) !== null) return { kind: 'stale', field: 'disposition' };
   const links = db.prepare('SELECT ontap_ref, brewery_ref, untappd_beer_id, reviewed_by_user FROM match_links WHERE untappd_beer_id = ?')
     .all(d.beer.id) as LinkRow[];
-  if (!sameSet(links.map((l) => pairKey(l.ontap_ref, l.brewery_ref)), filePairs(d))) return { kind: 'stale', field: 'links' };
-  if (findActiveDispositionForBeer(db, d.beer.id) !== null) return { kind: 'stale', field: 'disposition' };
 
-  // Step 5 for `set`: the bid is on the row, curated, and every link of the row is pinned.
-  if (d.outcome.kind === 'set' && beer.untappd_id === d.target.bid && beer.untappd_id_source === 'curated'
-    && links.every((l) => l.reviewed_by_user === 1)) {
-    return { kind: 'already_applied' };
+  // Step 5 for `set`, before the link-set comparison: the bid is on the row, curated, and every pair
+  // of the FILE points to the row, pinned. A spelling the matcher attached after the pin is unpinned
+  // (refresh-ontap's upsertMatch writes reviewed_by_user = 0) and does not undo this decision's effect.
+  if (d.outcome.kind === 'set' && beer.untappd_id === d.target.bid && beer.untappd_id_source === 'curated') {
+    const pinned = new Set(links.filter((l) => l.reviewed_by_user === 1).map((l) => pairKey(l.ontap_ref, l.brewery_ref)));
+    if (filePairs(d).every((k) => pinned.has(k))) return { kind: 'already_applied' };
   }
+  if (!sameSet(links.map((l) => pairKey(l.ontap_ref, l.brewery_ref)), filePairs(d))) return { kind: 'stale', field: 'links' };
 
   // Step 6: the branch `pinMatch` will take is the one the file names.
   const expectedOwner = d.outcome.kind === 'set' ? undefined : d.outcome.canonicalId;
@@ -128,11 +133,13 @@ const matchesOutcome = (pin: PinResult, d: PinDecision): boolean => {
  * Executes a pin decision a human consented to by merging it (spec docs/superpowers/specs/2026-12/
  * 2026-12-05-agent-decisions-pin-design.md, «Операція `decide`»), by its id only: the content comes
  * from GitHub (`prove`), never from the caller. In order, every refusal before any write: the merge
- * proof (`decision_not_merged`, `github_unavailable`); the strict schema (`decision_invalid`); the row,
- * its tap links and its disposition as the file names them, and whether the decision is applied
- * already (answered without a write and without Untappd); the owner of the bid (`decision_stale`,
+ * proof (`decision_not_merged`, `github_unavailable`); the strict schema (`decision_invalid`); that the
+ * database file is still the one the read handle opened (`db_not_writable`); the row (with no other
+ * Untappd id on it), its disposition, whether the decision is applied already (answered without a
+ * write and without Untappd), its tap links as the file names them; the owner of the bid (`decision_stale`,
  * `pin_would_not_hold`); the target read from Untappd through the gate, charged to `search`
- * (`target_unavailable` when Untappd gives no record of it, `decision_stale` when the record differs,
+ * (`target_unavailable` when Untappd gives no record of it or one with an empty brewery or name,
+ * `decision_stale` when the record differs,
  * or the gate's own reason). Then, as `apply` does, a database identity check on
  * both sides of opening one short-lived writable handle, and one IMMEDIATE transaction that repeats
  * the database checks on that handle before the unchanged `pinMatch`: a link the bot attached during
@@ -186,6 +193,15 @@ export function decideSkill(deps: {
         return refuse('decision_invalid');
       }
 
+      // The read handle answers from the inode it opened at start: after a restore that replaced
+      // bot.db it would answer `already_applied` or stale from a file that is no longer the database.
+      const replaced = (): SkillOutcome => {
+        deps.log.warn({ reason: 'db_not_writable', decisionId },
+          'data-agent: decide refused — the database file was replaced since start; restart the service');
+        return { kind: 'refused', reason: 'db_not_writable' };
+      };
+      if (!deps.sameDatabase()) return replaced();
+
       // Steps 4–6 on the read handle.
       const before = examine(deps.readDb, decision);
       if (before.kind === 'already_applied') {
@@ -206,15 +222,13 @@ export function decideSkill(deps: {
       // target changed — Untappd may be in a temporary gap — so this is "not executed yet", never the
       // final `decision_stale` that would burn the human's approval. The agent bounds the retries.
       if (hydrated === undefined || hydrated === null) return refuse('target_unavailable');
+      // parseHydratedBeer turns a missing beer_name/brewery_name into '': a record that cannot be
+      // trusted either, not proof that the target changed.
+      if (hydrated.brewery_name.trim() === '' || hydrated.beer_name.trim() === '') return refuse('target_unavailable');
       if (baseNormalize(hydrated.brewery_name) !== baseNormalize(decision.target.brewery)) return refuse('decision_stale', 'target.brewery');
       if (baseNormalize(hydrated.beer_name) !== baseNormalize(decision.target.name)) return refuse('decision_stale', 'target.name');
 
       // Step 8: the write.
-      const replaced = (): SkillOutcome => {
-        deps.log.warn({ reason: 'db_not_writable', decisionId },
-          'data-agent: decide refused — the database file was replaced since start; restart the service');
-        return { kind: 'refused', reason: 'db_not_writable' };
-      };
       if (!deps.sameDatabase()) return replaced();
       const d = decision;
       let db: DB | undefined;

@@ -3,8 +3,9 @@ import { decisionPath } from '../domain/decision-file';
 /**
  * The proof that a decision file was consented to (spec docs/superpowers/specs/2026-12/
  * 2026-12-05-agent-decisions-pin-design.md, «Операція `decide`», step 2): the file is on `main`, the
- * last commit that touched it belongs to a PR merged into `main`, and every PR merged into `main` that
- * carries that commit changed nothing outside `decisions/` and contains the file. Read through GitHub's public REST API without a token, every read pinned to ONE sha of
+ * last commit that touched it belongs to a PR merged into `main`, every PR merged into `main` that
+ * carries that commit changed nothing outside `decisions/` and contains the file, and the newest of
+ * them has, in its final diff, the same blob of the file as the head. Read through GitHub's public REST API without a token, every read pinned to ONE sha of
  * `main` taken by the first request — so the content and the PR that approved it are of the same
  * revision, never a file replaced between two reads of a branch name.
  *
@@ -39,8 +40,9 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
 const sha = (v: unknown): string => (typeof v === 'string' && SHA.test(v) ? v : unavailable());
 
 /**
- * One GET. A status the step names in `named` is returned as it is; 200 comes back with its body; any
- * other status (403, 429, 5xx, …), a rejected fetch or a body that is not JSON is `github_unavailable`.
+ * One GET. A status the step names in `named` is returned with its body (null when the body is not
+ * JSON); 200 comes back with its body; any other status (403, 429, 5xx, …), a rejected fetch or a 200
+ * body that is not JSON is `github_unavailable`.
  */
 async function get(fetch: GithubFetch, url: string, named: number[] = []): Promise<{ status: number; body: unknown }> {
   let res: Awaited<ReturnType<GithubFetch>>;
@@ -49,7 +51,13 @@ async function get(fetch: GithubFetch, url: string, named: number[] = []): Promi
   } catch {
     return unavailable();
   }
-  if (named.includes(res.status)) return { status: res.status, body: null };
+  if (named.includes(res.status)) {
+    try {
+      return { status: res.status, body: await res.json() };
+    } catch {
+      return { status: res.status, body: null };
+    }
+  }
   if (res.status !== 200) return unavailable();
   try {
     return { status: 200, body: await res.json() };
@@ -108,9 +116,11 @@ async function prove(path: string, fetch: GithubFetch): Promise<MergeProof> {
   if (!isObject(tip) || tip.ref !== 'refs/heads/main' || !isObject(tip.object) || tip.object.type !== 'commit') return unavailable();
   const head = sha(tip.object.sha);
 
-  // 2. The file at that head.
+  // 2. The file at that head. GitHub answers 404 also for a ref it cannot read yet (`No commit found
+  // for the ref …`, measured 2026-12-05) — a replica lagging behind `git/ref` right after a merge: only
+  // the message `Not Found` says the file is absent, anything else is "ask again".
   const file = await get(fetch, `${REPO_API}contents/${path}?ref=${head}`, [404]);
-  if (file.status === 404) return NOT_MERGED;
+  if (file.status === 404) return isObject(file.body) && file.body.message === 'Not Found' ? NOT_MERGED : unavailable();
   if (Array.isArray(file.body)) return NOT_MERGED; // a directory listing
   if (!isObject(file.body) || typeof file.body.type !== 'string') return unavailable();
   if (file.body.type !== 'file') return NOT_MERGED;
@@ -123,6 +133,7 @@ async function prove(path: string, fetch: GithubFetch): Promise<MergeProof> {
   if (file.body.encoding !== 'base64') return NOT_MERGED;
   if (typeof file.body.content !== 'string') return unavailable();
   const content = decodeContent(file.body.content);
+  const blob = sha(file.body.sha);
 
   // 3. The last commit that touched the file, up to that head.
   const history = (await get(fetch, `${REPO_API}commits?path=${path}&sha=${head}&per_page=1`)).body;
@@ -134,10 +145,18 @@ async function prove(path: string, fetch: GithubFetch): Promise<MergeProof> {
   const merged = mergedIntoMain((await get(fetch, `${REPO_API}commits/${fileCommit}/pulls?per_page=${PER_PAGE}`)).body);
 
   // 5. Each of them changed nothing outside decisions/ and contains the file: one PR that also carried
-  // code would make the merge consent to that code too.
-  for (const { pullRequest } of merged) {
+  // code would make the merge consent to that code too. The newest one must also have set exactly the
+  // content at the head: its final diff names the same blob for the file, not removed. GitHub
+  // associates a PR with each of its commits, even intermediate ones, so without this the content of
+  // any commit of the PR could pass (e.g. under a merge commit TREESAME to it). The older PRs set an
+  // earlier content of the file, so only the newest can match.
+  for (const [i, { pullRequest }] of merged.entries()) {
     const files = (await get(fetch, `${REPO_API}pulls/${pullRequest}/files?per_page=${PER_PAGE}`)).body;
     if (!onlyDecisions(files, path)) return NOT_MERGED;
+    if (i === 0) {
+      const entry = (files as unknown[]).find((f) => isObject(f) && f.filename === path);
+      if (!isObject(entry) || entry.status === 'removed' || entry.sha !== blob) return NOT_MERGED;
+    }
   }
 
   const [{ pullRequest, mergeCommit }] = merged;

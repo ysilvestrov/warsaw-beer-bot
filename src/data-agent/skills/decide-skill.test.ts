@@ -210,6 +210,32 @@ describe('a set decision', () => {
     });
   });
 
+  // refresh-ontap attaches a new spelling to the linked row unpinned (upsertMatch writes
+  // reviewed_by_user = 0): this decision's own effect is still complete.
+  test('applied, then the matcher attached a new unpinned spelling: sent again, already_applied, nothing written', async () => {
+    const f = fixture();
+    await f.dispatch();
+    f.write((w) => { upsertMatch(w, BREWERY, 'TEST DRIVE IPA', f.ids.orphan, 0.9); });
+    const before = f.state();
+    const second = await f.dispatch();
+    expect({ result: data(second).result, pin: data(second).pin, opened: f.calls.opened, hydrate: f.calls.hydrate.length, unchanged: f.state() })
+      .toEqual({ result: 'already_applied', pin: null, opened: 1, hydrate: 1, unchanged: before });
+  });
+
+  test('applied, then a new spelling attached AND a spelling of the file unpinned: decision_stale (links), nothing written', async () => {
+    const log = capture();
+    const f = fixture({ logStream: log.logStream });
+    await f.dispatch();
+    f.write((w) => {
+      upsertMatch(w, BREWERY, 'TEST DRIVE IPA', f.ids.orphan, 0.9);
+      w.prepare("UPDATE match_links SET reviewed_by_user = 0 WHERE ontap_ref = 'TEST DRIVE ORANGE'").run();
+    });
+    const before = f.state();
+    const second = await f.dispatch();
+    expect({ outcome: second, opened: f.calls.opened, unchanged: f.state(), field: log.parsed().filter((l) => l.level === 40).map((l) => l.field) })
+      .toEqual({ outcome: { kind: 'refused', reason: 'decision_stale' }, opened: 1, unchanged: before, field: ['links'] });
+  });
+
   test('the success log line names the decision, the PR and what pinMatch did', async () => {
     const log = capture();
     const f = fixture({ logStream: log.logStream });
@@ -334,6 +360,13 @@ describe('every difference between the file and the database is decision_stale, 
     ['the file says merged into A, but the bid has row B', { canonical: 'no-bid', other: 'owns-bid', decision: (ids) => mergedInto(ids.canonical as number)(ids) },
       noChange, 'outcome'],
     ['the file says merged, but the bid is free', { canonical: 'no-bid', decision: (ids) => mergedInto(ids.canonical as number)(ids) }, noChange, 'outcome'],
+    // The human approved "orphan → target", not "replace Untappd beer 111 by target".
+    ['the file says set, but the row was linked to another Untappd beer since', {}, (w, ids) => {
+      w.prepare("UPDATE beers SET untappd_id = 111, untappd_id_source = 'checkin', rating_global = 4.1 WHERE id = ?").run(ids.orphan);
+    }, 'beer.untappd_id'],
+    ['the file says merged, but the row was linked to another Untappd beer since', { canonical: 'owns-bid', decision: (ids) => mergedInto(ids.canonical as number)(ids) }, (w, ids) => {
+      w.prepare("UPDATE beers SET untappd_id = 111, untappd_id_source = 'checkin' WHERE id = ?").run(ids.orphan);
+    }, 'beer.untappd_id'],
     ['the row has an active inactive-orphan disposition', {}, (w, ids) => {
       insertLegacyDisposition(w, {
         beerId: ids.orphan, issueNumber: 677, cardBrewery: BREWERY, cardName: 'TEST DRIVE', cardAbv: 0.5,
@@ -381,6 +414,20 @@ describe('the target as Untappd has it now', () => {
     const before = f.state();
     expect({ outcome: await f.dispatch(), hydrate: f.calls.hydrate, opened: f.calls.opened, unchanged: f.state(), warn: log.parsed().map((l) => [l.reason, l.field]) })
       .toEqual({ outcome: { kind: 'refused', reason: 'target_unavailable' }, hydrate: [{ cls: 'search', bids: [BID] }], opened: 0, unchanged: before, warn: [['target_unavailable', undefined]] });
+  });
+
+  // parseHydratedBeer turns a missing beer_name/brewery_name into '': a record that cannot be trusted,
+  // not proof that the target changed.
+  test.each<[string, HydratedBeer]>([
+    ['an empty name', { ...TARGET, beer_name: '' }],
+    ['a whitespace name', { ...TARGET, beer_name: '  ' }],
+    ['an empty brewery', { ...TARGET, brewery_name: '' }],
+    ['a whitespace brewery', { ...TARGET, brewery_name: '\t' }],
+  ])('a record with %s: target_unavailable, nothing written', async (_label, record) => {
+    const f = fixture({ hydrate: async () => new Map([[BID, record]]) });
+    const before = f.state();
+    expect({ outcome: await f.dispatch(), hydrate: f.calls.hydrate.length, opened: f.calls.opened, unchanged: f.state() })
+      .toEqual({ outcome: { kind: 'refused', reason: 'target_unavailable' }, hydrate: 1, opened: 0, unchanged: before });
   });
 
   test.each<[string, Map<number, HydratedBeer | null>, string]>([
@@ -448,6 +495,29 @@ describe('the state is checked again inside the write transaction', () => {
     expect({ outcome, opened: f.calls.opened, row: rowOf(f, f.ids.orphan) }).toEqual({
       outcome: { kind: 'refused', reason: 'decision_stale' }, opened: 1,
       row: { id: f.ids.orphan, untappd_id: null, untappd_id_source: null, untappd_lookup_at: null },
+    });
+  });
+
+  test.each<[string, FixtureOpts]>([
+    ['set', {}],
+    ['merged', { canonical: 'owns-bid', decision: (ids) => mergedInto(ids.canonical as number)(ids) }],
+  ])('%s: the row linked to another Untappd beer during the Untappd call: decision_stale, nothing written', async (_label, opts) => {
+    const log = capture();
+    let afterChange: unknown;
+    const f = fixture({
+      ...opts,
+      logStream: log.logStream,
+      hydrate: async (_bids, { path, ids }) => {
+        const w = openDb(path);
+        w.prepare("UPDATE beers SET untappd_id = 111, untappd_id_source = 'checkin' WHERE id = ?").run(ids.orphan);
+        w.close();
+        afterChange = f.state();
+        return new Map([[BID, TARGET]]);
+      },
+    });
+    const outcome = await f.dispatch();
+    expect({ outcome, opened: f.calls.opened, unchanged: f.state(), field: log.parsed().map((l) => l.field) }).toEqual({
+      outcome: { kind: 'refused', reason: 'decision_stale' }, opened: 1, unchanged: afterChange, field: ['beer.untappd_id'],
     });
   });
 
@@ -531,13 +601,23 @@ describe('the consent and the file', () => {
 });
 
 describe('a database the service cannot write', () => {
-  test('a database file replaced since start: db_not_writable, nothing opened, nothing written to either file', async () => {
+  test('a database file replaced since start: db_not_writable before Untappd, nothing opened, nothing written to either file', async () => {
     const f = fixture();
     const before = f.state();
     copyFileSync(f.path, `${f.path}.restored`);
     renameSync(`${f.path}.restored`, f.path);
-    expect({ outcome: await f.dispatch(), opened: f.calls.opened, replaced: f.state() })
-      .toEqual({ outcome: { kind: 'refused', reason: 'db_not_writable' }, opened: 0, replaced: before });
+    expect({ outcome: await f.dispatch(), opened: f.calls.opened, hydrate: f.calls.hydrate.length, replaced: f.state() })
+      .toEqual({ outcome: { kind: 'refused', reason: 'db_not_writable' }, opened: 0, hydrate: 0, replaced: before });
+  });
+
+  // The read handle still sees the old inode, where the pin is in place; the restored file has none.
+  test('a database file replaced by a copy without the pin: db_not_writable, not already_applied from the old file', async () => {
+    const f = fixture();
+    copyFileSync(f.path, `${f.path}.restored`);
+    await f.dispatch();
+    renameSync(`${f.path}.restored`, f.path);
+    expect({ outcome: await f.dispatch(), opened: f.calls.opened, hydrate: f.calls.hydrate.length })
+      .toEqual({ outcome: { kind: 'refused', reason: 'db_not_writable' }, opened: 1, hydrate: 1 });
   });
 
   test('a database file replaced just before the writable open: db_not_writable after the open, the handle closed', async () => {

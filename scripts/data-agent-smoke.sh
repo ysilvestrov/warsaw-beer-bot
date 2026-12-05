@@ -22,7 +22,9 @@
 # budget) and checks the budget moved by exactly 1; --with-hydrate (needs --with-search) hydrates the
 # bid it found (one more slot). --issue <n> adds `closeout` and an empty-page `adjudicate` (spends
 # nothing, which it checks), whose `applyWritable` is the only check made from inside the unit's own
-# mount namespace that `apply` could write bot.db. Only --adjudicate (needs --issue) runs a real `adjudicate` page: it spends budget and
+# mount namespace that `apply` could write bot.db, and `decide` of a decision that does not exist
+# (`1970-01-01-pin-1`: two unauthenticated GitHub requests of the host's 60 per hour, no Untappd, no
+# write), whose `decision_not_merged` proves the service reaches GitHub from inside the unit. Only --adjudicate (needs --issue) runs a real `adjudicate` page: it spends budget and
 # leaves a verdict file that a human must then apply or discard.
 #
 # WBB_HOST_ROOT is for tests only: every host file path is taken under it.
@@ -423,6 +425,23 @@ check_apply_writable() {
   return 1
 }
 
+# A decision that cannot exist on main: the service must read GitHub and answer decision_not_merged
+# (exit 23). Spends no search budget and writes nothing; two GitHub requests from the host's IP.
+DECIDE_PROBE_ID=1970-01-01-pin-1
+
+check_decide_unmerged() {
+  local code=0 refused
+  cli decide-unmerged decide --id "$DECIDE_PROBE_ID" || code=$?
+  refused=$(json_field refused < "$WORK/decide-unmerged.out" 2>/dev/null || true)
+  if [ "$code" = 23 ] && [ "$refused" = decision_not_merged ]; then return 0; fi
+  if [ "$code" = 27 ]; then
+    REASON="decide answered github_unavailable (exit 27) — GitHub is unreachable from the service, or the 60 unauthenticated requests per hour of the host's IP are spent (try again in an hour); see journalctl -u $UNIT -n 50"
+    return 1
+  fi
+  REASON="decide --id $DECIDE_PROBE_ID exited $code with '$(cat "$WORK/decide-unmerged.out")', expected 23 and {\"refused\":\"decision_not_merged\"} (see $WORK/decide-unmerged.err)"
+  return 1
+}
+
 check_adjudicate() {
   local id mode
   if ! cli adjudicate adjudicate --issue "$ISSUE" --limit 1; then
@@ -457,10 +476,12 @@ if [ -n "$ISSUE" ]; then
   check closeout check_closeout
   check adjudicate-empty check_adjudicate_empty
   check apply-writable check_apply_writable
+  check decide-refuses-unmerged check_decide_unmerged
 else
   skip closeout "run with --issue <n>"
   skip adjudicate-empty "run with --issue <n>; spends nothing"
   skip apply-writable "run with --issue <n>; spends nothing"
+  skip decide-refuses-unmerged "run with --issue <n>; spends no budget, two GitHub requests"
 fi
 if [ "$ADJUDICATE" -eq 1 ]; then
   echo "note: --adjudicate runs one real adjudicate page for issue #$ISSUE: it SPENDS search budget and leaves a verdict file a human must apply or discard"

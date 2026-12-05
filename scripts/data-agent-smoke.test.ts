@@ -103,6 +103,15 @@ function rig(envText: string = ENV_TEXT, files: DbFiles = {}): Rig {
     '        printf \'{"rowsTotal":0,"verdictId":null,"applyWritable":%s}\' "$APPLY_WRITABLE" ;;',
     '      *) echo x > "$state/verdicts/v-1.json"; chmod 600 "$state/verdicts/v-1.json"; echo \'{"rowsTotal":3,"verdictId":"v-1"}\' ;;',
     '    esac ;;',
+    '  "data-agent decide")',
+    '    echo "decide $*" >> "$WBB_HOST_ROOT/.decide-args"',
+    '    if [ -n "$DECIDE_BODY" ]; then echo "$DECIDE_BODY"; exit "$DECIDE_EXIT"; fi',
+    '    case "$DECIDE_EXIT" in',
+    '      23) echo \'{"refused":"decision_not_merged"}\' ;;',
+    '      27) echo \'{"refused":"github_unavailable"}\' ;;',
+    '      1) echo "Error: data-agent: decide task ended as TASK_STATE_REJECTED: unknown skill" >&2 ;;',
+    '    esac',
+    '    exit "$DECIDE_EXIT" ;;',
     '  "replay:links --snapshot") echo \'{"counts":{"replayed":12}}\' ;;',
     'esac',
   ].join('\n'));
@@ -111,7 +120,7 @@ function rig(envText: string = ENV_TEXT, files: DbFiles = {}): Rig {
   return { root, bin, tmp, log };
 }
 
-interface SmokeStub { localHealthz?: string; searchStep?: number | 'bad'; unitActive?: boolean; sudoNeedsPassword?: boolean; userMissing?: boolean; terminal?: boolean; script?: string; card?: string; applyWritable?: string; emptyPageFails?: boolean }
+interface SmokeStub { localHealthz?: string; searchStep?: number | 'bad'; unitActive?: boolean; sudoNeedsPassword?: boolean; userMissing?: boolean; terminal?: boolean; script?: string; card?: string; applyWritable?: string; emptyPageFails?: boolean; decideExit?: 1 | 23 | 27; decideBody?: string }
 
 function smoke(r: Rig, args: string[] = [], stub: SmokeStub = {}) {
   if (stub.terminal) writeFileSync(join(r.root, '.stdin-tty'), '');
@@ -132,6 +141,8 @@ function smoke(r: Rig, args: string[] = [], stub: SmokeStub = {}) {
       CARD: stub.card ?? SIX_SKILLS,
       APPLY_WRITABLE: stub.applyWritable ?? 'true',
       EMPTY_PAGE_FAILS: stub.emptyPageFails ? '1' : '0',
+      DECIDE_EXIT: String(stub.decideExit ?? 23),
+      DECIDE_BODY: stub.decideBody ?? '',
       // The operator's own shell may carry these; the stubs must see only what the script sets.
       DATA_AGENT_URL: '',
       DATA_AGENT_TOKEN: '',
@@ -169,9 +180,10 @@ const SKIPPED = {
   closeout: 'skip closeout (run with --issue <n>)',
   empty: 'skip adjudicate-empty (run with --issue <n>; spends nothing)',
   applyWritable: 'skip apply-writable (run with --issue <n>; spends nothing)',
+  decide: 'skip decide-refuses-unmerged (run with --issue <n>; spends no budget, two GitHub requests)',
   adjudicate: 'skip adjudicate (run with --adjudicate --issue <n>; spends budget, leaves a verdict file)',
 };
-const ALL_SKIPPED = [SKIPPED.search, SKIPPED.hydrate, SKIPPED.closeout, SKIPPED.empty, SKIPPED.applyWritable, SKIPPED.adjudicate];
+const ALL_SKIPPED = [SKIPPED.search, SKIPPED.hydrate, SKIPPED.closeout, SKIPPED.empty, SKIPPED.applyWritable, SKIPPED.decide, SKIPPED.adjudicate];
 
 const lines = (text: string) => text.split('\n').slice(0, -1);
 
@@ -196,6 +208,7 @@ describe('scripts/data-agent-smoke.sh', () => {
       'ok   closeout',
       'ok   adjudicate-empty',
       'ok   apply-writable',
+      'ok   decide-refuses-unmerged',
       'note: --adjudicate runs one real adjudicate page for issue #42: it SPENDS search budget and leaves a verdict file a human must apply or discard',
       '     verdict file: /var/lib/wbb-data-agent/verdicts/v-1.json — a human must now apply it or discard it (docs/data-agent.md)',
       'ok   adjudicate',
@@ -365,6 +378,7 @@ describe('scripts/data-agent-smoke.sh', () => {
       `npm data-agent search url=${PUBLIC} token=match`,
       `npm data-agent closeout url=${PUBLIC} token=match`,
       `npm data-agent adjudicate url=${PUBLIC} token=match`,
+      `npm data-agent decide url=${PUBLIC} token=match`,
     ]);
     expect([res.stdout.includes(TOKEN), res.stderr.includes(TOKEN)]).toEqual([false, false]);
   });
@@ -502,6 +516,47 @@ describe('scripts/data-agent-smoke.sh', () => {
   test('applyWritable true (the JSON boolean) on the empty page passes apply-writable', () => {
     const res = smoke(rig(), ['--issue', '42'], { applyWritable: 'true' });
     expect(lines(res.stdout).filter((l) => l.includes('apply-writable'))).toEqual(['ok   apply-writable']);
+  });
+
+  test('with --issue, decide of a decision that cannot exist answers 23 decision_not_merged: ok, with exactly that id', () => {
+    const r = rig();
+    const res = smoke(r, ['--issue', '42']);
+    expect({
+      code: res.code,
+      line: lines(res.stdout).filter((l) => l.includes('decide-refuses-unmerged')),
+      args: readFileSync(join(r.root, '.decide-args'), 'utf8'),
+    }).toEqual({
+      code: 0,
+      line: ['ok   decide-refuses-unmerged'],
+      args: 'decide run -s data-agent -- decide --id 1970-01-01-pin-1\n',
+    });
+  });
+
+  test('decide answering 27 fails naming GitHub unreachable from the service or the hourly limit; nothing else fails', () => {
+    const res = smoke(rig(), ['--issue', '42'], { decideExit: 27 });
+    expect({ code: res.code, fails: lines(res.stdout).filter((l) => l.startsWith('FAIL')) }).toEqual({
+      code: 1,
+      fails: ['FAIL decide-refuses-unmerged: decide answered github_unavailable (exit 27) — GitHub is unreachable from the service, '
+        + "or the 60 unauthenticated requests per hour of the host's IP are spent (try again in an hour); see journalctl -u wbb-data-agent -n 50"],
+    });
+  });
+
+  test('decide failing otherwise (exit 1, e.g. a service without decide) fails with the exit code and what was expected', () => {
+    const r = rig();
+    const res = smoke(r, ['--issue', '42'], { decideExit: 1 });
+    expect({ code: res.code, fails: lines(res.stdout).filter((l) => l.startsWith('FAIL')) }).toEqual({
+      code: 1,
+      fails: [`FAIL decide-refuses-unmerged: decide --id 1970-01-01-pin-1 exited 1 with '', expected 23 and {"refused":"decision_not_merged"} (see ${join(r.tmp, readdirSync(r.tmp)[0])}/decide-unmerged.err)`],
+    });
+  });
+
+  test('exit 23 with another body is not the expected refusal: FAIL with the body', () => {
+    const r = rig();
+    const res = smoke(r, ['--issue', '42'], { decideExit: 23, decideBody: '{"refused":"decision_invalid"}' });
+    expect({ code: res.code, fails: lines(res.stdout).filter((l) => l.startsWith('FAIL')) }).toEqual({
+      code: 1,
+      fails: [`FAIL decide-refuses-unmerged: decide --id 1970-01-01-pin-1 exited 23 with '{"refused":"decision_invalid"}', expected 23 and {"refused":"decision_not_merged"} (see ${join(r.tmp, readdirSync(r.tmp)[0])}/decide-unmerged.err)`],
+    });
   });
 
   test('an empty page that failed leaves apply-writable nothing to read: it says so instead of reading the refusal', () => {
