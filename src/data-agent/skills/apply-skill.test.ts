@@ -185,6 +185,7 @@ describe('every refusal comes before the database is opened for writing', () => 
     await f.dispatch({ verdictId: '../secret-path' });
     expect(lines.map((l) => JSON.parse(l) as Record<string, unknown>).map(({ msg, reason, verdictId }) => ({ msg, reason, verdictId })))
       .toEqual([{ msg: 'data-agent: apply refused', reason: 'unknown_verdict', verdictId: undefined }]);
+    expect(lines.join('')).not.toContain('secret-path');
   });
 
   test('a refusal of an issued id logs the reason and the id', async () => {
@@ -224,6 +225,9 @@ describe('every refusal comes before the database is opened for writing', () => 
     ['the file has no code_revision', REV, withoutField],
     ['the file was probed by code that did not know its revision', REV, withRevision(null)],
     ['the file was probed by another commit', REV, withRevision(OTHER_REV)],
+    // Equal on both sides, and still no proof: two unknowns are not the same revision.
+    ['neither the service nor the file knows a revision', null, withRevision(null)],
+    ['the service does not know its revision and the file has no field', null, withoutField],
   ])('%s: refused as revision_mismatch and nothing changes', async (_label, codeRevision, shape) => {
     const f = fixture({ codeRevision });
     const verdictId = f.store.save(shape(f.file732()));

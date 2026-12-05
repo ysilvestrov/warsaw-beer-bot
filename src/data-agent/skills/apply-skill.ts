@@ -84,7 +84,8 @@ export function applySkill(deps: {
         if (reason === null) throw err;
         return refuse(reason);
       } finally {
-        db?.close();
+        // A failing close must not turn a committed write into a failed task (nor hide the error above).
+        try { db?.close(); } catch (err) { deps.log.warn({ err, verdictId }, 'data-agent: apply could not close its handle'); }
       }
       deps.log.info({
         issue: file.issue, verdictId, marked: report.marked, rescuedMarked: report.rescuedMarked, skipped: report.skipped.length,
