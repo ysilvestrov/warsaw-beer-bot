@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DEPLOYED_EXIT_CODES, REFUSAL_EXIT_CODES, SETTLE_SECONDS } from './data-agent-client/cli';
 import { STALE_VERDICT_FILE_MS } from '../src/jobs/adjudicate-apply';
+import { isAllowedAgentBranch } from './agent-mcp/core';
 
 // docs/agent/triage-fixer.md is the whole of what the cloud agent knows: it quotes exit codes,
 // thresholds, npm scripts and labels that live in the code. A drift between the two would not fail
@@ -208,4 +209,30 @@ test('the instruction never writes a closing keyword the GitHub way', () => {
 
 test('the PR template references the issue on a line of its own', () => {
   expect(instruction).toMatch(/^Refs #<N>$/m);
+});
+
+// The second executor (Antigravity through scripts/agent-mcp) shares the labels but not the branches.
+// The form that captures the issue number is the same pattern.
+const otherAgentPatterns = [...new Set([...instruction.matchAll(/`?(\^agy\/issue-[^`"]+)[`"]/g)].map((m) => m[1].replace('([0-9]+)', '[0-9]+')))];
+
+test('the other agent is told apart by one branch pattern, used in the term and in the listing', () => {
+  expect(otherAgentPatterns).toEqual(['^agy/issue-[0-9]+-']);
+});
+
+test.each([
+  ['agy/issue-919-spec', true, false],
+  ['agy/issue-919-restauracja', true, false],
+  ['claude/issue-732-spec', false, true],
+  ['claude/issue-732-pinta-series-banner', false, true],
+])('branch %s: other agent %s, this agent %s', (branch, other, own) => {
+  expect(new RegExp(otherAgentPatterns[0]).test(branch)).toBe(other);
+  expect(new RegExp(branchPattern).test(branch)).toBe(own);
+});
+
+test('a branch of the other agent is one its bridge may push', () => {
+  expect(isAllowedAgentBranch('agy/issue-919-spec')).toBe(true);
+});
+
+test('the review-round replay is sized by the rows the issue has, not only by R', () => {
+  expect(instruction).toContain('Якщо `n` ≥ min(`R` з опису PR,\n   `rowsTotal`)');
 });
