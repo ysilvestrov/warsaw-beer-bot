@@ -5,7 +5,7 @@ import type { FetchInitLike, FetchResponseLike } from '../sources/fetch-like';
 import { ALGOLIA_DEFAULTS, createAlgoliaSearch } from '../sources/untappd/algolia';
 import type { DB } from '../storage/db';
 import { openReadOnlyDb as openReadOnlyDbFile } from './db';
-import { databaseIdentity } from './db-identity';
+import { openPinned } from './db-identity';
 import type { DataAgentEnv } from './env';
 import type { DeployedRevision } from './revision';
 import { createSearchBudget } from './search-budget';
@@ -110,10 +110,10 @@ export async function startDataAgent(
   });
   // The service's one long-lived handle on bot.db, read-only: the gate reads the shared Untappd
   // circuit through it, `adjudicate` and `closeout` run their short synchronous reads on it.
-  const readDb = openReadOnlyDb(env.DATABASE_PATH);
-  // The file that handle opened (dev, ino): `apply` opens by path and refuses once the path names
+  // Pinned to the file it opened (dev, ino, stat-ed before and after the open; a mismatch or a failed
+  // stat closes it and fails the start): `apply` opens by path and refuses once the path names
   // another file (bot.db restored or copied over), until a restart reopens the read handle too.
-  const sameDatabase = databaseIdentity(env.DATABASE_PATH);
+  const { db: readDb, sameDatabase } = openPinned(env.DATABASE_PATH, openReadOnlyDb);
   const budget = createSearchBudget(
     env.DATA_AGENT_STATE_DIR,
     { daily: env.DATA_AGENT_SEARCH_DAILY_LIMIT, adjudicateReserve: env.DATA_AGENT_ADJUDICATE_RESERVE },

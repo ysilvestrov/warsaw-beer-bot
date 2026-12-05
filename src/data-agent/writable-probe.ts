@@ -33,7 +33,7 @@ export function isApplyWritable(dbPath: string, fs: WritableProbeFs = realFs): b
 
 /**
  * The `applyWritable` the service reports: false while the database file at `dbPath` is no longer
- * the one the service opened at start (`sameDatabase`, from `databaseIdentity`), since `apply`
+ * the one the service opened at start (`sameDatabase`, from `openPinned`), since `apply`
  * refuses then until a restart — without asking the file system; otherwise `isApplyWritable`.
  */
 export function applyWritableNow(dbPath: string, sameDatabase: () => boolean, fs: WritableProbeFs = realFs): () => boolean {

@@ -239,6 +239,42 @@ describe('every refusal comes before the database is opened for writing', () => 
       }]);
   });
 
+  // AI review round 2, finding 4: the identity is checked again once the writable handle is open, so
+  // a file renamed over the path between the first check and the open is not written either.
+  test('a database file replaced just before the writable open: refused as db_not_writable after the open, the handle closed, nothing written to either file', async () => {
+    const lines: string[] = [];
+    const logStream = new Writable({ write(chunk, _enc, done) { lines.push(String(chunk)); done(); } });
+    const handles: DB[] = [];
+    const f = fixture({
+      logStream,
+      openWritable: (path) => {
+        copyFileSync(path, `${path}.restored`);
+        renameSync(`${path}.restored`, path);
+        const db = openWritableDb(path);
+        handles.push(db);
+        return db;
+      },
+    });
+    const verdictId = f.store.save(f.file732());
+    const held = openReadOnlyDb(f.path);
+    const heldState = () => ({
+      failures: held.prepare('SELECT * FROM enrich_failures ORDER BY beer_id').all(),
+      beers: held.prepare('SELECT * FROM beers ORDER BY id').all(),
+    });
+    const before = heldState();
+    const outcome = await f.dispatch({ verdictId });
+    const after = { held: heldState(), replaced: f.state() };
+    held.close();
+    expect({ outcome, opened: f.opened.count, open: handles.map((d) => d.open) })
+      .toEqual({ outcome: { kind: 'refused', reason: 'db_not_writable' }, opened: 1, open: [false] });
+    expect(after).toEqual({ held: before, replaced: before });
+    expect(lines.map((l) => JSON.parse(l) as Record<string, unknown>).map(({ level, msg, reason, verdictId: id }) => ({ level, msg, reason, id })))
+      .toEqual([{
+        level: 40, msg: 'data-agent: apply refused — the database file was replaced since start; restart the service',
+        reason: 'db_not_writable', id: verdictId,
+      }]);
+  });
+
   test('the same database file as at start is applied', async () => {
     const f = fixture();
     const verdictId = f.store.save(f.file732());

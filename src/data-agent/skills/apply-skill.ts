@@ -51,8 +51,8 @@ function refusalOf(err: unknown): RefusalReason | null {
  * one the service opened at start (`sameDatabase` false: renamed over since; `adjudicate` and
  * `closeout` still read the old one through their long-lived handle, so a write here would land
  * where they cannot see it) — refused as `db_not_writable` until the service is restarted. Then one
- * short-lived writable handle,
- * the unchanged `applyVerdicts` (its per-row checks, one transaction), and the handle is closed.
+ * short-lived writable handle, the same identity check once more with it open (refused and closed,
+ * nothing written, on a mismatch), the unchanged `applyVerdicts` (its per-row checks, one transaction), and the handle is closed.
  * A database the service may not write is refused as `db_not_writable`, a locked one as `busy`;
  * any other error fails the task.
  */
@@ -87,15 +87,23 @@ export function applySkill(deps: {
       // Once the service's revision is a string, `!==` refuses an absent or null field as well;
       // two unknowns are not the same revision.
       if (deps.codeRevision === null || file.code_revision !== deps.codeRevision) return refuse('revision_mismatch');
-      if (!deps.sameDatabase()) {
+      const replaced = (): SkillOutcome => {
         deps.log.warn({ reason: 'db_not_writable', verdictId },
           'data-agent: apply refused — the database file was replaced since start; restart the service');
         return { kind: 'refused', reason: 'db_not_writable' };
-      }
+      };
+      // Checked by path on both sides of the open (AI review round 2, finding 4): before it, so a
+      // replaced file is not even opened; after it, so a file renamed over the path between that check
+      // and the open is not written (the handle is closed in `finally`). Not atomic: a double swap
+      // between the two stats (replaced, then the original put back) passes both while the handle holds
+      // the interloper. Only the bot's own user or root can rename in that directory (the installer
+      // refuses any other writer), and either already owns the database; accepted.
+      if (!deps.sameDatabase()) return replaced();
       let db: DB | undefined;
       let report: ReturnType<typeof applyVerdicts>;
       try {
         db = deps.openWritable();
+        if (!deps.sameDatabase()) return replaced();
         report = applyVerdicts(db, file, appliedAt);
       } catch (err) {
         const reason = refusalOf(err);

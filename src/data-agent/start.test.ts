@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -79,6 +79,37 @@ test('a missing database rejects and nothing listens', async () => {
   const again = await occupy(free.port);
   await release(again.server);
   expect(again.port).toBe(free.port);
+});
+
+// AI review round 2, findings 5 and 9. The first open is the startup probe (closed at once), the
+// second the long-lived handle: what happens to the database file right after that one is opened.
+describe('the long-lived read handle and the file it opened', () => {
+  const afterLongLivedOpen = (change: (path: string) => void) => {
+    const held: DB[] = [];
+    const openers = [
+      (path: string) => openReadOnlyDb(path),
+      (path: string) => { const db = openReadOnlyDb(path); held.push(db); change(path); return db; },
+    ];
+    return { held, openDb: (path: string) => (openers.shift() as (p: string) => DB)(path) };
+  };
+
+  test('a file renamed over bot.db just after the open: startup rejects naming it, the handle is closed, nothing listens', async () => {
+    const free = await occupy();
+    await release(free.server);
+    const e = env({ DATA_AGENT_PORT: free.port });
+    const seam = afterLongLivedOpen((path) => { copyFileSync(path, `${path}.restored`); renameSync(`${path}.restored`, path); });
+    await expect(startDataAgent(e, log, null, { openDb: seam.openDb })).rejects.toThrow(
+      `the database file ${e.DATABASE_PATH} was replaced while it was being opened (its dev/ino before and after the open differ); start the service again`);
+    const again = await occupy(free.port);
+    await release(again.server);
+    expect({ open: seam.held.map((d) => d.open), port: again.port }).toEqual({ open: [false], port: free.port });
+  });
+
+  test('a file removed just after the open: startup rejects with ENOENT and the handle is closed', async () => {
+    const seam = afterLongLivedOpen((path) => { rmSync(path); });
+    await expect(startDataAgent(env(), log, null, { openDb: seam.openDb })).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(seam.held.map((d) => d.open)).toEqual([false]);
+  });
 });
 
 test('close stops the listener', async () => {
