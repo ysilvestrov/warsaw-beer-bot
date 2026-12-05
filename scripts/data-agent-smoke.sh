@@ -9,6 +9,9 @@
 # `skip <name> (<how to enable>)`, which is neither ok nor FAIL. Exit 0 only when no check failed; a
 # failing check never stops the ones after it.
 #
+# Right after a restart of the unit it waits up to 20 s for /healthz before the checks that need the
+# port (a just-restarted service listens about a second later).
+#
 # What it never does: start, stop or restart any unit, start a second instance of the service, write
 # to the bot's database (read-only checks only; the write checks are `test -w`, not writes), print the
 # token (it is read from the env file via `sudo -u wbb-data-agent` into a variable and reaches the
@@ -241,11 +244,22 @@ check_env_file() {
   return 0
 }
 
+# How long check_healthz waits for the service to answer: deploy.sh and install-data-agent.sh restart
+# the unit, and the process listens about a second later. Run right after either, the first HTTP
+# checks met a closed port and failed though nothing was wrong (measured 2026-12-05: 4 FAILs, gone on
+# the next run). Every later check runs after this one, so the wait is taken once.
+HEALTHZ_WAIT_SECONDS=20
+
 check_healthz() {
-  local code
-  code=$(http_code "http://127.0.0.1:$PORT/healthz")
-  [ "$code" = 200 ] && return 0
-  REASON="GET http://127.0.0.1:$PORT/healthz answered '${code}', expected 200"
+  local code waited=0
+  while :; do
+    code=$(http_code "http://127.0.0.1:$PORT/healthz")
+    [ "$code" = 200 ] && return 0
+    [ "$waited" -ge "$HEALTHZ_WAIT_SECONDS" ] && break
+    sleep 1
+    waited=$((waited + 1))
+  done
+  REASON="GET http://127.0.0.1:$PORT/healthz answered '${code}' for ${HEALTHZ_WAIT_SECONDS} s, expected 200"
   return 1
 }
 

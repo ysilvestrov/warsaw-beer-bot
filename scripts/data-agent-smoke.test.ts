@@ -54,6 +54,8 @@ function rig(envText: string = ENV_TEXT, files: DbFiles = {}): Rig {
 
   executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_ACTIVE_EXIT"');
   executable(join(bin, 'pgrep'), 'echo 1');
+  // Returns at once and counts: the healthz wait is measured in sleeps, not in wall-clock time.
+  executable(join(bin, 'sleep'), 'echo "sleep $*" >> "$WBB_HOST_ROOT/.sleeps"');
   executable(join(bin, 'id'), 'echo "id $*" >> "$CALL_LOG"\nexit "${ID_EXIT:-0}"');
   // Logs its argv with the fixture root taken off, so the log shows the host paths the script names.
   executable(join(bin, 'sudo'), [
@@ -68,7 +70,10 @@ function rig(envText: string = ENV_TEXT, files: DbFiles = {}): Rig {
     'case " $* " in',
     '  *" -w "*)',
     '    case "$url" in',
-    '      http://127.0.0.1:3111/healthz) echo -n "$LOCAL_HEALTHZ" ;;',
+    // LOCAL_HEALTHZ is a space-separated sequence of answers, one per call; the last one repeats.
+    '      http://127.0.0.1:3111/healthz)',
+    '        n=$(cat "$WBB_HOST_ROOT/.healthz-calls" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$WBB_HOST_ROOT/.healthz-calls"',
+    '        set -- $LOCAL_HEALTHZ; [ "$n" -gt "$#" ] && n=$#; echo -n "${!n}" ;;',
     '      http://127.0.0.1:3111/a2a/jsonrpc) echo -n 401 ;;',
     `      ${PUBLIC}/healthz) echo -n 200 ;;`,
     '      *) echo -n 000 ;;',
@@ -100,6 +105,8 @@ function rig(envText: string = ENV_TEXT, files: DbFiles = {}): Rig {
     '  "replay:links --snapshot") echo \'{"counts":{"replayed":12}}\' ;;',
     'esac',
   ].join('\n'));
+  // The sleep stub appends here; created empty so a run without a sleep reads as none.
+  writeFileSync(join(root, '.sleeps'), '');
   return { root, bin, tmp, log };
 }
 
@@ -196,6 +203,37 @@ describe('scripts/data-agent-smoke.sh', () => {
     ]);
   });
 
+  const sleeps = (r: Rig) => lines(readFileSync(join(r.root, '.sleeps'), 'utf8'));
+  const healthzCalls = (r: Rig) => readFileSync(join(r.root, '.healthz-calls'), 'utf8').trim();
+
+  test('a service that answers at once is asked once and never waited for', () => {
+    const r = rig();
+    const res = smoke(r);
+    expect([res.code, healthzCalls(r), sleeps(r)]).toEqual([0, '1', []]);
+  });
+
+  test('a service that has just been restarted is waited for: closed port twice, then 200 — ok after two 1 s sleeps', () => {
+    const r = rig();
+    const res = smoke(r, [], { localHealthz: '000 000 200' });
+    expect(res.code).toBe(0);
+    expect(lines(res.stdout).slice(0, 5)).toEqual(BASE_OK.slice(0, 5));
+    expect([healthzCalls(r), sleeps(r)]).toEqual(['3', ['sleep 1', 'sleep 1']]);
+  });
+
+  test('a service that never answers 200 is asked 21 times with 20 sleeps of 1 s, then fails', () => {
+    const r = rig();
+    const res = smoke(r, [], { localHealthz: '000' });
+    expect(res.code).toBe(1);
+    expect(lines(res.stdout)[3]).toBe('FAIL healthz: GET http://127.0.0.1:3111/healthz answered \'000\' for 20 s, expected 200');
+    expect([healthzCalls(r), sleeps(r)]).toEqual(['21', Array.from({ length: 20 }, () => 'sleep 1')]);
+  });
+
+  test('a service that answers 200 on the last allowed attempt passes', () => {
+    const r = rig();
+    const res = smoke(r, [], { localHealthz: `${'000 '.repeat(20)}200` });
+    expect([res.code, healthzCalls(r), sleeps(r).length]).toEqual([0, '21', 20]);
+  });
+
   test('a failing healthz is one FAIL line; every later check still runs; exit 1', () => {
     const r = rig();
     const res = smoke(r, [], { localHealthz: '500' });
@@ -204,7 +242,7 @@ describe('scripts/data-agent-smoke.sh', () => {
       'ok   unit-active',
       'ok   single-instance',
       'ok   env-file',
-      'FAIL healthz: GET http://127.0.0.1:3111/healthz answered \'500\', expected 200',
+      'FAIL healthz: GET http://127.0.0.1:3111/healthz answered \'500\' for 20 s, expected 200',
       ...BASE_OK.slice(4),
       ...ALL_SKIPPED,
       ...TAIL(r),
