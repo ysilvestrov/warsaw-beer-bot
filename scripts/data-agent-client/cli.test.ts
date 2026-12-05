@@ -16,6 +16,7 @@ const USAGE = [
   '  npm run -s data-agent -- hydrate --bids <n,n,...>',
   '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
   '  npm run -s data-agent -- closeout --issue <n>',
+  '  npm run -s data-agent -- apply --verdict <verdictId>',
   '  npm run -s data-agent -- deployed --contains <commit>   (the full 40-digit lowercase sha)',
   '    exit 0 deployed and settled, 20 not deployed, 21 not proven, 22 deployed but not settled yet',
 ].join('\n');
@@ -27,6 +28,7 @@ test.each([
   [['adjudicate', '--issue', '42'], { command: 'adjudicate', issue: 42 }],
   [['adjudicate', '--after-beer-id', '0', '--limit', '200', '--issue', '42'], { command: 'adjudicate', issue: 42, limit: 200, afterBeerId: 0 }],
   [['closeout', '--issue', '7'], { command: 'closeout', issue: 7 }],
+  [['apply', '--verdict', 'b3a1c0de-0000-4000-8000-000000000001'], { command: 'apply', verdictId: 'b3a1c0de-0000-4000-8000-000000000001' }],
   [['deployed', '--contains', 'abcdef0123456789abcdef0123456789abcdef01'], { command: 'deployed', contains: 'abcdef0123456789abcdef0123456789abcdef01' }],
   [['search', '--query', '-- Experimental IPA'], { command: 'search', query: '-- Experimental IPA' }],
   [['search', '--query', '--5 IPA'], { command: 'search', query: '--5 IPA' }],
@@ -37,7 +39,13 @@ test.each([
 
 test.each([
   [[], 'missing command'],
-  [['apply', '--out', '/tmp/s.db'], 'unknown command: "apply"'],
+  [['apply', '--out', '/tmp/s.db'], 'unknown flag for apply: "--out"'],
+  [['apply'], 'missing required flag: --verdict'],
+  [['apply', '--verdict', ''], '--verdict must not be empty'],
+  [['apply', '--verdict'], '--verdict needs a value'],
+  [['apply', '--verdict', 'v1', '--force', '1'], 'unknown flag for apply: "--force"'],
+  [['apply', '--verdict', 'v1', '--verdict', 'v2'], '--verdict given more than once'],
+  [['apply', 'v1'], 'unexpected argument: "v1"'],
   [['constructor'], 'unknown command: "constructor"'],
   [['x'.repeat(50)], `unknown command: "${'x'.repeat(40)}..."`],
   [['snapshot', '--out', '/tmp/s.db', '--force', '1'], 'unknown flag for snapshot: "--force"'],
@@ -293,6 +301,7 @@ test.each([
   [['adjudicate', '--issue', '42', '--after-beer-id', '0'], { skill: 'adjudicate', issue: 42, afterBeerId: 0 }, { verdictId: null, issue: 42, nextAfterBeerId: null }],
   [['adjudicate', '--issue', '42', '--limit', '10'], { skill: 'adjudicate', issue: 42, limit: 10 }, { verdictId: 'v1', issue: 42, nextAfterBeerId: 77 }],
   [['closeout', '--issue', '7'], { skill: 'closeout', issue: 7 }, { issue: 7, remaining: [] }],
+  [['apply', '--verdict', 'v1'], { skill: 'apply', verdictId: 'v1' }, { verdictId: 'v1', issue: 7, marked: 2, skipped: [{ beerId: 5, reason: 'issue_moved' }] }],
 ])('%j sends %j and prints the data part unchanged', async (argv, payload, data) => {
   const c = fakeClient(answer([data]));
   const outcome = await runCommand(argv, c.deps);
@@ -317,6 +326,17 @@ test.each(Object.entries(REFUSAL_EXIT_CODES) as [ClientRefusal, number][])('a %s
   const c = fakeClient({ state: 'TASK_STATE_REJECTED', message: `refused: ${refusal}`, data: [], files: [], refusal });
   const outcome = await runCommand(['closeout', '--issue', '7'], c.deps);
   expect(outcome).toEqual({ exitCode, stdout: JSON.stringify({ refused: refusal }), stderr: [] });
+});
+
+test.each([
+  ['unknown_verdict', 16], ['stale_verdict', 17], ['revision_mismatch', 18], ['db_not_writable', 19],
+] as [ClientRefusal, number][])('an apply refused as %s prints it as JSON and exits %i', async (refusal, exitCode) => {
+  const c = fakeClient({ state: 'TASK_STATE_REJECTED', message: `refused: ${refusal}`, data: [], files: [], refusal });
+  const outcome = await runCommand(['apply', '--verdict', 'v1'], c.deps);
+  expect({ outcome, calls: c.calls }).toEqual({
+    outcome: { exitCode, stdout: `{"refused":"${refusal}"}`, stderr: [] },
+    calls: [{ skill: 'apply', verdictId: 'v1' }],
+  });
 });
 
 test('an unknown refusal of snapshot is exit 15 with the exact JSON and writes nothing', async () => {

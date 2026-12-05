@@ -25,15 +25,17 @@
 
 `wbb-data-agent` — окремий процес (`dist/data-agent/index.js`, юніт `deploy/wbb-data-agent.service`)
 під власним користувачем ОС `wbb-data-agent`. Він стоїть біля прод-БД і дає агентові, що працює
-поза прод-нодою, чотири іменовані операції (skills) через A2A v1.0: `snapshot`, `search`,
-`adjudicate`, `closeout`. Слухає `127.0.0.1:<DATA_AGENT_PORT>`; назовні — через наявний тунель
+поза прод-нодою, п'ять іменованих операцій (skills) через A2A v1.0: `snapshot`, `search`,
+`adjudicate`, `closeout`, `apply`. Слухає `127.0.0.1:<DATA_AGENT_PORT>`; назовні — через наявний тунель
 Cloudflare на окремому хостнеймі.
 
 Чого він не вміє — за побудовою, а не за домовленістю:
 
-- **Писати в `bot.db`.** БД відкривається `readonly: true`; юніт має `ProtectSystem=strict` і
-  `ReadOnlyPaths=/var/lib/warsaw-beer-bot`, а користувач сервісу не володіє нічим у теці бота.
-  Записує він лише у свою теку стану.
+- **Писати в `bot.db`, окрім одного шляху.** Основний хендл БД — `readonly: true`. Пише в `bot.db`
+  рівно одна операція, `apply`: окремим хендлом, який живе лише один її виклик, і лише маркери
+  вердикту, який цей самий сервер видав (`adjudicate`) і який ще свіжий та виміряний тим самим кодом.
+  Без прав на запис, виданих на хості, `apply` чесно відмовляє `db_not_writable`. Решту сервіс
+  записує лише у свою теку стану.
 - **Виконувати довільне.** Немає SQL-skill-а, немає виконання коду викликача; запит, що не
   називає зареєстрований skill, отримує `unknown skill`. Набір skills складається лише в
   `src/data-agent/start.ts`.
@@ -218,6 +220,7 @@ npm run -s data-agent -- <команда> …
 | `npm run -s data-agent -- hydrate --bids <n,n,...>` | `{"beers":[[bid, beer \| null], …],"budgetRemaining":{…}}` |
 | `npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]` | відповідь `adjudicate` (нижче) |
 | `npm run -s data-agent -- closeout --issue <n>` | `{"issueNumber":…,"rows":[{"beerId":…,"state":"rescued"\|"inactive"\|"blocked","reason":"…"}],"repairs":[{"orphanBeerId":…,"targetBid":…}],"ready":…,"codeRevision":…}` |
+| `npm run -s data-agent -- apply --verdict <verdictId>` | відповідь `apply` (нижче) |
 | `npm run -s data-agent -- deployed --contains <commit>` | `{"revision":"<sha>"\|null,"contains":true\|false\|null,"settled":true\|false\|null,"uptimeSeconds":<ціле>\|null}` — усі чотири ключі завжди, у цьому порядку; код виходу несе відповідь (§5.3) |
 
 Подробиці:
@@ -235,6 +238,29 @@ npm run -s data-agent -- <команда> …
   надійного запису немає; bid із `null` — такого bid немає.
 - **`closeout`.** Звіт `inspectOrphanIssue` без змін: стан кожного рядка й `ready`, плюс `codeRevision`
   (як в `adjudicate`). Лише читає, GitHub не викликає.
+- **`apply --verdict <verdictId>`.** Застосовує файл вердиктів, який видав `adjudicate` цього
+  сервера, за одним лише `verdictId` (непорожній; іншого прапорця немає: ні файлу, ні рядків, ні
+  номера issue, ні `force`). Рядки пише наявний `applyVerdicts` однією транзакцією з усіма його
+  звірками з поточним рядком. До відкриття БД на запис сервіс відмовляє, якщо id не його, файл
+  старший за 4 години чи з майбутнього, або ревізія коду у файлі не збігається з ревізією сервісу
+  (§5.3). Відповідь:
+
+  ```json
+  {"verdictId":"<uuid>","issue":0,"probedAt":"<ISO>","appliedAt":"<ISO>",
+   "marked":0,"alreadyMarked":0,"rescuedMarked":0,"rescuedAlreadyMarked":0,
+   "skipped":[{"beerId":0,"reason":"…"}],"codeRevision":"<sha>"}
+  ```
+
+  `appliedAt` — час, записаний у маркери. `marked` — скільки рядків дістали маркер `unrescued`,
+  `alreadyMarked` — скільки його вже мали; `rescuedMarked` і `rescuedAlreadyMarked` — те саме для
+  вердиктів `rescued` (їхній запис фіксує, що рядок врятовано, і далі його лінкує крон).
+  `skipped` — рядки, яких не записано, бо між пробою й застосуванням щось зрушило; кожен названо
+  причиною `skipped.reason`: `missing` — рядка вже немає; `not_orphan` — рядок уже злінковано з
+  Untappd; `retired` — рядок вилучено з пулу; `issue_moved` — рядок перетріажено на інше issue;
+  `input_changed` — `brewery`/`name` (для `rescued` ще й `abv`) змінилися після проби;
+  `lookup_moved` — після проби рядок дістав нове свідчення: лукап (змінились лічильник чи час),
+  ре-арм, зміна лічильника невдач або вже стоїть маркер `unrescued` там, де вердикт `rescued`. Пропущений рядок лишається в пулі з власним бекофом; перепробуй його
+  `adjudicate`.
 - **`deployed --contains <commit>`.** Чи містить код, що зараз працює на сервері, коміт `<commit>`
   (повний 40-значний hex у нижньому регістрі, як `merge_commit_sha` з GitHub API; скорочення, ім'я гілки
   чи опція до `git` не потрапляють: інакше код виходу 2). Читає публічний `/healthz` (токен не
@@ -305,6 +331,10 @@ npm run -s data-agent -- <команда> …
 | 13 | `{"refused":"budget_exhausted"}` | у класу немає слотів (для `adjudicate` — не вистачає на один рядок і дві канарки) |
 | 14 | `{"refused":"canary_failed"}` | канарка `adjudicate` не пройшла: пошук Untappd схоже зламаний; вердиктів немає |
 | 15 | `{"refused":"unknown"}` | сервер відмовив з причиною, якої цей клієнт не знає (сервер новіший) |
+| 16 | `{"refused":"unknown_verdict"}` | лише `apply`: цей сервер не видавав такого `verdictId` (чужий id або файл уже прибрано) |
+| 17 | `{"refused":"stale_verdict"}` | лише `apply`: файл вердиктів старший за 4 години від `probedAt` або з майбутнього |
+| 18 | `{"refused":"revision_mismatch"}` | лише `apply`: ревізія коду у файлі не збігається з ревізією сервісу, або одну з них невідомо (сервіс передеплоєно після проби) |
+| 19 | `{"refused":"db_not_writable"}` | лише `apply`: сервісу не дозволено писати в `bot.db` (права на хості не видано чи зламано); нічого не записано |
 | 20 | `{"revision":"<sha>","contains":false,"settled":null,…}` | лише `deployed`: коміт є на `origin/main`, але працюючий код його **не містить** — фікс ще не задеплоєно |
 | 21 | `{"revision":…,"contains":null\|true,"settled":null,…}` | лише `deployed`: **не доведено** ні так, ні ні (зокрема коміт не на `origin/main`), або код є, а придатного `uptimeSeconds` нема (див. вище) |
 | 22 | `{"revision":"<sha>","contains":true,"settled":false,"uptimeSeconds":<N<1200>}` | лише `deployed`: фікс задеплоєно, але ще не устоявся — чекати названі секунди |
@@ -335,6 +365,10 @@ npm run -s data-agent -- <команда> …
 | 13 від `search`/`hydrate` | більше не шукати сьогодні; одна спроба `adjudicate` дозволена (резерв) |
 | 13 від `adjudicate` | зупинитися до 00:00 UTC |
 | 14 | пошук схоже зламаний: зупинитися, залишити коментар; повториться в наступному прогоні — `agent:needs-human`; ніколи не крутити в циклі |
+| 16 | `apply`: перепробувати `adjudicate` цього issue й застосувати новий `verdictId`: id не від цього сервера або файл уже прибрано |
+| 17 | `apply`: вікно в 4 години вийшло; перепробувати `adjudicate` і застосувати новий `verdictId` |
+| 18 | `apply`: сервіс передеплоєно після проби. Спершу `deployed --contains <merge-коміт фіксу>`; на 0 — `adjudicate` знову й `apply` нового `verdictId` |
+| 19 | `apply`: права на запис на хості не видано чи зламано, повтор нічого не дасть; вердикт застосовує людина за §7 |
 | 15 | клієнт старіший за сервер (сервер деплоїться при мерджі, клієнт — з гілки агента): не повторювати; перебазувати гілку на `origin/main`, у цьому прогоні — коментар і кінець |
 | 1 | недоступний, дедлайн, задача невідома, `skill failed`, `unknown skill`: один повтор після паузи (для `adjudicate` — спершу переконатися, що не `busy`); повториться — коментар і кінець прогону. Автоматичного перезапуску немає: бюджет перерваного прогону не повертається |
 | `replay:links` 0 | цитувати `counts` і `schemaMismatch` |
@@ -348,6 +382,9 @@ npm run -s data-agent -- <команда> …
 | `replay:issue-diff` 1 | доказу немає (різні зліпки, різні issue, один коміт, не той файл) |
 
 ### 5.5 Чого сервіс ще не дає
+
+`apply` сервіс уже дає (§5.2). Ще немає `remap`: перемапування рядків із батьківського
+`orphan-triage` issue на під-issue лишається за людиною.
 
 **Ревізія — те, що сервіс сам назвав, а не те, що довели.** `/healthz`, `adjudicate` і `closeout`
 називають `revision`/`codeRevision`: sha, який `deploy.sh` записав у `dist/REVISION` після збірки

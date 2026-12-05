@@ -12,6 +12,7 @@ const USAGE = [
   '  npm run -s data-agent -- hydrate --bids <n,n,...>',
   '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
   '  npm run -s data-agent -- closeout --issue <n>',
+  '  npm run -s data-agent -- apply --verdict <verdictId>',
   '  npm run -s data-agent -- deployed --contains <commit>   (the full 40-digit lowercase sha)',
   '    exit 0 deployed and settled, 20 not deployed, 21 not proven, 22 deployed but not settled yet',
 ].join('\n');
@@ -22,6 +23,7 @@ export type CliArgs =
   | { command: 'hydrate'; bids: number[] }
   | { command: 'adjudicate'; issue: number; limit?: number; afterBeerId?: number }
   | { command: 'closeout'; issue: number }
+  | { command: 'apply'; verdictId: string }
   | { command: 'deployed'; contains: string }
   | { command: 'usage'; reason: string };
 
@@ -101,6 +103,7 @@ const COMMANDS: Record<string, Record<string, FlagSpec>> = {
   hydrate: { '--bids': { required: true } },
   adjudicate: { '--issue': { required: true }, '--limit': { required: false }, '--after-beer-id': { required: false } },
   closeout: { '--issue': { required: true } },
+  apply: { '--verdict': { required: true } },
   deployed: { '--contains': { required: true } },
 };
 
@@ -145,6 +148,7 @@ function parseArgs(argv: string[]): Exclude<CliArgs, { command: 'usage' }> {
     case 'search': return { command, query: nonEmpty('--query') };
     case 'hydrate': return { command, bids: bidList(text('--bids')) };
     case 'closeout': return { command, issue: number('--issue', 1)! };
+    case 'apply': return { command, verdictId: nonEmpty('--verdict') };
     case 'deployed': {
       // A sha only: a ref name or an option-looking value never reaches git's command line.
       if (!COMMIT.test(text('--contains'))) throw new UsageError(`${COMMIT_RULE}: ${shown(text('--contains'))}`);
@@ -303,6 +307,7 @@ const payloadFor = (args: Exclude<CliArgs, { command: 'usage' | 'deployed' }>): 
     case 'search': return { skill: 'search', op: 'search', query: args.query };
     case 'hydrate': return { skill: 'search', op: 'hydrate', bids: args.bids };
     case 'closeout': return { skill: 'closeout', issue: args.issue };
+    case 'apply': return { skill: 'apply', verdictId: args.verdictId };
     case 'adjudicate': {
       const { command, ...input } = args;
       return { skill: command, ...input };
