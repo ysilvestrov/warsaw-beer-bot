@@ -128,8 +128,13 @@ remap its rows in the same change:
 
 ```
 sudo -u warsaw-beer-bot bash -lc "sqlite3 /var/lib/warsaw-beer-bot/bot.db \
-  \"UPDATE enrich_failures SET issue_number = <sub> WHERE beer_id IN (<ids>)\""
+  \"UPDATE enrich_failures SET issue_number = <sub>, unrescued_at = NULL, unrescued_issue = NULL WHERE beer_id IN (<ids>)\""
 ```
+
+The same `UPDATE` clears the `unrescued` marker: the marker names a (verdict, issue) pair, and the
+probe (`probeIssueRows`) skips any marked row whichever issue marked it — left in place, the row would
+never be probed under its new issue and would block that issue's closeout. Since the triage fixer
+applies its own verdicts (stage 3a), markers appear after every fix.
 
 Move only the rows the sub-issue actually covers, one row at a time in judgement — never a blanket
 `WHERE issue_number = <parent>` sweep onto a single child. A row whose sub-issue you cannot name

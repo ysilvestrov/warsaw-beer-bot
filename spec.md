@@ -2790,11 +2790,12 @@ submit сторінки до backend або паузу між сторінкам
 
 - **Призначення.** Вузький детермінований сервіс біля БД, без LLM, для агента, що чинить
   `orphan-triage` issue ззовні прод-ноди. Виконує лише іменовані операції (skills) `snapshot`,
-  `search`, `adjudicate`, `closeout`; список складається лише в `src/data-agent/start.ts`. Довільного
+  `search`, `adjudicate`, `closeout`, `apply`; список складається лише в `src/data-agent/start.ts`. Довільного
   SQL і виконання коду викликача немає.
 - **Процес і юніт.** Точка входу `src/data-agent/index.ts` (`dist/data-agent/index.js`), **не**
   частина процесу бота. Юніт `deploy/wbb-data-agent.service`: користувач ОС `wbb-data-agent`,
-  `ProtectSystem=strict`, `ReadOnlyPaths=/var/lib/warsaw-beer-bot`, `StateDirectory=wbb-data-agent`
+  `ProtectSystem=strict`, `ReadWritePaths=/var/lib/warsaw-beer-bot` (право запису дає не цей рядок, а
+  ACL — див. «БД»), `StateDirectory=wbb-data-agent`
   (0700), `Restart=on-failure` з межею 5 стартів за 300 с, `ConditionPathExists` на точку входу (після
   відкату коду за коміт, що її приніс, старт пропускається, а не циклиться). Між юнітами бота й
   data-agent немає `Requires=`/`PartOf=`/`BindsTo=`. **Рівно один екземпляр** на теку стану: на
@@ -2802,8 +2803,24 @@ submit сторінки до backend або паузу між сторінкам
   (`deploy/install-data-agent.sh`, кроки — `docs/data-agent.md` §2; PR, що їх міняє, —
   `[deploy:hold]`). `deploy.sh` після рестарту бота перезапускає встановлений юніт через
   `sudo -n`; збій — попередження, код виходу деплою не змінюється.
-- **БД.** Відкривається тільки через `openReadOnlyDb` (`readonly: true`); сервіс у `bot.db` не пише.
-  Пише лише в теку стану: денний бюджет, файли вердиктів (0600, 7 днів), зліпки (не більше 10);
+- **БД.** Усе, крім `apply`, працює через `openReadOnlyDb` (`readonly: true`). У `bot.db` пише рівно
+  одна операція — `apply` (стадія 3а): через власний опенер `openWritableDb`
+  (`src/data-agent/write-db.ts`), який відкривається на один виклик, не виконує міграцій і не міняє
+  `journal_mode`; записує лише наявний `applyVerdicts`. Тест графа імпортів тримає, що опенер
+  досяжний лише з `start.ts` і передається лише в `apply`. Право на хості — POSIX ACL для
+  `wbb-data-agent` на три файли (`bot.db`, `bot.db-wal`, `bot.db-shm`) і типовий ACL теки, щоб нові
+  `-wal`/`-shm` його успадкували; тека для сервісу незаписна (створити чи видалити файл він не
+  може). Ставить і перевіряє це `deploy/install-data-agent.sh`. Після гранту «лише маркери» тримає
+  код, а не ОС. Без гранту сервіс стартує як раніше, а `apply` відмовляє `db_not_writable`;
+  `adjudicate` у кожній відповіді каже `applyWritable`.
+- **Skill `apply`.** Приймає лише `verdictId`, який видав цей сервер. До відкриття БД на запис
+  відмовляє: `unknown_verdict` (id не видано чи файл прибрано), `stale_verdict` (проба старша за 4
+  години або з майбутнього), `revision_mismatch` (ревізія сервісу невідома, або `code_revision` у
+  файлі відсутня, `null` чи інша). Рівність ревізій доводить лише, що пробу й запис робив той самий
+  зібраний код; що фікс у ньому є, доводить `deployed` у викликача. Відповідь називає записане
+  (`marked`, `rescuedMarked`), уже наявне, кожен пропущений рядок із причиною і `tally` файла —
+  `inconclusive` та `already_marked` не пишуться ніколи. Повторний виклик нічого не міняє.
+  Сервіс пише в теку стану: денний бюджет, файли вердиктів (0600, 7 днів), зліпки (не більше 10);
   теки, які створює, — 0700, файли — 0600. Файловий маршрут віддає лише звичайний файл, не симлінк.
 - **Оточення.** Власна вузька схема (`src/data-agent/env.ts`, 14 ключів, таблиця з типовими
   значеннями й межами — `docs/data-agent.md` §3) у файлі `/etc/wbb-data-agent/data-agent.env`
@@ -2820,7 +2837,8 @@ submit сторінки до backend або паузу між сторінкам
   (завершена — 15 хв, не більше 500); після рестарту задача невідома, перезапуску немає.
 - **Тексти статусів** задач — лише фіксовані: `started`, `done`, `unknown skill`,
   `skill failed: <id>`, `refused: <причина>` із закритого списку `invalid_input`, `busy`,
-  `circuit_open`, `budget_exhausted`, `canary_failed`; тексту запиту й повідомлень винятків у
+  `circuit_open`, `budget_exhausted`, `canary_failed`, `unknown_verdict`, `stale_verdict`,
+  `revision_mismatch`, `db_not_writable`; тексту запиту й повідомлень винятків у
   відповіді немає.
 - **Skill `snapshot`.** Будує SQLite-зліпок **конструктивно з allowlist** таблиць і колонок
   (`src/data-agent/snapshot-allowlist.ts`): `beers`, `beer_aliases`, `enrich_failures`, `match_links`,
