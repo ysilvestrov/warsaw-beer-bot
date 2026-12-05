@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
+import { DECISION_ID_RE } from '../../src/domain/decision-file';
 import { createDataAgentClient, readServiceRevision, type ClientRefusal, type DataAgentClient, type SkillResult } from './client';
 
 const USAGE = [
@@ -13,6 +14,7 @@ const USAGE = [
   '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
   '  npm run -s data-agent -- closeout --issue <n>',
   '  npm run -s data-agent -- apply --verdict <verdictId>',
+  '  npm run -s data-agent -- decide --id <decisionId>   (<YYYY-MM-DD>-pin-<beer_id>)',
   '  npm run -s data-agent -- deployed --contains <commit>   (the full 40-digit lowercase sha)',
   '    exit 0 deployed and settled, 20 not deployed, 21 not proven, 22 deployed but not settled yet',
 ].join('\n');
@@ -24,6 +26,7 @@ export type CliArgs =
   | { command: 'adjudicate'; issue: number; limit?: number; afterBeerId?: number }
   | { command: 'closeout'; issue: number }
   | { command: 'apply'; verdictId: string }
+  | { command: 'decide'; decisionId: string }
   | { command: 'deployed'; contains: string }
   | { command: 'usage'; reason: string };
 
@@ -85,6 +88,7 @@ const shown = (text: string): string => JSON.stringify(text.length > MAX_SHOWN ?
 // The full id as the GitHub API gives it (`merge_commit_sha`): an abbreviation can be read by git as a ref name.
 const COMMIT_RULE = '--contains must be a full 40-digit lowercase hex commit sha';
 const COMMIT = /^[0-9a-f]{40}$/;
+const DECISION_RULE = '--id must be a decision id <YYYY-MM-DD>-pin-<beer_id>';
 const BIDS_RULE = '--bids must be 1 to 50 comma-separated positive integers without repeats';
 
 /** A plain decimal integer of at least `min`, or null. */
@@ -111,6 +115,7 @@ const COMMANDS: Record<string, Record<string, FlagSpec>> = {
   adjudicate: { '--issue': { required: true }, '--limit': { required: false }, '--after-beer-id': { required: false } },
   closeout: { '--issue': { required: true } },
   apply: { '--verdict': { required: true } },
+  decide: { '--id': { required: true } },
   deployed: { '--contains': { required: true } },
 };
 
@@ -156,6 +161,11 @@ function parseArgs(argv: string[]): Exclude<CliArgs, { command: 'usage' }> {
     case 'hydrate': return { command, bids: bidList(text('--bids')) };
     case 'closeout': return { command, issue: number('--issue', 1)! };
     case 'apply': return { command, verdictId: nonEmpty('--verdict') };
+    case 'decide': {
+      // The server checks the same pattern; checked here so a wrong id costs no request.
+      if (!DECISION_ID_RE.test(text('--id'))) throw new UsageError(`${DECISION_RULE}: ${shown(text('--id'))}`);
+      return { command, decisionId: text('--id') };
+    }
     case 'deployed': {
       // A sha only: a ref name or an option-looking value never reaches git's command line.
       if (!COMMIT.test(text('--contains'))) throw new UsageError(`${COMMIT_RULE}: ${shown(text('--contains'))}`);
@@ -315,6 +325,7 @@ const payloadFor = (args: Exclude<CliArgs, { command: 'usage' | 'deployed' }>): 
     case 'hydrate': return { skill: 'search', op: 'hydrate', bids: args.bids };
     case 'closeout': return { skill: 'closeout', issue: args.issue };
     case 'apply': return { skill: 'apply', verdictId: args.verdictId };
+    case 'decide': return { skill: 'decide', decisionId: args.decisionId };
     case 'adjudicate': {
       const { command, ...input } = args;
       return { skill: command, ...input };

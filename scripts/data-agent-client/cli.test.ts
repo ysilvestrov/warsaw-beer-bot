@@ -17,6 +17,7 @@ const USAGE = [
   '  npm run -s data-agent -- adjudicate --issue <n> [--limit <n>] [--after-beer-id <n>]',
   '  npm run -s data-agent -- closeout --issue <n>',
   '  npm run -s data-agent -- apply --verdict <verdictId>',
+  '  npm run -s data-agent -- decide --id <decisionId>   (<YYYY-MM-DD>-pin-<beer_id>)',
   '  npm run -s data-agent -- deployed --contains <commit>   (the full 40-digit lowercase sha)',
   '    exit 0 deployed and settled, 20 not deployed, 21 not proven, 22 deployed but not settled yet',
 ].join('\n');
@@ -29,6 +30,7 @@ test.each([
   [['adjudicate', '--after-beer-id', '0', '--limit', '200', '--issue', '42'], { command: 'adjudicate', issue: 42, limit: 200, afterBeerId: 0 }],
   [['closeout', '--issue', '7'], { command: 'closeout', issue: 7 }],
   [['apply', '--verdict', 'b3a1c0de-0000-4000-8000-000000000001'], { command: 'apply', verdictId: 'b3a1c0de-0000-4000-8000-000000000001' }],
+  [['decide', '--id', '2026-12-05-pin-37895'], { command: 'decide', decisionId: '2026-12-05-pin-37895' }],
   [['deployed', '--contains', 'abcdef0123456789abcdef0123456789abcdef01'], { command: 'deployed', contains: 'abcdef0123456789abcdef0123456789abcdef01' }],
   [['search', '--query', '-- Experimental IPA'], { command: 'search', query: '-- Experimental IPA' }],
   [['search', '--query', '--5 IPA'], { command: 'search', query: '--5 IPA' }],
@@ -46,6 +48,16 @@ test.each([
   [['apply', '--verdict', 'v1', '--force', '1'], 'unknown flag for apply: "--force"'],
   [['apply', '--verdict', 'v1', '--verdict', 'v2'], '--verdict given more than once'],
   [['apply', 'v1'], 'unexpected argument: "v1"'],
+  [['decide'], 'missing required flag: --id'],
+  [['decide', '--id'], '--id needs a value'],
+  [['decide', '--id', ''], '--id must be a decision id <YYYY-MM-DD>-pin-<beer_id>: ""'],
+  [['decide', '--id', '../2026-12-05-pin-1'], '--id must be a decision id <YYYY-MM-DD>-pin-<beer_id>: "../2026-12-05-pin-1"'],
+  [['decide', '--id', '2026-12-05-pin-1.json'], '--id must be a decision id <YYYY-MM-DD>-pin-<beer_id>: "2026-12-05-pin-1.json"'],
+  [['decide', '--id', '2026-12-05-remap-1'], '--id must be a decision id <YYYY-MM-DD>-pin-<beer_id>: "2026-12-05-remap-1"'],
+  [['decide', '--id', '2026-12-05-pin-'], '--id must be a decision id <YYYY-MM-DD>-pin-<beer_id>: "2026-12-05-pin-"'],
+  [['decide', '--id', '2026-12-05-pin-1', '--force', '1'], 'unknown flag for decide: "--force"'],
+  [['decide', '--id', '2026-12-05-pin-1', '--id', '2026-12-05-pin-2'], '--id given more than once'],
+  [['decide', '2026-12-05-pin-1'], 'unexpected argument: "2026-12-05-pin-1"'],
   [['constructor'], 'unknown command: "constructor"'],
   [['x'.repeat(50)], `unknown command: "${'x'.repeat(40)}..."`],
   [['snapshot', '--out', '/tmp/s.db', '--force', '1'], 'unknown flag for snapshot: "--force"'],
@@ -304,6 +316,9 @@ test.each([
   [['adjudicate', '--issue', '42', '--limit', '10'], { skill: 'adjudicate', issue: 42, limit: 10 }, { verdictId: 'v1', issue: 42, nextAfterBeerId: 77 }],
   [['closeout', '--issue', '7'], { skill: 'closeout', issue: 7 }, { issue: 7, remaining: [] }],
   [['apply', '--verdict', 'v1'], { skill: 'apply', verdictId: 'v1' }, { verdictId: 'v1', issue: 7, marked: 2, skipped: [{ beerId: 5, reason: 'issue_moved' }] }],
+  [['decide', '--id', '2026-12-05-pin-37895'], { skill: 'decide', decisionId: '2026-12-05-pin-37895' },
+    { decisionId: '2026-12-05-pin-37895', kind: 'pin', result: 'applied', pin: { kind: 'set', beerId: 37895 },
+      pullRequest: 1040, mergeCommit: '9a8b7c6d'.padEnd(40, 'c'), codeRevision: 'abcdef0123456789abcdef0123456789abcdef01' }],
 ])('%j sends %j and prints the data part unchanged', async (argv, payload, data) => {
   const c = fakeClient(answer([data]));
   const outcome = await runCommand(argv, c.deps);
@@ -338,6 +353,26 @@ test.each([
   expect({ outcome, calls: c.calls }).toEqual({
     outcome: { exitCode, stdout: `{"refused":"${refusal}"}`, stderr: [] },
     calls: [{ skill: 'apply', verdictId: 'v1' }],
+  });
+});
+
+test.each([
+  ['decision_not_merged', 23], ['decision_invalid', 24], ['decision_stale', 25], ['pin_would_not_hold', 26],
+  ['github_unavailable', 27], ['target_unavailable', 28],
+] as [ClientRefusal, number][])('a decide refused as %s prints it as JSON and exits %i', async (refusal, exitCode) => {
+  const c = fakeClient({ state: 'TASK_STATE_REJECTED', message: `refused: ${refusal}`, data: [], files: [], refusal });
+  const outcome = await runCommand(['decide', '--id', '2026-12-05-pin-37895'], c.deps);
+  expect({ outcome, calls: c.calls }).toEqual({
+    outcome: { exitCode, stdout: `{"refused":"${refusal}"}`, stderr: [] },
+    calls: [{ skill: 'decide', decisionId: '2026-12-05-pin-37895' }],
+  });
+});
+
+test('a decide id not of the decision shape is exit 2 with the usage, and nothing is sent', async () => {
+  const c = fakeClient(answer([{}]));
+  const outcome = await runCommand(['decide', '--id', '2026-12-05-pin-1?ref=x'], c.deps);
+  expect({ outcome, calls: c.calls }).toEqual({
+    outcome: { exitCode: 2, stdout: null, stderr: ['--id must be a decision id <YYYY-MM-DD>-pin-<beer_id>: "2026-12-05-pin-1?ref=x"', USAGE] }, calls: [],
   });
 });
 
