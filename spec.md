@@ -2790,7 +2790,7 @@ submit сторінки до backend або паузу між сторінкам
 
 - **Призначення.** Вузький детермінований сервіс біля БД, без LLM, для агента, що чинить
   `orphan-triage` issue ззовні прод-ноди. Виконує лише іменовані операції (skills) `snapshot`,
-  `search`, `adjudicate`, `closeout`, `apply`; список складається лише в `src/data-agent/start.ts`. Довільного
+  `search`, `adjudicate`, `closeout`, `apply`, `decide`; список складається лише в `src/data-agent/start.ts`. Довільного
   SQL і виконання коду викликача немає.
 - **Процес і юніт.** Точка входу `src/data-agent/index.ts` (`dist/data-agent/index.js`), **не**
   частина процесу бота. Юніт `deploy/wbb-data-agent.service`: користувач ОС `wbb-data-agent`,
@@ -2803,11 +2803,11 @@ submit сторінки до backend або паузу між сторінкам
   (`deploy/install-data-agent.sh`, кроки — `docs/data-agent.md` §2; PR, що їх міняє, —
   `[deploy:hold]`). `deploy.sh` після рестарту бота перезапускає встановлений юніт через
   `sudo -n`; збій — попередження, код виходу деплою не змінюється.
-- **БД.** Усе, крім `apply`, працює через `openReadOnlyDb` (`readonly: true`). У `bot.db` пише рівно
-  одна операція — `apply` (стадія 3а): через власний опенер `openWritableDb`
+- **БД.** Усе, крім `apply` і `decide`, працює через `openReadOnlyDb` (`readonly: true`). У `bot.db` пишуть рівно
+  дві операції — `apply` (стадія 3а) і `decide` (рішення за мерджем): через власний опенер `openWritableDb`
   (`src/data-agent/write-db.ts`), який відкривається на один виклик, не виконує міграцій і не міняє
-  `journal_mode`; записує лише наявний `applyVerdicts`. Тест графа імпортів тримає, що опенер
-  досяжний лише з `start.ts` і передається лише в `apply`. Право на хості — POSIX ACL для
+  `journal_mode`; записують лише наявні `applyVerdicts` і `pinMatch`. Тест графа імпортів тримає, що опенер
+  досяжний лише з `start.ts` і передається лише в `apply` і `decide`. Право на хості — POSIX ACL для
   `wbb-data-agent` на три файли (`bot.db`, `bot.db-wal`, `bot.db-shm`) і типовий ACL теки, щоб нові
   `-wal`/`-shm` його успадкували; тека для сервісу незаписна (створити чи видалити файл він не
   може). Ставить і перевіряє це `deploy/install-data-agent.sh`; він відмовляє до будь-якої зміни, якщо
@@ -2824,6 +2824,25 @@ submit сторінки до backend або паузу між сторінкам
   зібраний код; що фікс у ньому є, доводить `deployed` у викликача. Відповідь називає записане
   (`marked`, `rescuedMarked`), уже наявне, кожен пропущений рядок із причиною і `tally` файла —
   `inconclusive` та `already_marked` не пишуться ніколи. Повторний виклик нічого не міняє.
+- **Рішення за мерджем і skill `decide`** (дизайн:
+  `docs/superpowers/specs/2026-12/2026-12-05-agent-decisions-pin-design.md`). Людина приймає рішення
+  мерджем PR, операцію виконує сервіс. Рішення — файл `decisions/<id>.json` (сувора схема
+  `src/domain/decision-file.ts`, `<id>` = `<дата>-pin-<beer_id>`); PR, що додає чи міняє файл у
+  `decisions/`, не міняє нічого іншого (лінтер `npm run decisions:lint` у CI). Каталог на хост не
+  їде: мердж такого PR нічого не деплоїть. `decide` приймає лише `decisionId`, а зміст бере сам із
+  публічного API GitHub без токена, за одним sha голови `refs/heads/main`: файл є, останній коміт
+  файла належить змердженим у `main` PR, кожен із них міняв лише `decisions/`, і вміст дорівнює
+  тому, що приніс найновіший із них (`src/data-agent/merge-proof.ts`). Далі звіряє з поточним
+  станом усе, що називає файл: рядок-сирота той самий (броварня, назва, ABV) і досі без іншого bid,
+  набір написань на кранах той самий, чинної диспозиції немає, власник bid той самий (`set` чи
+  `merged` у той самий запис), а цільове пиво, прочитане з Untappd за bid, має ті самі броварню й
+  назву. Звірки стану повторюються всередині транзакції запису `IMMEDIATE` перед `pinMatch`;
+  розбіжність відкочує все. Відмови: `decision_not_merged`, `decision_invalid`, `decision_stale`,
+  `pin_would_not_hold` (злиття для рядка без лінків кранів не тримається) — кінцеві;
+  `github_unavailable`, `target_unavailable` — «ще не виконано». Журналу немає: «вже виконано»
+  виводиться зі стану, тож **змерджений файл — чинна згода, доки він лежить на `main`**; щоб
+  відкликати, пін знімають руками, а файл видаляють окремим PR. Чи мерджила саме людина, дані
+  GitHub не доводять: це тримає правило «агент не мерджить», як і для «мердж = деплой».
   Сервіс пише в теку стану: денний бюджет, файли вердиктів (0600, 7 днів), зліпки (не більше 10);
   теки, які створює, — 0700, файли — 0600. Файловий маршрут віддає лише звичайний файл, не симлінк.
 - **Оточення.** Власна вузька схема (`src/data-agent/env.ts`, 14 ключів, таблиця з типовими
@@ -2842,7 +2861,8 @@ submit сторінки до backend або паузу між сторінкам
 - **Тексти статусів** задач — лише фіксовані: `started`, `done`, `unknown skill`,
   `skill failed: <id>`, `refused: <причина>` із закритого списку `invalid_input`, `busy`,
   `circuit_open`, `budget_exhausted`, `canary_failed`, `unknown_verdict`, `stale_verdict`,
-  `revision_mismatch`, `db_not_writable`; тексту запиту й повідомлень винятків у
+  `revision_mismatch`, `db_not_writable`, `decision_not_merged`, `decision_invalid`,
+  `decision_stale`, `pin_would_not_hold`, `github_unavailable`, `target_unavailable`; тексту запиту й повідомлень винятків у
   відповіді немає.
 - **Skill `snapshot`.** Будує SQLite-зліпок **конструктивно з allowlist** таблиць і колонок
   (`src/data-agent/snapshot-allowlist.ts`): `beers`, `beer_aliases`, `enrich_failures`, `match_links`,

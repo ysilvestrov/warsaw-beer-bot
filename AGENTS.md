@@ -145,7 +145,27 @@ Leave `review_class` alone while remapping. The class says what kind of defect t
 number says who fixes it. Changing both at once is how a verdict loses its evidence.
 
 The autonomous agent that fixes and decomposes these issues follows `docs/agent/triage-fixer.md`;
-at stage 2 it does not remap rows, it only proposes the split in a comment.
+it applies its own verdicts through the data-agent's `apply` (stage 3a) but does not remap rows, it
+only proposes the split in a comment.
+
+## Decisions by merge: a human decides, automation executes
+
+Design: `docs/superpowers/specs/2026-12/2026-12-05-agent-decisions-pin-design.md`. The owner keeps
+the *decision*, not the typing of commands on the host. Any operation that writes to production on
+an agent's behalf must reference a recorded approval, and the approval is **a merged PR and nothing
+else** — a closed PR, a reaction, a label or a comment is not consent; a comment means "do it
+differently". A curated pin travels as a file `decisions/<id>.json`: the PR that carries it carries
+nothing else, its description names the source beer with every tap spelling and the target beer,
+and after the merge the data-agent service executes it itself (`decide`) once every detail still
+matches the current state. A merged file is standing consent while it is on `main`: to revoke,
+undo the pin and delete the file by a PR of its own. When proposing a new automated operation that
+writes to production, do not say "leave it to a human" — design how it runs against a merged
+approval.
+
+By hand, `npm run pin-match` runs only as the bot's user from the deployed checkout
+(`sudo -n -u warsaw-beer-bot bash -lc "cd /opt/warsaw-beer-bot && npm run pin-match -- …"`): the
+operator cannot read `/etc/warsaw-beer-bot/.env`, so from one's own checkout the command dies in
+`loadEnv`.
 
 ---
 
