@@ -2,14 +2,19 @@
 #
 # A SEPARATE process under its own OS user: if it crashes or never starts, the bot does not notice
 # (no Requires=/PartOf=/BindsTo= in either direction; After= only orders the start).
-# READ-ONLY on the bot's database: ProtectSystem=strict leaves only its StateDirectory writable,
-# ReadOnlyPaths= repeats it for /var/lib/warsaw-beer-bot, and the user owns nothing there.
+# The bot's database: ProtectSystem=strict leaves only its StateDirectory writable, and
+# ReadWritePaths= takes /var/lib/warsaw-beer-bot out of that read-only view. The line only does not
+# FORBID writing: what the service may write there is decided by the files' own rights — POSIX ACLs
+# that deploy/install-data-agent.sh puts on exactly bot.db, bot.db-wal and bot.db-shm (and a default
+# entry on the directory, which itself stays unwritable for this user, who owns nothing there).
+# The directory, never the files: a bind mount of a file would pin its inode and keep serving the
+# old database after a restore replaced bot.db with `mv`.
 # SINGLE INSTANCE: the daily budget in the state directory is correct only while exactly one process
 # uses it — never start a second copy (by hand or under another unit) on /var/lib/wbb-data-agent.
 # Installed once by deploy/install-data-agent.sh; deploy/deploy.sh restarts it after the bot.
 
 [Unit]
-Description=Warsaw Beer Bot data-agent (read-only triage data service)
+Description=Warsaw Beer Bot data-agent (triage data service)
 Wants=network-online.target
 After=network-online.target warsaw-beer-bot.service
 # After a code rollback past the commit that ships the entry point the start is SKIPPED (no failure,
@@ -41,7 +46,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadOnlyPaths=/var/lib/warsaw-beer-bot
+ReadWritePaths=/var/lib/warsaw-beer-bot
 
 [Install]
 WantedBy=multi-user.target

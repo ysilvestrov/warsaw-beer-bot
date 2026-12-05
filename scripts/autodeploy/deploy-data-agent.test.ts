@@ -286,7 +286,7 @@ describe('the wbb-data-agent unit and its sudoers rule', () => {
 
   it('orders itself after the bot without depending on it (no Requires/PartOf/BindsTo either way)', () => {
     expect(unitSection(unit, 'Unit')).toEqual([
-      'Description=Warsaw Beer Bot data-agent (read-only triage data service)',
+      'Description=Warsaw Beer Bot data-agent (triage data service)',
       'Wants=network-online.target',
       'After=network-online.target warsaw-beer-bot.service',
       // After a code rollback past the commit that ships it, the unit is skipped, not failed every 5 s.
@@ -315,7 +315,8 @@ describe('the wbb-data-agent unit and its sudoers rule', () => {
     expect(files.filter((f) => readFileSync(f, 'utf8').includes(old))).toEqual([]);
   });
 
-  it('runs as its own user, read-only outside its state directory', () => {
+  it('runs as its own user; outside its state directory it may write only under the database directory'
+    + ' (the directory, not the files: a file bind mount would pin the inode a restore replaces)', () => {
     const service = unitSection(unit, 'Service');
     expect(service.filter((l) => /^(User|Group|StateDirectory|StateDirectoryMode|NoNewPrivileges|ProtectSystem|ProtectHome|PrivateTmp|ReadOnlyPaths|ReadWritePaths)=/.test(l)))
       .toEqual([
@@ -327,8 +328,16 @@ describe('the wbb-data-agent unit and its sudoers rule', () => {
         'ProtectSystem=strict',
         'ProtectHome=yes',
         'PrivateTmp=yes',
-        'ReadOnlyPaths=/var/lib/warsaw-beer-bot',
+        'ReadWritePaths=/var/lib/warsaw-beer-bot',
       ]);
+  });
+
+  it('names the database directory in exactly one ReadWritePaths= line and has no ReadOnlyPaths= anywhere', () => {
+    const lines = unit.split('\n');
+    expect({
+      readWrite: lines.filter((l) => l.startsWith('ReadWritePaths=')),
+      readOnly: lines.filter((l) => l.startsWith('ReadOnlyPaths=')),
+    }).toEqual({ readWrite: ['ReadWritePaths=/var/lib/warsaw-beer-bot'], readOnly: [] });
   });
 
   it('the sudoers file grants exactly the restart deploy.sh runs, nothing else', () => {

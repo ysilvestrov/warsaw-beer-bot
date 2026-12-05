@@ -207,6 +207,11 @@ sudo -n -u warsaw-beer-bot bash -lc \
   'cd /opt/warsaw-beer-bot && npm run rearm-matcher-bug-orphans -- --apply'
 ```
 
+After `bot.db` is replaced by anything other than `db-snapshot.sh restore` (a Litestream restore
+swapped into place, a hand copy), re-run `sudo bash deploy/install-data-agent.sh`: the data-agent's
+write on the file is an ACL entry whose mask a fresh file does not carry, and until then `apply`
+refuses `db_not_writable` (`docs/data-agent.md` §8).
+
 ## Merge-deploy (unattended deploy of `main`)
 
 Design: `docs/superpowers/specs/2026-09/2026-09-30-merge-deploy-design.md`.
@@ -890,10 +895,14 @@ Re-run step 2 after any merge that changes `deploy/install-host-patching.sh`.
 
 ## Data-agent (`wbb-data-agent`)
 
-The triage fixer's read-only data service: a separate process under its own user
+The triage fixer's data service: a separate process under its own user
 (`wbb-data-agent`), unit `deploy/wbb-data-agent.service`, env file
 `/etc/wbb-data-agent/data-agent.env` (not under `/etc/warsaw-beer-bot/`). Installed once by a
 human with `sudo bash deploy/install-data-agent.sh`, checked with `bash scripts/data-agent-smoke.sh`.
+It reads `bot.db`; its one write (`apply`, verdict markers) goes through POSIX ACLs the install
+script puts on exactly `bot.db`, `bot.db-wal`, `bot.db-shm` (plus a default entry on
+`/var/lib/warsaw-beer-bot`, which itself stays unwritable for the service) and reads back with
+`getfacl`; re-running the script repairs them and restarts the unit when it changed anything.
 `deploy.sh` restarts it after the bot when it is installed; a failed restart is a warning and never
 changes the deploy's exit code. Never run a second instance on `/var/lib/wbb-data-agent`.
 
@@ -969,6 +978,8 @@ sudo -u warsaw-beer-bot litestream restore -config /etc/litestream.yml \
   /var/lib/warsaw-beer-bot/bot.db
 # inspect bot.db.restored, swap into place when satisfied, then:
 sudo systemctl start warsaw-beer-bot
+# the swapped-in file does not carry the data-agent's write; restore it:
+sudo bash deploy/install-data-agent.sh
 ```
 
 ## Editing the prod `.env` safely

@@ -1,7 +1,7 @@
 import { makeTempDirectory } from '../test-temp';
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, readdirSync, copyFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync, readdirSync, copyFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
@@ -163,6 +163,57 @@ describe('db-snapshot.sh restore', () => {
     expect(existsSync(`${live}-wal`)).toBe(false);
     expect(existsSync(`${live}-shm`)).toBe(false);
     expect(existsSync(`${live}.restore-partial`)).toBe(false);
+  });
+
+  // Stage 3a harness: the data-agent writes bot.db through an ACL whose mask is the group bits.
+  it('gives the restored database the mode of the file it replaces (664 stays 664)', () => {
+    const dir = makeTempDirectory('wbb-snap-');
+    const live = join(dir, 'bot.db');
+    plainDb(live, ['new']);
+    chmodSync(live, 0o664);
+    plainDb(join(dir, 'old.db'), ['old']);
+    const pre = join(dir, 's', 'x-rollback-pre.db');
+    expect(snap('snapshot', join(dir, 'old.db'), pre).code).toBe(0);
+    // A snapshot mode no umask can turn into 664, so a restore that kept the copy's own mode fails here.
+    chmodSync(pre, 0o600);
+
+    const r = snap('restore', pre, live);
+
+    expect([r.code, tags(live), statSync(live).mode & 0o777]).toEqual([0, ['old'], 0o664]);
+  });
+
+  it('restores when there is no database to replace yet, with the snapshot\'s own mode', () => {
+    const dir = makeTempDirectory('wbb-snap-');
+    const live = join(dir, 'bot.db');
+    plainDb(join(dir, 'old.db'), ['old']);
+    const pre = join(dir, 's', 'x-rollback-pre.db');
+    expect(snap('snapshot', join(dir, 'old.db'), pre).code).toBe(0);
+    chmodSync(pre, 0o600);
+    expect(existsSync(live)).toBe(false);
+
+    const r = snap('restore', pre, live);
+
+    expect([r.code, r.err, tags(live), statSync(live).mode & 0o777]).toEqual([0, '', ['old'], 0o600]);
+  });
+
+  it('keeps the data-agent\'s ACL write on the restored database: the inherited entry is not masked', () => {
+    const dir = makeTempDirectory('wbb-snap-');
+    const live = join(dir, 'bot.db');
+    plainDb(live, ['new']);
+    // What install-data-agent.sh does, with `nobody` standing in for wbb-data-agent.
+    expect(spawnSync('setfacl', ['-m', 'u:nobody:rw-', live]).status).toBe(0);
+    expect(spawnSync('setfacl', ['-d', '-m', 'u:nobody:rw-', dir]).status).toBe(0);
+    plainDb(join(dir, 'old.db'), ['old']);
+    const pre = join(dir, 's', 'x-rollback-pre.db');
+    expect(snap('snapshot', join(dir, 'old.db'), pre).code).toBe(0);
+    chmodSync(pre, 0o600);
+
+    const r = snap('restore', pre, live);
+
+    expect(r.code).toBe(0);
+    // group::--- is the temp directory's own (0700) default; mask::rw- is what lets the service write.
+    expect(spawnSync('getfacl', ['-cp', live], { encoding: 'utf8' }).stdout)
+      .toBe('user::rw-\nuser:nobody:rw-\ngroup::---\nmask::rw-\nother::r--\n\n');
   });
 
   it('refuses a snapshot whose checksum does not match, leaving the database untouched', () => {

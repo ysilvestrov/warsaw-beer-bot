@@ -7,7 +7,7 @@
 
 | Хто | Що читати |
 |---|---|
-| Власник / оператор хоста | §1, §2 (перше розгортання), §3 (конфігурація), §4 (бюджет), §7 (вердикти вручну), §8 (експлуатація), §9 (обмеження) |
+| Власник / оператор хоста | §1, §2 (перше розгортання), §3 (конфігурація), §4 (бюджет), §7 (вердикти вручну — запасний шлях), §8 (експлуатація), §9 (обмеження) |
 | Автор інструкції агента (`docs/agent/triage-fixer.md`, стадія 2) | §1, §4, §5 (контракт CLI і таблиця рішень), §6 (доказ реплею), §9 |
 
 Терміни, які далі вживаються в одному значенні:
@@ -65,11 +65,48 @@ Cloudflare на окремому хостнеймі.
 | 1 | Змерджити PR і **першим ділом** задеплоїти: `bash deploy/deploy.sh` з основного чекауту | `test -f /opt/warsaw-beer-bot/dist/data-agent/index.js && echo ok` |
 | 2 | З операторського чекауту на тому самому коміті: `sudo bash deploy/install-data-agent.sh`. Перший запуск створює системного користувача `wbb-data-agent` (без дому, `nologin`) і теку `/etc/wbb-data-agent` (root, 0755), потім зупиняється з кодом 1, бо env-файлу ще немає, і друкує, як його створити | `id wbb-data-agent`; `stat -c '%U %a' /etc/wbb-data-agent` → `root 755` |
 | 3 | Створити `/etc/wbb-data-agent/data-agent.env` зі зразка `deploy/data-agent.env.example` (власник `wbb-data-agent`, режим 600) — **саме тут**, не в `/etc/warsaw-beer-bot/`, де `deploy.sh` на кожному деплої переписує власника на користувача бота:<br>`sudo install -m 600 -o wbb-data-agent -g wbb-data-agent deploy/data-agent.env.example /etc/wbb-data-agent/data-agent.env`<br>`sudoedit /etc/wbb-data-agent/data-agent.env` — **обов'язково заповнити** `DATA_AGENT_TOKEN` (`openssl rand -hex 32`) і `DATA_AGENT_PUBLIC_URL` (https, без `/` у кінці): у зразку вони порожні, і без них скрипт встановлення відмовляє (називає ключ, не значення); також три ключі пошуку, скопійовані з `/etc/warsaw-beer-bot/.env` | `stat -c '%U %a' /etc/wbb-data-agent/data-agent.env` → `wbb-data-agent 600` |
-| 4 | Ще раз `sudo bash deploy/install-data-agent.sh`: перевіряє обидва ключі, ставить `/etc/sudoers.d/wbb-data-agent` (через `visudo -cf`, до юніта), юніт, `daemon-reload`, `enable --now` і одразу дивиться `systemctl is-active` (не `active` — рядок `FAIL` з підказкою `systemctl status wbb-data-agent` і код 1). Потім перевірити правило sudoers: `sudo -k; sudo -n -l /usr/bin/systemctl restart wbb-data-agent` | останній рядок перед «next steps» — `systemd: wbb-data-agent is active`; команда `sudo -n -l` друкує шлях команди без запиту пароля |
+| 4 | Ще раз `sudo bash deploy/install-data-agent.sh`: перевіряє обидва ключі, ставить `/etc/sudoers.d/wbb-data-agent` (через `visudo -cf`, до юніта), юніт, право запису на три файли БД (нижче, «Оновлення до стадії 3а»), `daemon-reload`, `enable --now` і одразу дивиться `systemctl is-active` (не `active` — рядок `FAIL` з підказкою `systemctl status wbb-data-agent` і код 1). Потім перевірити правило sudoers: `sudo -k; sudo -n -l /usr/bin/systemctl restart wbb-data-agent` | останній рядок перед «next steps» — `systemd: wbb-data-agent is active`; команда `sudo -n -l` друкує шлях команди без запиту пароля |
 | 5 | Дашборд Cloudflare → наявний тунель → Public Hostname: хост із `DATA_AGENT_PUBLIC_URL` → сервіс `http://127.0.0.1:<DATA_AGENT_PORT>` (типово 3100). Перевірити, що жодна політика Cloudflare Access на всю зону не покриває цей хостнейм | `curl -s <DATA_AGENT_PUBLIC_URL>/healthz` → `{"ok":true,"revision":…,"uptimeSeconds":…}` (а не сторінка входу Access); `revision` — sha коміту, з якого `deploy.sh` зібрав `dist/`, або `null` (§8); `uptimeSeconds` — скільки цілих секунд працює процес |
-| 6 | Як оператор, з чекауту: `bash scripts/data-agent-smoke.sh` — звичайний запуск **нічого не витрачає**. Потім один раз `bash scripts/data-agent-smoke.sh --with-search` (витрачає один слот `search`). За бажанням `--issue <n>` (`closeout` і порожня сторінка `adjudicate`, нічого не витрачають) і `--with-hydrate` разом із `--with-search` (ще один слот); `--adjudicate` — лише свідомо: витрачає бюджет і лишає файл вердиктів, який треба застосувати або викинути (§7) | останній рядок `all checks passed`, код 0 |
+| 6 | Як оператор, з чекауту: `bash scripts/data-agent-smoke.sh --issue <n>` (`<n>` — будь-яке issue `orphan-triage`) — **нічого не витрачає**: `closeout` і порожня сторінка `adjudicate`, чий `applyWritable` — єдина перевірка права запису зсередини юніта. Потім один раз `bash scripts/data-agent-smoke.sh --with-search` (витрачає один слот `search`). За бажанням і `--with-hydrate` разом із `--with-search` (ще один слот); `--adjudicate` — лише свідомо: витрачає бюджет і лишає файл вердиктів, який треба застосувати або викинути (§7) | останній рядок `all checks passed`, код 0 |
 | 7 | У хмарному середовищі `wbb-agent` додати network secret (Bearer = `DATA_AGENT_TOKEN`) рівно на хост із `DATA_AGENT_PUBLIC_URL` | з хмарної сесії `DATA_AGENT_URL=<DATA_AGENT_PUBLIC_URL> npm run -s data-agent -- closeout --issue <n>` — код 0 і один рядок JSON |
 | 8 | Наступний звичайний деплой | у виводі `deploy.sh` немає рядка `WARNING:` про `wbb-data-agent` |
+
+### Оновлення до стадії 3а (право запису для `apply`)
+
+Кроки `[deploy:hold]` для PR, що приносить ACL-грант (юніт з `ReadWritePaths=`, крок grant у
+скрипті встановлення, `db-snapshot.sh`, що зберігає режим). Сервіс уже встановлено (кроки 1–8
+вище пройдено).
+
+| № | Крок | Перевірка |
+|---|---|---|
+| 1 | З операторського чекауту на змердженому коміті: `sudo bash deploy/install-data-agent.sh` | рядки `grant: …` для теки й `bot.db`, далі `grant: verified with getfacl — wbb-data-agent may write N existing database file(s), not the directory` і `systemd: wbb-data-agent was running; enabled and restarted (the unit file or the grant changed in this run)` |
+| 2 | `sudo bash deploy/install-autodeploy.sh` — встановлена копія `/usr/local/bin/wbb-db-snapshot` змінилася (відновлення зберігає режим `bot.db`, §8); поки копія стара, автодеплой чекає й щодня про це каже | `cmp deploy/db-snapshot.sh /usr/local/bin/wbb-db-snapshot && echo same` → `same` |
+| 3 | `bash deploy/deploy.sh` з основного чекауту | у виводі немає рядка `WARNING:` про `wbb-data-agent` |
+| 4 | `bash scripts/data-agent-smoke.sh --issue <n>` | `ok   agent-card` (п'ять skills), `ok   bot-db-grant`, `ok   apply-writable`, останній рядок `all checks passed` |
+
+Що робить крок grant (і кожен повторний запуск скрипта):
+
+- потрібні `setfacl`/`getfacl`; немає — `ERROR … sudo apt-get install acl`, код 1, нічого з цього
+  кроку не змінено (юніт до того вже встановлено, `daemon-reload` ще не було);
+- `bot.db` мусить існувати й бути звичайним файлом (не посиланням); `-wal`/`-shm`, якщо є, — теж;
+  інакше `ERROR`, код 1, нічого не змінено;
+- типовий (default) запис `u:wbb-data-agent:rw-` на теці `/var/lib/warsaw-beer-bot` — `-wal` і
+  `-shm`, які бот створить пізніше, успадковують його; доступовий запис `u:wbb-data-agent:rw-` на
+  `bot.db` і на кожному з `bot.db-wal`, `bot.db-shm`, що існує. Файли названо поіменно: сусідній
+  `bot.db.pre-v22` не чіпається. Відсутній `-wal`/`-shm` — рядок `does not exist; it will inherit from
+  the directory's default ACL`, не помилка;
+- потім читає результат `getfacl -cp`: у теки є `default:user:wbb-data-agent:rw-`, у кожного
+  наявного файла — `user:wbb-data-agent:rw-` і `mask::rw-`, у теки **немає** доступового запису для
+  сервісу з `w`. Розбіжність — `FAIL grant: <шлях> …`, код 1, до `daemon-reload`;
+- коли все вже так — `grant: already in place` і жодного `setfacl`;
+- запущений юніт перезапускається лише тоді, коли цей запуск змінив файл юніта або грант
+  (`ReadWritePaths=` і нові права бачить тільки новий процес); інакше — `nothing changed in this run,
+  so not restarted`.
+
+Тека сервісу не стає записною: створити чи видалити файл у ній він не може, і членства в групі бота
+не дістає. Права власника бота грант не забирає: збій будь-якого кроку лишає бота як був. `ls -l`
+після гранту показує `bot.db` як `-rw-rw-r--+`: середня трійка — це маска ACL, а не право групи
+(`group::r--` у `getfacl` не змінилося).
 
 Що перевіряє smoke-тест (по рядку на перевірку: `ok`, `FAIL <назва>: <причина>` або
 `skip <назва> (<як увімкнути>)` — `skip` не є ні `ok`, ні `FAIL` і на код виходу не впливає; падіння
@@ -77,13 +114,16 @@ Cloudflare на окремому хостнеймі.
 wbb-data-agent` і умова `ConditionPathExists`); рівно один процес data-agent (`pgrep`, будь-який
 користувач); env-файл читається від імені сервісу (`sudo -u wbb-data-agent cat`, токен не
 друкується), ключ, якого немає, звіт називає відсутнім, а не порожнім; `/healthz`; 401 без токена;
-картка агента називає рівно `adjudicate,closeout,search,snapshot`; користувач сервісу читає `bot.db`,
-але не має права запису (`test -w`, не запис); публічна адреса — https і відповідає; зліпок через CLI;
+картка агента називає рівно `adjudicate,apply,closeout,search,snapshot`; `bot-db-grant` — користувач
+сервісу читає `bot.db`, **може** писати `bot.db` і кожен наявний `-wal`/`-shm` і **не може** писати
+теку (`test -w` ззовні юніта, не запис; збій каже перезапустити `sudo bash
+deploy/install-data-agent.sh`); публічна адреса — https і відповідає; зліпок через CLI;
 у зліпку є `beers` і немає `checkins`; `replay:links` відтворює більше нуля лінків. З `--with-search`
 — один `search` збільшує сьогоднішній `used.search` рівно на 1 (кожне число з файлу бюджету спершу
 перевіряється як десяткове, інакше `budget file is not in the expected shape`); з `--with-hydrate` —
 `hydrate` знайденого bid; з `--issue` — `closeout` і порожня сторінка `adjudicate`, яка не змінює файл
-бюджету. Тимчасові файли лишаються в теці, яку він називає наприкінці; він нічого не видаляє, не
+бюджету, і `apply-writable`: її `applyWritable` дорівнює `true` (§5.2) — це погляд самого сервісу
+зсередини простору імен юніта; `false` — `FAIL` з порадою `sudo bash deploy/install-data-agent.sh`. Тимчасові файли лишаються в теці, яку він називає наприкінці; він нічого не видаляє, не
 запускає й не зупиняє юнітів і не друкує токен.
 Якщо користувача `wbb-data-agent` немає, скрипт друкує в stderr `cannot run: user wbb-data-agent does not
 exist — run deploy/install-data-agent.sh first` і виходить з кодом 2. Якщо `sudo -n -u wbb-data-agent true` просить пароль, а stdin не термінал, скрипт друкує в stderr один
@@ -321,7 +361,7 @@ npm run -s data-agent -- <команда> …
   файлової системи: файл БД доступний на запис цьому процесові (`access(W_OK)`), а кожен із
   `<db>-wal` і `<db>-shm` або існує й доступний на запис, або не існує, а тека доступна на запис.
   Перевіряється при кожній відповіді, усередині простору імен юніта (тобто з урахуванням
-  `ReadOnlyPaths=`), без відкриття БД. Його несуть усі три гілки, тож безкоштовна порожня сторінка
+  `ReadWritePaths=` і ACL), без відкриття БД. Його несуть усі три гілки, тож безкоштовна порожня сторінка
   (`--after-beer-id` за останнім рядком) доводить права на хості без жодного вердикту. `true` не
   обіцяє запису (БД може бути заблокована, код 11); `false` означає, що `apply` відмовить
   `db_not_writable`. Те саме значення сервіс пише один раз при старті рядком журналу
@@ -596,10 +636,14 @@ commit`. `replay:diff` і `replay:issue-diff` відмовляють порів�
 (файли не підписані, їх можна відредагувати руками); що два різні коміти різняться кодом матчера;
 що код поза `src/` і `scripts/` або файл, ігнорований git, не вплинув на прогін.
 
-## 7. Застосування вердиктів людиною (стадії 1–2)
+## 7. Застосування вердиктів людиною (запасний шлях)
 
-До стадії 3 сервіс вердиктів не застосовує: `apply` ще немає. Файл, який лишив `adjudicate`,
-застосовує людина наявною командою.
+На стадіях 1–2 це був єдиний шлях. Зі стадії 3а файл, який лишив `adjudicate`, застосовує сам
+сервіс (`apply --verdict <verdictId>`, §5.2). Ця ручна процедура лишається **запасною** — коли
+`apply` недоступний: сервіс відповідає `db_not_writable` (код 19: гранту немає чи його зламано —
+наприклад, після заміни `bot.db`, §8; виправлення — `sudo bash deploy/install-data-agent.sh`), або
+сервіс старший за `apply` (код 1, `unknown skill`). Тоді вердикти йдуть людині, як на стадії 2, і
+застосовуються так:
 
 - Файл: `<тека стану>/verdicts/<verdictId>.json`, на хості
   `/var/lib/wbb-data-agent/verdicts/<verdictId>.json`; режим 0600, власник `wbb-data-agent`, тека
@@ -669,8 +713,8 @@ wbb-data-agent`, лише якщо юніт встановлено (`systemctl c
 порадою `journalctl -u wbb-data-agent -n 50`; код виходу деплою не змінюється. Автодеплой викликає
 той самий `deploy.sh`. Деплой не ставить юніт і `sudoers` наново: PR, що міняє
 `deploy/wbb-data-agent.service` або `deploy/sudoers.d/wbb-data-agent`, іде з `[deploy:hold]`, а людина
-повторює `sudo bash deploy/install-data-agent.sh` (запущений юніт він лише вмикає — змінений юніт
-діє з наступного рестарту). Контролер образу й release control plane data-agent не знають.
+повторює `sudo bash deploy/install-data-agent.sh` (запущений юніт він вмикає й перезапускає, лише
+якщо цей запуск змінив файл юніта або грант). Контролер образу й release control plane data-agent не знають.
 
 **Відкат коду.** Старіший `deploy.sh` кроку data-agent не має: процес у пам'яті лишається на
 новішому коді до наступного рестарту. Після відкату за коміт, що приніс `dist/data-agent/`, старт
@@ -683,6 +727,15 @@ wbb-data-agent`, лише якщо юніт встановлено (`systemctl c
 підмінено через `mv`) і до рестарту data-agent `apply` пише у відновлену БД, а `adjudicate` і
 `closeout` ще читають стару, вже відв'язану: вони можуть бачити різні бази. Звірки рядків роблять сам
 запис безпечним, але маркера, записаного так, `closeout` не побачить до рестарту.
+
+**Право запису після заміни `bot.db`.** Запис сервісу в `bot.db` — це ACL-запис, чия маска
+показується як біти групи. `db-snapshot.sh restore` (відкат автодеплою) дає відновленому файлу режим
+файла, який він замінює (`chmod --reference`), тож маска лишається `rw-`; файла, який замінювати
+нічим, він не має — тоді режим зліпка. Будь-яка інша заміна — `litestream restore` з обміном
+файлів, ручна копія — дає файл без потрібної маски або без запису взагалі, і `apply` відповідає
+`db_not_writable`, доки людина не перезапустить `sudo bash deploy/install-data-agent.sh` (він же
+перезапустить юніт, і `adjudicate`/`closeout` побачать нову БД). Перевірка — `applyWritable` на
+порожній сторінці (`bash scripts/data-agent-smoke.sh --issue <n>`).
 
 **Хмарний гейт** (`scripts/cloud-agent/`; на хості бота не запускається: `setup.sh` відмовляє, якщо є
 `/etc/wbb-data-agent` чи `/opt/warsaw-beer-bot`). `bash scripts/cloud-agent/gate.sh [--only
@@ -717,21 +770,29 @@ test|typecheck|build]`; останній рядок stdout — `GATE: PASS` аб
 - **Один екземпляр** smoke-тест перевіряє `pgrep` за аргументами: запуск із чекауту теж
   рахується, і тоді перевірка падає, навіть якщо він нешкідливий.
 - **`sudoers`** називає оператора `ysi`, як і сусідні файли; інший оператор — правка файлу.
+- **Грант — межа коду, не ОС.** Після `install-data-agent.sh` процес сервісу може виконати будь-який
+  SQL у `bot.db`, `bot.db-wal`, `bot.db-shm`: «лише маркери вердикту» тримає код `apply`, а не права
+  файлів. Токен сам по собі досягає лише зареєстрованих skills, тобто з записів — лише `apply`;
+  зламаний процес сервісу (Express і A2A SDK дивляться в інтернет) досягає всієї БД.
+- **Нові файли в теці БД успадковують запис для сервісу.** Типовий ACL теки діє на будь-який файл,
+  створений у ній: файл, створений з режимом 664 (наприклад ручна копія `bot.db`), сервіс може
+  писати. З режимом 644 маска `r--` — не може. Створити чи видалити файл у теці сервіс не може.
 
 **Перевірити на хості** (жоден тест цього не покриває). Чотири невідомі, які видно лише на хості:
 
 1. старт data-agent при зупиненому боті, коли бот уже зробив checkpoint і прибрав `-wal`/`-shm`:
    читач без права запису в теку може не відкрити БД;
-2. доступ лише на читання до WAL-БД усередині простору імен юніта (`ProtectSystem=strict`,
-   `ReadOnlyPaths`): яку помилку дає `-shm` там (`EROFS` чи `EACCES`) і чи читається БД узагалі;
+2. запис `apply` усередині простору імен юніта (`ProtectSystem=strict`, `ReadWritePaths=` на
+   теці, ACL на файлах): що `applyWritable` дорівнює `true` і що перший справжній `apply`
+   записує (smoke-тест бачить лише перше);
 3. що `sudo -n systemctl restart wbb-data-agent` збігається з правилом через `secure_path`
    (`/usr/bin/systemctl`) — крок 4 §2 перевіряє це `sudo -n -l`;
 4. що на новий хостнейм не діє політика Cloudflare Access (крок 5 §2).
 
 Решта, що теж перевіряється лише наживо:
 
-- що юніт читає `/opt/warsaw-beer-bot`, і що всередині свого простору імен він не може писати в
-  `bot.db` (перевірка smoke `test -w` дивиться лише права файлу ззовні юніта); що не-власник
+- що юніт читає `/opt/warsaw-beer-bot`; що всередині свого простору імен він не може створити файл
+  у теці БД (перевірка smoke `test -w` теки дивиться лише права ззовні юніта); що не-власник
   відкриває живу WAL-БД лише на читання, поки бот працює, перевірено поза юнітом;
 - рестарт бота, поки data-agent працює (буває на кожному деплої, не скриптовано);
 - прапорці `useradd` на цьому дистрибутиві; `visudo -cf` і перейменування в справжньому
@@ -739,4 +800,7 @@ test|typecheck|build]`; останній рядок stdout — `GATE: PASS` аб
 - усе, що smoke-тест робить наживо: тунель, CLI проти публічної адреси, `sqlite3` на зліпку, файл
   бюджету, режим файлу вердиктів;
 - що `npm run adjudicate -- --apply` з `/opt/warsaw-beer-bot` від користувача бота приймає
-  скопійований файл вердиктів сервісу (§7).
+  скопійований файл вердиктів сервісу (§7, запасний шлях);
+- що `setfacl` на справжній `/var/lib/warsaw-beer-bot` (файлова система хоста з ACL) дає те саме,
+  що в тестах на тимчасовій теці, — рядок `grant: verified with getfacl` кроку 1 «Оновлення до
+  стадії 3а».

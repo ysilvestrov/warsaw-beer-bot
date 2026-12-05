@@ -19,12 +19,24 @@
 #      then renamed into place; also when the content matches but owner/mode is not root 0440) — before
 #      the unit, so deploy.sh never meets the unit without its rule;
 #   5. installs /etc/systemd/system/wbb-data-agent.service;
-#   6. systemctl daemon-reload; systemctl enable --now wbb-data-agent; then one `systemctl is-active`:
-#      not active -> FAIL line with the `systemctl status` hint, exit 1;
-#   7. prints the next steps (tunnel hostname, then scripts/data-agent-smoke.sh, then once with --with-search).
+#   6. grant (plan docs/superpowers/plans/2026-12/2026-12-05-triage-fixer-stage3a-harness.md, Task 1):
+#      POSIX ACLs that let the service write exactly bot.db, bot.db-wal and bot.db-shm in
+#      /var/lib/warsaw-beer-bot — a default entry on the directory (new -wal/-shm inherit it) and an
+#      access entry on each of the three that exists. The directory itself never becomes writable for
+#      the service (it cannot create or delete a file there), the service joins no group of the bot's,
+#      and the files are named one by one (bot.db.pre-v22 lives in the same directory). Needs
+#      setfacl/getfacl (package acl); refuses a bot.db that is missing or not a regular file. Then
+#      reads the result back with getfacl and FAILs naming the path on any difference. A failure here
+#      leaves the bot with its owner's rights: nothing of the bot's is taken away;
+#   7. systemctl daemon-reload; systemctl enable --now wbb-data-agent — or, when it was already running
+#      and the unit file or the grant changed in this run, enable + restart (ReadWritePaths= and the
+#      file rights reach only a new process); then one `systemctl is-active`: not active -> FAIL line
+#      with the `systemctl status` hint, exit 1;
+#   8. prints the next steps (tunnel hostname, then scripts/data-agent-smoke.sh --issue <n>, then once with --with-search).
 # Deletes nothing. Never starts a second instance: enable --now on the one unit.
 #
-# WBB_HOST_ROOT is for tests only: every path is taken under it; then no root, no -o root.
+# WBB_HOST_ROOT is for tests only: every path is taken under it; then no root, no -o root, and the
+# ACL names the user in WBB_GRANT_USER (the test's stand-in, e.g. nobody) instead of wbb-data-agent.
 set -euo pipefail
 
 R="${WBB_HOST_ROOT:-}"
@@ -76,13 +88,19 @@ UNIT_FILE=/etc/systemd/system/wbb-data-agent.service
 SUDOERS=/etc/sudoers.d/wbb-data-agent
 # sudo skips files in /etc/sudoers.d whose names contain a '.', so a half-checked copy is never live.
 SUDOERS_NEW=/etc/sudoers.d/.wbb-data-agent.new
+DB_DIR=/var/lib/warsaw-beer-bot
+DB=$DB_DIR/bot.db
 if [ -n "$R" ]; then
   OWNER=()
   VISUDO=visudo
+  GRANT_USER=${WBB_GRANT_USER:-$SVC_USER}
 else
   OWNER=(-o root -g root)
   VISUDO=/usr/sbin/visudo
+  GRANT_USER=$SVC_USER
 fi
+UNIT_CHANGED=0
+GRANT_CHANGED=0
 
 # 1. The code it runs must already be deployed.
 if [ ! -f "$R$ENTRY" ]; then
@@ -216,16 +234,108 @@ if [ -f "$R$UNIT_FILE" ] && [ ! -L "$R$UNIT_FILE" ] && cmp -s deploy/wbb-data-ag
   echo "unit: $UNIT_FILE already up to date"
 else
   install -m 0644 "${OWNER[@]}" deploy/wbb-data-agent.service "$R$UNIT_FILE"
+  UNIT_CHANGED=1
   echo "unit: installed $UNIT_FILE"
 fi
 
-# 6. Load and start it. enable --now leaves a running unit as it is: a changed unit file takes effect
-# on the next deploy (deploy.sh restarts it) or `sudo systemctl restart wbb-data-agent`.
+# 6. The grant: write on the three database files, through ACLs, never through the directory.
+# The ACL text of a path ("" when getfacl fails). -c drops the header, -p keeps absolute names.
+acl_of() { getfacl -cp "$1" 2>/dev/null || true; }
+# A line of ACL text ($1) equal to $2 exactly. A restricted entry reads `user:X:rw-<TAB>#effective:r--`
+# and so does not match: the mask is checked through that, too.
+acl_has() { local line; while IFS= read -r line; do [ "$line" = "$2" ] && return 0; done <<< "$1"; return 1; }
+dir_default_ok() { acl_has "$(acl_of "$R$DB_DIR")" "default:user:$GRANT_USER:rw-"; }
+file_access_ok() {
+  local acl
+  acl=$(acl_of "$1")
+  acl_has "$acl" "user:$GRANT_USER:rw-" && acl_has "$acl" "mask::rw-"
+}
+# Whether the service has an access entry with w on the directory itself (it must not).
+dir_writable_entry() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in "user:$GRANT_USER:"?w*) return 0 ;; esac
+  done <<< "$(acl_of "$R$DB_DIR")"
+  return 1
+}
+if ! command -v setfacl > /dev/null 2>&1 || ! command -v getfacl > /dev/null 2>&1; then
+  echo "ERROR: setfacl/getfacl not found — install them: sudo apt-get install acl, then re-run. The grant was not made." >&2
+  exit 1
+fi
+if [ -L "$R$DB_DIR" ] || [ ! -d "$R$DB_DIR" ]; then
+  echo "ERROR: $DB_DIR is not a directory (missing, a symlink or something else) — the bot's deploy creates it. The grant was not made." >&2
+  exit 1
+fi
+if [ -L "$R$DB" ] || [ ! -f "$R$DB" ]; then
+  echo "ERROR: $DB is missing or not a regular file (a symlink or something else) — the bot creates it on its first start. The grant was not made." >&2
+  exit 1
+fi
+SIDE_FILES=()
+for f in "$DB-wal" "$DB-shm"; do
+  if [ -L "$R$f" ] || { [ -e "$R$f" ] && [ ! -f "$R$f" ]; }; then
+    echo "ERROR: $f is not a regular file (a symlink or something else) — the grant was not made." >&2
+    exit 1
+  fi
+  if [ -f "$R$f" ]; then SIDE_FILES+=("$f"); fi
+done
+grant_in_place() {
+  local f
+  dir_default_ok || return 1
+  for f in "$DB" "${SIDE_FILES[@]}"; do file_access_ok "$R$f" || return 1; done
+}
+if grant_in_place; then
+  echo "grant: already in place"
+else
+  if dir_default_ok; then
+    echo "grant: $DB_DIR — default ACL already in place"
+  else
+    setfacl -d -m "u:$GRANT_USER:rw-" "$R$DB_DIR"
+    echo "grant: $DB_DIR — default ACL set (files created in it inherit user:$GRANT_USER:rw-)"
+  fi
+  for f in "$DB" "${SIDE_FILES[@]}"; do
+    if file_access_ok "$R$f"; then
+      echo "grant: $f — already in place"
+    else
+      setfacl -m "u:$GRANT_USER:rw-" "$R$f"
+      echo "grant: $f — set user:$GRANT_USER:rw-"
+    fi
+  done
+  GRANT_CHANGED=1
+fi
+for f in "$DB-wal" "$DB-shm"; do
+  if [ ! -e "$R$f" ]; then echo "grant: $f — does not exist; it will inherit from the directory's default ACL"; fi
+done
+# Read back, never assumed.
+grant_failed=0
+if ! dir_default_ok; then
+  echo "FAIL grant: $DB_DIR has no default:user:$GRANT_USER:rw- (getfacl -cp $DB_DIR)" >&2
+  grant_failed=1
+fi
+if dir_writable_entry; then
+  echo "FAIL grant: $DB_DIR gives $GRANT_USER write on the directory itself — it could create or delete files there; remove it: sudo setfacl -x u:$GRANT_USER $DB_DIR" >&2
+  grant_failed=1
+fi
+for f in "$DB" "${SIDE_FILES[@]}"; do
+  if ! file_access_ok "$R$f"; then
+    echo "FAIL grant: $f lacks user:$GRANT_USER:rw- with mask::rw- (getfacl -cp $f)" >&2
+    grant_failed=1
+  fi
+done
+if [ "$grant_failed" = 1 ]; then exit 1; fi
+echo "grant: verified with getfacl — $GRANT_USER may write $((1 + ${#SIDE_FILES[@]})) existing database file(s), not the directory"
+
+# 7. Load and start it. A running unit is restarted only when this run changed its unit file or the
+# grant: ReadWritePaths= and new file rights apply to a new process only.
 systemctl daemon-reload
 echo "systemd: daemon-reload done"
 if systemctl is-active --quiet "$UNIT"; then
   systemctl enable "$UNIT"
-  echo "systemd: $UNIT was already running; enabled (a changed unit applies on its next restart)"
+  if [ "$UNIT_CHANGED" = 1 ] || [ "$GRANT_CHANGED" = 1 ]; then
+    systemctl restart "$UNIT"
+    echo "systemd: $UNIT was running; enabled and restarted (the unit file or the grant changed in this run)"
+  else
+    echo "systemd: $UNIT was already running; enabled; nothing changed in this run, so not restarted"
+  fi
 else
   systemctl enable --now "$UNIT"
   echo "systemd: $UNIT enabled and started"
@@ -240,12 +350,13 @@ else
   exit 1
 fi
 
-# 7. What the human does next.
+# 8. What the human does next.
 cat <<EOF
 
 == next steps ==
 1. Cloudflare dashboard -> the existing tunnel -> Public Hostname: the host of DATA_AGENT_PUBLIC_URL
    -> service http://127.0.0.1:$port
-2. As the operator, from this checkout:  bash scripts/data-agent-smoke.sh
+2. As the operator, from this checkout:  bash scripts/data-agent-smoke.sh --issue <n>
+   (<n>: any orphan-triage issue; spends nothing; its apply-writable line is the grant seen from inside the unit)
 3. Then once:  bash scripts/data-agent-smoke.sh --with-search   (spends one search slot)
 EOF

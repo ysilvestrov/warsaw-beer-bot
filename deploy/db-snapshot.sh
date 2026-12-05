@@ -136,6 +136,11 @@ cmd_restore() {
   [ "$want" = "$got" ] || die "checksum mismatch for $snap: want $want, got $got"
   tmp="$db.restore-partial"
   cp "$snap" "$tmp"
+  # The replaced file's mode goes with it. The data-agent's write on bot.db is a POSIX ACL entry whose
+  # mask shows as the group bits: a fresh copy is created with the snapshot's mode, its inherited ACL
+  # masked to r--, and `apply` would refuse db_not_writable after every restore. With an ACL present,
+  # chmod sets the mask, so copying the old mode restores rw- (plan 2026-12-05 stage 3a harness).
+  if [ -e "$db" ]; then chmod --reference="$db" "$tmp"; fi
   mv -f "$tmp" "$db"
   rm -f "$db-wal" "$db-shm"
   echo "restored $db from $snap"

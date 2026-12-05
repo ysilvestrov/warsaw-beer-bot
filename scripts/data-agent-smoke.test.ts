@@ -10,6 +10,9 @@ import { join, resolve } from 'node:path';
  * fixture host root (WBB_HOST_ROOT): which lines it prints, its exit code, that one failing check
  * does not stop the rest, that the token reaches the CLI only through the environment and never
  * the output, that it asks systemctl nothing but is-active, and that a plain run spends nothing.
+ * The bot-db-grant check reads REAL file modes through the sudo stub (which runs the command as the
+ * test's own user): the fixture's database directory is 0555 during a run — the service must not be
+ * able to write it — and goes back to 0755 right after, so the temp root can be cleaned up.
  */
 const SCRIPT = resolve(__dirname, 'data-agent-smoke.sh');
 const TOKEN = 'f'.repeat(64);
@@ -23,7 +26,13 @@ function executable(path: string, body: string): void {
 
 interface Rig { root: string; bin: string; tmp: string; log: string }
 
-function rig(envText: string = ENV_TEXT): Rig {
+const DB_DIR = 'var/lib/warsaw-beer-bot';
+const FIVE_SKILLS = '{"skills":[{"id":"snapshot"},{"id":"search"},{"id":"closeout"},{"id":"adjudicate"},{"id":"apply"}]}';
+
+/** Modes of the fixture's database files; `wal`/`shm` absent = the file does not exist. */
+interface DbFiles { botDb?: number; wal?: number; shm?: number; dirWritable?: boolean }
+
+function rig(envText: string = ENV_TEXT, files: DbFiles = {}): Rig {
   const root = makeTempDirectory('wbb-smoke-root-');
   const bin = makeTempDirectory('wbb-smoke-bin-');
   const tmp = makeTempDirectory('wbb-smoke-tmp-');
@@ -31,9 +40,16 @@ function rig(envText: string = ENV_TEXT): Rig {
   writeFileSync(log, '');
   mkdirSync(join(root, 'etc/wbb-data-agent'), { recursive: true });
   writeFileSync(join(root, 'etc/wbb-data-agent/data-agent.env'), envText);
-  mkdirSync(join(root, 'var/lib/warsaw-beer-bot'), { recursive: true });
-  writeFileSync(join(root, 'var/lib/warsaw-beer-bot/bot.db'), 'db');
-  chmodSync(join(root, 'var/lib/warsaw-beer-bot/bot.db'), 0o444);
+  mkdirSync(join(root, DB_DIR), { recursive: true });
+  const dbFile = (name: string, mode: number) => {
+    writeFileSync(join(root, DB_DIR, name), name);
+    chmodSync(join(root, DB_DIR, name), mode);
+  };
+  // What the grant gives the service: write on the files (here: the owner's own w), not on the directory.
+  dbFile('bot.db', files.botDb ?? 0o644);
+  if (files.wal !== undefined) dbFile('bot.db-wal', files.wal);
+  if (files.shm !== undefined) dbFile('bot.db-shm', files.shm);
+  chmodSync(join(root, DB_DIR), files.dirWritable ? 0o755 : 0o555);
   mkdirSync(join(root, 'var/lib/wbb-data-agent/verdicts'), { recursive: true });
 
   executable(join(bin, 'systemctl'), 'echo "systemctl $*" >> "$CALL_LOG"\nexit "$UNIT_ACTIVE_EXIT"');
@@ -57,7 +73,7 @@ function rig(envText: string = ENV_TEXT): Rig {
     `      ${PUBLIC}/healthz) echo -n 200 ;;`,
     '      *) echo -n 000 ;;',
     '    esac ;;',
-    '  *) echo \'{"skills":[{"id":"snapshot"},{"id":"search"},{"id":"closeout"},{"id":"adjudicate"}]}\' ;;',
+    '  *) echo "$CARD" ;;',
     'esac',
   ].join('\n'));
   executable(join(bin, 'npm'), [
@@ -76,7 +92,9 @@ function rig(envText: string = ENV_TEXT): Rig {
     '  "data-agent closeout") echo \'{"issue":42}\' ;;',
     '  "data-agent adjudicate")',
     '    case " $* " in',
-    '      *" --after-beer-id 999999999 "*) echo \'{"rowsTotal":0,"verdictId":null}\' ;;',
+    '      *" --after-beer-id 999999999 "*)',
+    '        [ "$EMPTY_PAGE_FAILS" = 1 ] && { echo \'{"refused":"busy"}\'; exit 11; }',
+    '        printf \'{"rowsTotal":0,"verdictId":null,"applyWritable":%s}\' "$APPLY_WRITABLE" ;;',
     '      *) echo x > "$state/verdicts/v-1.json"; chmod 600 "$state/verdicts/v-1.json"; echo \'{"rowsTotal":3,"verdictId":"v-1"}\' ;;',
     '    esac ;;',
     '  "replay:links --snapshot") echo \'{"counts":{"replayed":12}}\' ;;',
@@ -85,7 +103,7 @@ function rig(envText: string = ENV_TEXT): Rig {
   return { root, bin, tmp, log };
 }
 
-interface SmokeStub { localHealthz?: string; searchStep?: number | 'bad'; unitActive?: boolean; sudoNeedsPassword?: boolean; userMissing?: boolean; terminal?: boolean; script?: string }
+interface SmokeStub { localHealthz?: string; searchStep?: number | 'bad'; unitActive?: boolean; sudoNeedsPassword?: boolean; userMissing?: boolean; terminal?: boolean; script?: string; card?: string; applyWritable?: string; emptyPageFails?: boolean }
 
 function smoke(r: Rig, args: string[] = [], stub: SmokeStub = {}) {
   if (stub.terminal) writeFileSync(join(r.root, '.stdin-tty'), '');
@@ -103,11 +121,15 @@ function smoke(r: Rig, args: string[] = [], stub: SmokeStub = {}) {
       SEARCH_STEP: String(stub.searchStep ?? 1),
       ID_EXIT: stub.userMissing ? '1' : '0',
       SUDO_NEEDS_PASSWORD: stub.sudoNeedsPassword ? '1' : '0',
+      CARD: stub.card ?? FIVE_SKILLS,
+      APPLY_WRITABLE: stub.applyWritable ?? 'true',
+      EMPTY_PAGE_FAILS: stub.emptyPageFails ? '1' : '0',
       // The operator's own shell may carry these; the stubs must see only what the script sets.
       DATA_AGENT_URL: '',
       DATA_AGENT_TOKEN: '',
     },
   });
+  chmodSync(join(r.root, DB_DIR), 0o755);
   const calls = readFileSync(r.log, 'utf8').split('\n').filter((l) => l !== '');
   return { code: res.status, stdout: res.stdout, stderr: res.stderr, calls };
 }
@@ -126,7 +148,7 @@ const BASE_OK = [
   'ok   healthz',
   'ok   auth-required',
   'ok   agent-card',
-  'ok   bot-db-read-only',
+  'ok   bot-db-grant',
   'ok   public-url',
   'ok   snapshot',
   'ok   snapshot-tables',
@@ -138,9 +160,10 @@ const SKIPPED = {
   hydrate: 'skip hydrate (run with --with-search --with-hydrate; spends one more search slot)',
   closeout: 'skip closeout (run with --issue <n>)',
   empty: 'skip adjudicate-empty (run with --issue <n>; spends nothing)',
+  applyWritable: 'skip apply-writable (run with --issue <n>; spends nothing)',
   adjudicate: 'skip adjudicate (run with --adjudicate --issue <n>; spends budget, leaves a verdict file)',
 };
-const ALL_SKIPPED = [SKIPPED.search, SKIPPED.hydrate, SKIPPED.closeout, SKIPPED.empty, SKIPPED.adjudicate];
+const ALL_SKIPPED = [SKIPPED.search, SKIPPED.hydrate, SKIPPED.closeout, SKIPPED.empty, SKIPPED.applyWritable, SKIPPED.adjudicate];
 
 const lines = (text: string) => text.split('\n').slice(0, -1);
 
@@ -164,6 +187,7 @@ describe('scripts/data-agent-smoke.sh', () => {
       'ok   hydrate',
       'ok   closeout',
       'ok   adjudicate-empty',
+      'ok   apply-writable',
       'note: --adjudicate runs one real adjudicate page for issue #42: it SPENDS search budget and leaves a verdict file a human must apply or discard',
       '     verdict file: /var/lib/wbb-data-agent/verdicts/v-1.json — a human must now apply it or discard it (docs/data-agent.md)',
       'ok   adjudicate',
@@ -238,12 +262,15 @@ describe('scripts/data-agent-smoke.sh', () => {
     const r = rig(`${ENV_TEXT}DATABASE_PATH=/srv/other/bot.db\nDATA_AGENT_STATE_DIR=/srv/agent-state\n`);
     mkdirSync(join(r.root, 'srv/other'), { recursive: true });
     writeFileSync(join(r.root, 'srv/other/bot.db'), 'db');
-    chmodSync(join(r.root, 'srv/other/bot.db'), 0o444);
+    chmodSync(join(r.root, 'srv/other/bot.db'), 0o644);
     mkdirSync(join(r.root, 'srv/agent-state'), { recursive: true });
     const res = smoke(r, ['--issue', '42']);
-    expect(res.calls.filter((c) => c.includes('bot.db') || c.includes('agent-state'))).toEqual([
+    expect(res.calls.filter((c) => c.includes('/srv/'))).toEqual([
       'sudo -u wbb-data-agent test -r /srv/other/bot.db',
       'sudo -u wbb-data-agent test -w /srv/other/bot.db',
+      'sudo -u wbb-data-agent test -e /srv/other/bot.db-wal',
+      'sudo -u wbb-data-agent test -e /srv/other/bot.db-shm',
+      'sudo -u wbb-data-agent test -w /srv/other',
       'sudo -u wbb-data-agent test -e /srv/agent-state/search-budget.json',
       'sudo -u wbb-data-agent test -d /srv/agent-state',
       'sudo -u wbb-data-agent test -x /srv/agent-state',
@@ -259,6 +286,7 @@ describe('scripts/data-agent-smoke.sh', () => {
     const res = smoke(r, ['--issue', '42']);
     expect(lines(res.stdout).filter((l) => l.includes('adjudicate-empty'))).toEqual([
       'FAIL adjudicate-empty: cannot read /srv/unreachable/search-budget.json as wbb-data-agent',
+      'FAIL apply-writable: no empty-page answer to read (adjudicate-empty failed)',
     ]);
   });
 
@@ -364,5 +392,62 @@ describe('scripts/data-agent-smoke.sh', () => {
     const res = smoke(r, [], { script: join(checkout, 'scripts/data-agent-smoke.sh') });
     expect(res.code).toBe(0);
     expect(res.calls.filter((c) => c.startsWith('npm data-agent'))).toEqual([`npm data-agent snapshot url=${PUBLIC} token=match`]);
+  });
+
+  test('a card without apply (a service older than stage 3a) fails agent-card naming both lists', () => {
+    const res = smoke(rig(), [], { card: '{"skills":[{"id":"snapshot"},{"id":"search"},{"id":"closeout"},{"id":"adjudicate"}]}' });
+    expect(res.code).toBe(1);
+    expect(lines(res.stdout)[5]).toBe("FAIL agent-card: the card lists skills 'adjudicate,closeout,search,snapshot', expected 'adjudicate,apply,closeout,search,snapshot'");
+  });
+
+  test('bot-db-grant: with -wal and -shm present it checks writing each of the three files, then that the directory is NOT writable', () => {
+    const res = smoke(rig(ENV_TEXT, { wal: 0o644, shm: 0o644 }));
+    expect(res.code).toBe(0);
+    expect(lines(res.stdout)[6]).toBe('ok   bot-db-grant');
+    expect(res.calls.filter((c) => c.includes('/var/lib/warsaw-beer-bot'))).toEqual([
+      'sudo -u wbb-data-agent test -r /var/lib/warsaw-beer-bot/bot.db',
+      'sudo -u wbb-data-agent test -w /var/lib/warsaw-beer-bot/bot.db',
+      'sudo -u wbb-data-agent test -e /var/lib/warsaw-beer-bot/bot.db-wal',
+      'sudo -u wbb-data-agent test -w /var/lib/warsaw-beer-bot/bot.db-wal',
+      'sudo -u wbb-data-agent test -e /var/lib/warsaw-beer-bot/bot.db-shm',
+      'sudo -u wbb-data-agent test -w /var/lib/warsaw-beer-bot/bot.db-shm',
+      'sudo -u wbb-data-agent test -w /var/lib/warsaw-beer-bot',
+    ]);
+  });
+
+  test.each<[string, DbFiles, string]>([
+    ['bot.db is unreadable', { botDb: 0o000 },
+      'wbb-data-agent cannot even read /var/lib/warsaw-beer-bot/bot.db (or sudo -u wbb-data-agent failed)'],
+    ['bot.db is read-only', { botDb: 0o444 },
+      'wbb-data-agent cannot write /var/lib/warsaw-beer-bot/bot.db — apply would refuse db_not_writable; re-run: sudo bash deploy/install-data-agent.sh'],
+    ['an existing -wal is read-only', { wal: 0o444, shm: 0o644 },
+      'wbb-data-agent cannot write /var/lib/warsaw-beer-bot/bot.db-wal — apply would refuse db_not_writable; re-run: sudo bash deploy/install-data-agent.sh'],
+    ['an existing -shm is read-only', { wal: 0o644, shm: 0o444 },
+      'wbb-data-agent cannot write /var/lib/warsaw-beer-bot/bot.db-shm — apply would refuse db_not_writable; re-run: sudo bash deploy/install-data-agent.sh'],
+    ['the directory is writable', { dirWritable: true },
+      'wbb-data-agent CAN write the directory /var/lib/warsaw-beer-bot — it could create or delete files there; the grant is on the three files only (see getfacl -cp /var/lib/warsaw-beer-bot)'],
+  ])('bot-db-grant fails when %s', (_case, files, reason) => {
+    const res = smoke(rig(ENV_TEXT, files));
+    expect(res.code).toBe(1);
+    expect(lines(res.stdout)[6]).toBe(`FAIL bot-db-grant: ${reason}`);
+  });
+
+  test('applyWritable false on the empty page fails apply-writable with what to re-run; nothing else fails', () => {
+    const res = smoke(rig(), ['--issue', '42'], { applyWritable: 'false' });
+    expect(res.code).toBe(1);
+    expect(lines(res.stdout).filter((l) => l.startsWith('FAIL'))).toEqual([
+      "FAIL apply-writable: the service answered applyWritable 'false', expected true — apply would refuse db_not_writable; "
+        + 're-run: sudo bash deploy/install-data-agent.sh (it grants, verifies and restarts the unit)',
+    ]);
+  });
+
+  test('an empty page that failed leaves apply-writable nothing to read: it says so instead of reading the refusal', () => {
+    const r = rig();
+    const res = smoke(r, ['--issue', '42'], { emptyPageFails: true });
+    expect(res.code).toBe(1);
+    expect(lines(res.stdout).filter((l) => l.startsWith('FAIL'))).toEqual([
+      `FAIL adjudicate-empty: data-agent adjudicate (empty page) failed (see ${join(r.tmp, readdirSync(r.tmp)[0])}/adjudicate-empty.err)`,
+      'FAIL apply-writable: no empty-page answer to read (adjudicate-empty failed)',
+    ]);
   });
 });

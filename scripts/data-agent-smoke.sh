@@ -10,7 +10,7 @@
 # failing check never stops the ones after it.
 #
 # What it never does: start, stop or restart any unit, start a second instance of the service, write
-# to the bot's database (read-only checks only; the write check is `test -w`, not a write), print the
+# to the bot's database (read-only checks only; the write checks are `test -w`, not writes), print the
 # token (it is read from the env file via `sudo -u wbb-data-agent` into a variable and reaches the
 # CLI through the environment, never through a command line), or delete anything: its temporary
 # files stay in the mktemp directory it names at the end.
@@ -18,7 +18,8 @@
 # Spending: a plain run spends NOTHING. --with-search runs one `search` (one search slot from today's
 # budget) and checks the budget moved by exactly 1; --with-hydrate (needs --with-search) hydrates the
 # bid it found (one more slot). --issue <n> adds `closeout` and an empty-page `adjudicate` (spends
-# nothing, which it checks). Only --adjudicate (needs --issue) runs a real `adjudicate` page: it spends budget and
+# nothing, which it checks), whose `applyWritable` is the only check made from inside the unit's own
+# mount namespace that `apply` could write bot.db. Only --adjudicate (needs --issue) runs a real `adjudicate` page: it spends budget and
 # leaves a verdict file that a human must then apply or discard.
 #
 # WBB_HOST_ROOT is for tests only: every host file path is taken under it.
@@ -161,6 +162,7 @@ PUBLIC_URL_FOUND=0
 COUNT=""
 SNAPSHOT=""
 FIRST_BID=""
+EMPTY_PAGE=""
 
 # BEGIN env_lookup — byte-identical in deploy/install-data-agent.sh and scripts/data-agent-smoke.sh
 # (scripts/data-agent-smoke.test.ts compares the two copies; neither script sources the other).
@@ -254,19 +256,30 @@ check_agent_card() {
     REASON="no readable agent card at /.well-known/agent-card.json"
     return 1
   fi
-  [ "$skills" = "adjudicate,closeout,search,snapshot" ] && return 0
-  REASON="the card lists skills '$skills', expected 'adjudicate,closeout,search,snapshot'"
+  [ "$skills" = "adjudicate,apply,closeout,search,snapshot" ] && return 0
+  REASON="the card lists skills '$skills', expected 'adjudicate,apply,closeout,search,snapshot'"
   return 1
 }
 
-check_bot_db_read_only() {
+# The grant deploy/install-data-agent.sh makes, seen from outside the unit (DAC and ACLs only; the
+# unit's own view is the apply-writable check): the service may write bot.db and each of -wal/-shm
+# that exists, and may NOT write the directory (it could create or delete files there).
+check_bot_db_grant() {
+  local f dir=${BOT_DB%/*}
   # The read proves sudo and the path work, so a refused write below means "cannot write", not "sudo failed".
   if ! as_service test -r "$R$BOT_DB"; then
     REASON="$SVC_USER cannot even read $BOT_DB (or sudo -u $SVC_USER failed)"
     return 1
   fi
-  if as_service test -w "$R$BOT_DB"; then
-    REASON="$SVC_USER CAN write $BOT_DB — fix its ownership/mode before anything else"
+  for f in "$BOT_DB" "$BOT_DB-wal" "$BOT_DB-shm"; do
+    if [ "$f" != "$BOT_DB" ] && ! as_service test -e "$R$f"; then continue; fi
+    if ! as_service test -w "$R$f"; then
+      REASON="$SVC_USER cannot write $f — apply would refuse db_not_writable; re-run: sudo bash deploy/install-data-agent.sh"
+      return 1
+    fi
+  done
+  if as_service test -w "$R$dir"; then
+    REASON="$SVC_USER CAN write the directory $dir — it could create or delete files there; the grant is on the three files only (see getfacl -cp $dir)"
     return 1
   fi
   return 0
@@ -366,9 +379,21 @@ check_adjudicate_empty() {
   fi
   rows=$(json_field rowsTotal < "$WORK/adjudicate-empty.out" 2>/dev/null || true)
   if [ "$rows" != 0 ]; then REASON="an empty page answered rowsTotal '${rows}', expected 0"; return 1; fi
+  EMPTY_PAGE=$WORK/adjudicate-empty.out
   if ! after=$(budget_text); then REASON="cannot read $BUDGET_FILE as $SVC_USER after the call"; return 1; fi
   [ "$before" = "$after" ] && return 0
   REASON="an empty page changed $BUDGET_FILE — it must spend nothing"
+  return 1
+}
+
+# The empty page's applyWritable: the service's own access(W_OK) on bot.db, -wal, -shm (or the
+# directory, for one that does not exist), inside the unit — ReadWritePaths= included. Spends nothing.
+check_apply_writable() {
+  local writable
+  if [ -z "$EMPTY_PAGE" ]; then REASON="no empty-page answer to read (adjudicate-empty failed)"; return 1; fi
+  writable=$(json_field applyWritable < "$EMPTY_PAGE" 2>/dev/null || true)
+  [ "$writable" = true ] && return 0
+  REASON="the service answered applyWritable '${writable}', expected true — apply would refuse db_not_writable; re-run: sudo bash deploy/install-data-agent.sh (it grants, verifies and restarts the unit)"
   return 1
 }
 
@@ -395,7 +420,7 @@ check env-file check_env_file
 check healthz check_healthz
 check auth-required check_auth_required
 check agent-card check_agent_card
-check bot-db-read-only check_bot_db_read_only
+check bot-db-grant check_bot_db_grant
 check public-url check_public_url
 check snapshot check_snapshot
 check snapshot-tables check_snapshot_tables
@@ -405,9 +430,11 @@ if [ "$WITH_HYDRATE" -eq 1 ]; then check hydrate check_hydrate; else skip hydrat
 if [ -n "$ISSUE" ]; then
   check closeout check_closeout
   check adjudicate-empty check_adjudicate_empty
+  check apply-writable check_apply_writable
 else
   skip closeout "run with --issue <n>"
   skip adjudicate-empty "run with --issue <n>; spends nothing"
+  skip apply-writable "run with --issue <n>; spends nothing"
 fi
 if [ "$ADJUDICATE" -eq 1 ]; then
   echo "note: --adjudicate runs one real adjudicate page for issue #$ISSUE: it SPENDS search budget and leaves a verdict file a human must apply or discard"
