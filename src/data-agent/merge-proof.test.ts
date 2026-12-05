@@ -166,9 +166,6 @@ describe('proveMerged', () => {
       ['a symlink at that path', { [URL_CONTENT]: { status: 200, body: { type: 'symlink', path: `decisions/${ID}.json`, target: '../src/x.json' } } }, 2],
       ['a symlink followed to another file', { [URL_CONTENT]: { status: 200, body: { type: 'file', path: 'src/x.json', encoding: 'base64', content: base64('{}') } } }, 2],
       ['an empty history', { [URL_HISTORY]: { status: 200, body: [] } }, 3],
-      ['a commit with no PR (pushed to main directly)', { [URL_PULLS]: { status: 200, body: [] } }, 4],
-      ['a PR not into main', { [URL_PULLS]: { status: 200, body: [{ number: 1040, merged_at: '2026-12-05T12:28:37Z', merge_commit_sha: MERGE, base: { ref: 'release' } }] } }, 4],
-      ['a PR not merged', { [URL_PULLS]: { status: 200, body: [{ number: 1040, merged_at: null, merge_commit_sha: null, base: { ref: 'main' } }] } }, 4],
       ['a PR that also changed a file outside decisions/', { [URL_FILES]: { status: 200, body: [{ filename: `decisions/${ID}.json` }, { filename: 'src/a.ts' }] } }, 5],
       ['a PR that moved a code file into decisions/', { [URL_FILES]: { status: 200, body: [{ filename: `decisions/${ID}.json`, previous_filename: 'src/a.json', status: 'renamed' }] } }, 5],
       ['a PR that did not touch this decision file', { [URL_FILES]: { status: 200, body: [{ filename: 'decisions/2026-12-05-pin-1.json' }] } }, 5],
@@ -190,6 +187,20 @@ describe('proveMerged', () => {
   });
 
   describe('github_unavailable', () => {
+    // GitHub may expose the commit → PR association a little after the merge (the ref, the file and
+    // its history are visible first): no merged PR into main is "not provable yet", never the final
+    // refusal that would strand a real approval. A file that reached main without any PR stays "not
+    // executed yet", and the agent's limit of runs bounds it.
+    it.each<[string, Answer]>([
+      ['no PR at all (not associated yet, or pushed to main directly)', { status: 200, body: [] }],
+      ['only a PR into another branch', { status: 200, body: [{ number: 1040, merged_at: '2026-12-05T12:28:37Z', merge_commit_sha: MERGE, base: { ref: 'release' } }] }],
+      ['only a PR not merged', { status: 200, body: [{ number: 1040, merged_at: null, merge_commit_sha: null, base: { ref: 'main' } }] }],
+    ])('the file commit lists no PR merged into main: %s — github_unavailable after four reads', async (_name, answer) => {
+      const t = table({ [URL_PULLS]: answer });
+      expect(await proveMerged(ID, t)).toEqual(UNAVAILABLE);
+      expect(t.calls).toEqual([URL_HEAD, URL_CONTENT, URL_HISTORY, URL_PULLS]);
+    });
+
     const URLS = [URL_HEAD, URL_CONTENT, URL_HISTORY, URL_PULLS, URL_FILES];
     it.each(URLS.flatMap((url, i) => [403, 429, 500].map((status) => [i + 1, status, url] as const)))(
       'step %i answering %i ends the proof there',

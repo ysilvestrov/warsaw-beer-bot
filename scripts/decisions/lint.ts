@@ -3,7 +3,7 @@
  * «Файл рішення»). Merging a PR that adds `decisions/<id>.json` is the human's consent to a write in the
  * production database, so:
  *   (a) every `decisions/*.json` passes the service's own schema, with the id taken from its file name,
- *       and the directory holds nothing else but README.md;
+ *       is a regular file of at most 64 KiB, and the directory holds nothing else but a regular README.md;
  *   (b) with `--base <ref>`: a PR that adds, changes or deletes a decision file changes nothing outside
  *       `decisions/` — consent to a pin must never also be consent to code, or the other way round;
  *   (c) at most one decision file per `beer.id`: a redone decision carries a new date in its name, and a
@@ -22,6 +22,10 @@ import { DECISION_ID_RE, parseDecisionFile } from '../../src/domain/decision-fil
 
 export const DIR = 'decisions';
 const README = `${DIR}/README.md`;
+// A real decision is well under 2 KiB. GitHub's contents API stops sending a file's content above
+// 1 MB, and the service refuses such a file for good (decision_not_merged): a merged approval that
+// could never run. The limit sits far below that.
+const MAX_BYTES = 64 * 1024;
 
 /** Problems of the files in `<root>/decisions/` (empty when all are valid), and how many decision files there are. */
 export function lintDirectory(root: string): { count: number; problems: string[] } {
@@ -42,18 +46,28 @@ export function lintDirectory(root: string): { count: number; problems: string[]
   const fileOfBeer = new Map<number, string>();
   for (const name of names) {
     const path = `${DIR}/${name}`;
-    if (path === README) continue;
+    if (path === README) {
+      // lstat: a directory under this name would hide everything in it from the checks below, a
+      // symlink would point anywhere.
+      if (!lstatSync(join(dir, name)).isFile()) problems.push(`${path}: not a regular file`);
+      continue;
+    }
     const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : null;
     if (id === null || !DECISION_ID_RE.test(id)) {
       problems.push(`${path}: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json and README.md belong in ${DIR}/)`);
       continue;
     }
     // A symlink or a directory under a decision name is never read through.
-    if (!lstatSync(join(dir, name)).isFile()) {
+    const entry = lstatSync(join(dir, name));
+    if (!entry.isFile()) {
       problems.push(`${path}: not a regular file`);
       continue;
     }
     count++;
+    if (entry.size > MAX_BYTES) {
+      problems.push(`${path}: ${entry.size} bytes, more than the ${MAX_BYTES} a decision file may have`);
+      continue;
+    }
     let raw: unknown;
     try {
       raw = JSON.parse(readFileSync(join(dir, name), 'utf8'));

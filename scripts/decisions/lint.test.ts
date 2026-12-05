@@ -6,6 +6,8 @@ import { makeTempDirectory } from '../test-temp';
 import { changedPaths, lint, lintChangedPaths, parseArgs, type Git } from './lint';
 
 const CLI = resolve(__dirname, 'lint.ts');
+// The repository's own tsx: `npx tsx` run from a fixture outside the project asks the registry.
+const TSX = resolve(__dirname, '../../node_modules/.bin/tsx');
 
 // Git without the machine's own configuration: no global or system file, no network.
 const HERMETIC = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
@@ -124,6 +126,39 @@ describe('the decisions directory', () => {
     r.write('decisions/old/x.json', '{}');
     expect(lint({ root: r.dir, base: null, git: r.git }))
       .toEqual({ code: 1, lines: ['decisions/old: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json and README.md belong in decisions/)'] });
+  });
+
+  // A real decision is well under 2 KiB; GitHub's contents API stops sending a file's content above
+  // 1 MB, and the service could then never run a merged one.
+  it('a valid decision padded with whitespace to exactly 64 KiB is ok', () => {
+    const r = repo();
+    const body = decision();
+    r.write(`decisions/${ID}.json`, body + ' '.repeat(65536 - body.length));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 0, lines: ['decisions: 1 file(s) ok'] });
+  });
+
+  it('one byte over 64 KiB is refused, naming the file and its size', () => {
+    const r = repo();
+    const body = decision();
+    r.write(`decisions/${ID}.json`, body + ' '.repeat(65537 - body.length));
+    expect(lint({ root: r.dir, base: null, git: r.git }))
+      .toEqual({ code: 1, lines: [`decisions/${ID}.json: 65537 bytes, more than the 65536 a decision file may have`] });
+  });
+
+  // README.md is skipped by name: a directory under that name would hide everything in it.
+  it('a directory named README.md is refused, and nothing in it is read', () => {
+    const r = repo();
+    rmSync(join(r.dir, 'decisions', 'README.md'));
+    r.write(`decisions/README.md/${ID}.json`, '{}');
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 1, lines: ['decisions/README.md: not a regular file'] });
+  });
+
+  it('a symlink named README.md is refused', () => {
+    const r = repo();
+    r.write('elsewhere.md', '# elsewhere\n');
+    rmSync(join(r.dir, 'decisions', 'README.md'));
+    symlinkSync(join(r.dir, 'elsewhere.md'), join(r.dir, 'decisions', 'README.md'));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 1, lines: ['decisions/README.md: not a regular file'] });
   });
 
   it('a symlink under a decision name is not read through', () => {
@@ -291,7 +326,7 @@ describe('parseArgs', () => {
 
 describe('the command', () => {
   const run = (cwd: string, args: string[]) =>
-    spawnSync('npx', ['tsx', CLI, ...args], { cwd, encoding: 'utf8', env: HERMETIC });
+    spawnSync(TSX, [CLI, ...args], { cwd, encoding: 'utf8', env: HERMETIC });
 
   it('prints the count and exits 0 on a clean PR', () => {
     const r = repo();

@@ -93,6 +93,10 @@ function onlyDecisions(files: unknown, path: string): boolean {
  * the first). A full page may hide more on the next one, which is not read: that is no proof.
  */
 function mergedIntoMain(pulls: unknown): { pullRequest: number; mergeCommit: string }[] {
+  // No PR merged into main: not provable yet, not a refusal. GitHub may expose the commit → PR
+  // association a little after the merge (the ref, the file and its history first); a final answer
+  // here would strand a real approval. A file that reached main without any PR stays "not executed
+  // yet", bounded by the agent's limit of runs.
   if (!Array.isArray(pulls)) return unavailable();
   if (pulls.length >= PER_PAGE) return notMerged();
   const merged = pulls.flatMap((p) => {
@@ -104,7 +108,7 @@ function mergedIntoMain(pulls: unknown): { pullRequest: number; mergeCommit: str
     if (Number.isNaN(at)) return unavailable();
     return [{ at, pullRequest: p.number as number, mergeCommit: sha(p.merge_commit_sha) }];
   });
-  if (merged.length === 0) return notMerged();
+  if (merged.length === 0) return unavailable();
   // A stable sort: of PRs merged at the same instant, the one GitHub listed first stays first.
   return [...merged].sort((a, b) => b.at - a.at).map(({ pullRequest, mergeCommit }) => ({ pullRequest, mergeCommit }));
 }
@@ -141,7 +145,10 @@ async function prove(path: string, fetch: GithubFetch): Promise<MergeProof> {
   if (history.length === 0) return NOT_MERGED;
   const fileCommit = sha(isObject(history[0]) ? history[0].sha : undefined);
 
-  // 4. Every PR merged into main that carries that commit.
+  // 4. Every PR merged into main that carries that commit. Not pinned to `head`: a newer PR for the
+  // file merged between step 1 and this read may sort first, and its blob then differs from the one at
+  // `head` — a refusal, which is right: main no longer says what the captured head said, and the
+  // caller's next attempt binds to the new head.
   const merged = mergedIntoMain((await get(fetch, `${REPO_API}commits/${fileCommit}/pulls?per_page=${PER_PAGE}`)).body);
 
   // 5. Each of them changed nothing outside decisions/ and contains the file: one PR that also carried
@@ -166,7 +173,8 @@ async function prove(path: string, fetch: GithubFetch): Promise<MergeProof> {
 /**
  * The merge proof of decision `id`. Throws, before any request, on an id that is not of the decision
  * shape; every other failure is a refusal: `decision_not_merged` when GitHub answered and the answer is
- * not a merged, decisions-only PR on main; `github_unavailable` when it did not answer usably.
+ * not a merged, decisions-only PR on main; `github_unavailable` when it did not answer usably, or
+ * listed no PR merged into main for the file's commit (the association may not be visible yet).
  */
 export async function proveMerged(id: string, deps: { fetch: GithubFetch }): Promise<MergeProof> {
   const path = decisionPath(id);

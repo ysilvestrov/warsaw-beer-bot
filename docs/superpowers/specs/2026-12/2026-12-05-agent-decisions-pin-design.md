@@ -326,6 +326,9 @@ pin: <результат pinMatch або null>, pullRequest: <n>, mergeCommit: <
     старті; ні — `db_not_writable` ще до `already_applied` чи `decision_stale`;
   - крок 2: 404 на читанні вмісту — `decision_not_merged` лише з `message` рівно `Not Found`; інший
     404 (напр. `No commit found for the ref …`) — `github_unavailable`;
+  - крок 2: `commits/<sha>/pulls` без жодного змердженого в `main` PR — `github_unavailable` («ще не
+    доведено»: GitHub показує зв'язок коміт → PR трохи пізніше за мердж), а не `decision_not_merged`;
+    файл на `main` без PR лишається «ще не виконано» в межах ліміту прогонів агента;
   - крок 7: запис Untappd з порожньою (чи з самих пробілів) броварнею чи назвою — `target_unavailable`,
     а не `decision_stale`.
 - (г) **Межі обв'язки** (`docs/agent/triage-fixer.md`, розділ 10а), які власник відчує:

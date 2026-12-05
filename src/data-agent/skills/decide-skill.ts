@@ -171,7 +171,10 @@ export function decideSkill(deps: {
       const fromState = (state: Exclude<State, { kind: 'ready' } | { kind: 'already_applied' }>): SkillOutcome =>
         (state.kind === 'stale' ? refuse('decision_stale', state.field) : refuse('pin_would_not_hold'));
 
-      // Step 2: the consent.
+      // Step 2: the consent. Proved once, before the Untappd call; the write follows within that call
+      // (at most the gate's timeout), so a revocation merged on main in that window is not seen.
+      // Proving again before the write would cost five more GitHub requests per decision, of the
+      // host's 60 an hour (docs/data-agent.md §9).
       const proof = await deps.prove(decisionId);
       if (!proof.ok) return refuse(proof.reason);
       const answer = (result: DecideAnswer['result'], pin: PinResult | null): SkillOutcome => {
@@ -202,8 +205,12 @@ export function decideSkill(deps: {
       };
       if (!deps.sameDatabase()) return replaced();
 
-      // Steps 4–6 on the read handle.
-      const before = examine(deps.readDb, decision);
+      // Steps 4–6 on the read handle, in ONE read transaction: the row, its links, its disposition and
+      // the owner of the bid from one snapshot. Read in separate statements, a merge pin another
+      // process commits between them would show the orphan still there with no links on it — a final
+      // decision_stale where one snapshot answers already_applied (or ready, rechecked under the lock).
+      const readDb = deps.readDb;
+      const before = readDb.transaction(() => examine(readDb, decision))();
       if (before.kind === 'already_applied') {
         deps.log.info({ decisionId, pullRequest: proof.pullRequest }, 'data-agent: decide found the decision applied already');
         return answer('already_applied', null);

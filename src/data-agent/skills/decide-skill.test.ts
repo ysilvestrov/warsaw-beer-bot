@@ -78,6 +78,8 @@ interface FixtureOpts {
   proof?: (content: unknown) => MergeProof;
   hydrate?: (bids: number[], f: { path: string; ids: Ids }) => Promise<Map<number, HydratedBeer | null>>;
   openWritable?: (path: string) => DB;
+  /** Wraps the service's read handle (to interleave another writer between its reads). */
+  readDb?: (db: DB, f: { path: string; ids: Ids }) => DB;
   logStream?: Writable;
 }
 
@@ -106,8 +108,9 @@ function fixture(opts: FixtureOpts = {}) {
   const decision = (opts.decision ?? setDecision)(ids);
   const decisionId = (opts.decisionId ?? ((i: Ids) => `2026-12-05-pin-${i.orphan}`))(ids);
 
-  const readDb = openReadOnlyDb(path);
-  handles.push(readDb);
+  const opened = openReadOnlyDb(path);
+  handles.push(opened);
+  const readDb = opts.readDb === undefined ? opened : opts.readDb(opened, { path, ids });
   const calls = { prove: [] as string[], hydrate: [] as { cls: BudgetClass; bids: number[] }[], opened: 0 };
   const hydrate = opts.hydrate ?? (async () => new Map([[BID, TARGET]]));
   const gate: UntappdGate = {
@@ -453,6 +456,49 @@ describe('the target as Untappd has it now', () => {
     const before = f.state();
     await expect(f.skill.run({ decisionId: f.decisionId }, ctx)).rejects.toThrow('upstream 502');
     expect({ opened: f.calls.opened, unchanged: f.state() }).toEqual({ opened: 0, unchanged: before });
+  });
+});
+
+describe('the preliminary check reads one snapshot', () => {
+  // Another process applies the same merge pin between the preliminary check's read of the orphan row
+  // and its read of the row's links. Read outside one transaction, the check would see the orphan
+  // still there and no links on it, and answer the final decision_stale; read in one snapshot it sees
+  // the state before the merge, goes on, and the write transaction finds the pin applied.
+  test('a merge pin committed between the reads of the row and of its links: already_applied, not decision_stale', async () => {
+    const LINKS_OF_ROW = 'SELECT ontap_ref, brewery_ref, untappd_beer_id, reviewed_by_user FROM match_links WHERE untappd_beer_id = ?';
+    let interleaved = 0;
+    const f = fixture({
+      canonical: 'owns-bid',
+      decision: (ids) => mergedInto(ids.canonical as number)(ids),
+      readDb: (db, { path, ids }) => {
+        // Once, on the first read of the links, before it runs: then the hook removes itself.
+        const before = new Map<string, () => void>([[LINKS_OF_ROW, () => {
+          before.delete(LINKS_OF_ROW);
+          interleaved += 1;
+          const w = openDb(path);
+          try { w.transaction(() => pinMatch(w, ids.orphan, BID, '2026-12-05T14:59:00.000Z'))(); } finally { w.close(); }
+        }]]);
+        const prepare = (sql: string) => { before.get(sql)?.(); return db.prepare(sql); };
+        // Everything but prepare is the handle's own, bound to it (better-sqlite3 checks `this`).
+        return new Proxy(db, {
+          get: (target, prop) => (prop === 'prepare' ? prepare : Reflect.get(target, prop, target).bind(target)),
+        });
+      },
+    });
+    const outcome = await f.dispatch();
+    expect({ interleaved, outcome, opened: f.calls.opened, hydrate: f.calls.hydrate.length, orphan: rowOf(f, f.ids.orphan) }).toEqual({
+      interleaved: 1,
+      outcome: {
+        kind: 'completed',
+        parts: [{
+          content: { $case: 'data', value: {
+            decisionId: f.decisionId, kind: 'pin', result: 'already_applied', pin: null, pullRequest: PR, mergeCommit: MERGE_COMMIT, codeRevision: REV,
+          } },
+          metadata: undefined, filename: '', mediaType: 'application/json',
+        }],
+      },
+      opened: 1, hydrate: 1, orphan: undefined,
+    });
   });
 });
 
