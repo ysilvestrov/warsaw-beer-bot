@@ -148,7 +148,8 @@ cmd_restore() {
       # A failed copy leaves no snapshot contents behind under the staging name (AI review round 2,
       # finding 13): that one file goes, the live database stays.
       if ! getfacl -cp "$db" | setfacl --set-file=- "$tmp"; then
-        rm -f -- "$tmp"
+        # The diagnostic must come out even when the staged copy cannot be removed either.
+        rm -f -- "$tmp" || echo "db-snapshot: could not remove $tmp either" >&2
         die "could not copy the ACL of $db onto the restored copy; $db was not replaced"
       fi
     else
