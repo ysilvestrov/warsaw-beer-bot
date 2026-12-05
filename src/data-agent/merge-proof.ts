@@ -3,8 +3,8 @@ import { decisionPath } from '../domain/decision-file';
 /**
  * The proof that a decision file was consented to (spec docs/superpowers/specs/2026-12/
  * 2026-12-05-agent-decisions-pin-design.md, «Операція `decide`», step 2): the file is on `main`, the
- * last commit that touched it belongs to a PR merged into `main`, and that PR changed nothing outside
- * `decisions/`. Read through GitHub's public REST API without a token, every read pinned to ONE sha of
+ * last commit that touched it belongs to a PR merged into `main`, and every PR merged into `main` that
+ * carries that commit changed nothing outside `decisions/` and contains the file. Read through GitHub's public REST API without a token, every read pinned to ONE sha of
  * `main` taken by the first request — so the content and the PR that approved it are of the same
  * revision, never a file replaced between two reads of a branch name.
  *
@@ -80,9 +80,13 @@ function onlyDecisions(files: unknown, path: string): boolean {
   return names.every((n) => n.startsWith('decisions/')) && names.includes(path);
 }
 
-/** The PR merged into `main` that brought the commit, the newest by `merged_at` if several did. */
-function mergedIntoMain(pulls: unknown): { pullRequest: number; mergeCommit: string } {
+/**
+ * Every PR merged into `main` that carries the commit, newest by `merged_at` first (the answer names
+ * the first). A full page may hide more on the next one, which is not read: that is no proof.
+ */
+function mergedIntoMain(pulls: unknown): { pullRequest: number; mergeCommit: string }[] {
   if (!Array.isArray(pulls)) return unavailable();
+  if (pulls.length >= PER_PAGE) return notMerged();
   const merged = pulls.flatMap((p) => {
     if (!isObject(p) || !Number.isSafeInteger(p.number) || (p.number as number) <= 0) return unavailable();
     if (p.merged_at !== null && typeof p.merged_at !== 'string') return unavailable();
@@ -93,14 +97,16 @@ function mergedIntoMain(pulls: unknown): { pullRequest: number; mergeCommit: str
     return [{ at, pullRequest: p.number as number, mergeCommit: sha(p.merge_commit_sha) }];
   });
   if (merged.length === 0) return notMerged();
-  const newest = merged.reduce((a, b) => (b.at > a.at ? b : a));
-  return { pullRequest: newest.pullRequest, mergeCommit: newest.mergeCommit };
+  // A stable sort: of PRs merged at the same instant, the one GitHub listed first stays first.
+  return [...merged].sort((a, b) => b.at - a.at).map(({ pullRequest, mergeCommit }) => ({ pullRequest, mergeCommit }));
 }
 
 async function prove(path: string, fetch: GithubFetch): Promise<MergeProof> {
   // 1. The head of main, this instant: every read below is pinned to it.
-  const tip = (await get(fetch, `${REPO_API}commits/main`)).body;
-  const head = sha(isObject(tip) ? tip.sha : undefined);
+  // By its full ref: `commits/main` resolves a name, and a tag called `main` could answer it.
+  const tip = (await get(fetch, `${REPO_API}git/ref/heads/main`)).body;
+  if (!isObject(tip) || tip.ref !== 'refs/heads/main' || !isObject(tip.object) || tip.object.type !== 'commit') return unavailable();
+  const head = sha(tip.object.sha);
 
   // 2. The file at that head.
   const file = await get(fetch, `${REPO_API}contents/${path}?ref=${head}`, [404]);
@@ -111,7 +117,11 @@ async function prove(path: string, fetch: GithubFetch): Promise<MergeProof> {
   // The contents API follows a symlink to a file and answers with the target's path: not this file.
   if (typeof file.body.path !== 'string') return unavailable();
   if (file.body.path !== path) return NOT_MERGED;
-  if (file.body.encoding !== 'base64' || typeof file.body.content !== 'string') return unavailable();
+  if (typeof file.body.encoding !== 'string') return unavailable();
+  // GitHub sends `none` with no content for a file above 1 MB: a final answer, not a failure to answer
+  // — no decision file is that large, and asking again gets the same.
+  if (file.body.encoding !== 'base64') return NOT_MERGED;
+  if (typeof file.body.content !== 'string') return unavailable();
   const content = decodeContent(file.body.content);
 
   // 3. The last commit that touched the file, up to that head.
@@ -120,13 +130,17 @@ async function prove(path: string, fetch: GithubFetch): Promise<MergeProof> {
   if (history.length === 0) return NOT_MERGED;
   const fileCommit = sha(isObject(history[0]) ? history[0].sha : undefined);
 
-  // 4. The PR merged into main that brought that commit.
-  const { pullRequest, mergeCommit } = mergedIntoMain((await get(fetch, `${REPO_API}commits/${fileCommit}/pulls`)).body);
+  // 4. Every PR merged into main that carries that commit.
+  const merged = mergedIntoMain((await get(fetch, `${REPO_API}commits/${fileCommit}/pulls?per_page=${PER_PAGE}`)).body);
 
-  // 5. That PR changed nothing outside decisions/.
-  const files = (await get(fetch, `${REPO_API}pulls/${pullRequest}/files?per_page=${PER_PAGE}`)).body;
-  if (!onlyDecisions(files, path)) return NOT_MERGED;
+  // 5. Each of them changed nothing outside decisions/ and contains the file: one PR that also carried
+  // code would make the merge consent to that code too.
+  for (const { pullRequest } of merged) {
+    const files = (await get(fetch, `${REPO_API}pulls/${pullRequest}/files?per_page=${PER_PAGE}`)).body;
+    if (!onlyDecisions(files, path)) return NOT_MERGED;
+  }
 
+  const [{ pullRequest, mergeCommit }] = merged;
   return { ok: true, content, head, fileCommit, pullRequest, mergeCommit };
 }
 

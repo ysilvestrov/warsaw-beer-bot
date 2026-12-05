@@ -48,6 +48,7 @@ export const REFUSAL_EXIT_CODES: Record<ClientRefusal, number> = {
   decision_stale: 25,
   pin_would_not_hold: 26,
   github_unavailable: 27,
+  target_unavailable: 28,
 };
 
 /**

@@ -7,8 +7,10 @@ export const REFUSAL_REASONS = [
   'unknown_verdict', 'stale_verdict', 'revision_mismatch', 'db_not_writable',
   // `decide`: a decision file that did not reach `main` through a merged decisions-only PR, one that
   // fails the schema, a world that no longer matches the file, a merge that would not hold (no tap
-  // links), and GitHub not answering usably.
+  // links), GitHub not answering usably, and Untappd giving no record of the target bid (retryable: a
+  // temporary gap must not burn the human's approval).
   'decision_not_merged', 'decision_invalid', 'decision_stale', 'pin_would_not_hold', 'github_unavailable',
+  'target_unavailable',
 ] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 

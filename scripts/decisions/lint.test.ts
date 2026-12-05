@@ -108,6 +108,14 @@ describe('the decisions directory', () => {
     writeFileSync(join(dir, 'decisions'), '');
     expect(lint({ root: dir, base: null })).toEqual({ code: 1, lines: ['decisions: cannot be read as a directory'] });
   });
+
+  it('a symlink named decisions is a problem even when it points to a directory of valid decisions', () => {
+    const dir = makeTempDirectory('wbb-decisions-link-');
+    mkdirSync(join(dir, 'elsewhere'));
+    writeFileSync(join(dir, 'elsewhere', `${ID}.json`), decision());
+    symlinkSync(join(dir, 'elsewhere'), join(dir, 'decisions'));
+    expect(lint({ root: dir, base: null })).toEqual({ code: 1, lines: ['decisions: a symlink, not a real directory'] });
+  });
 });
 
 describe('a PR against its base', () => {

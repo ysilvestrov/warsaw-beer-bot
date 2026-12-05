@@ -26,6 +26,9 @@ export function lintDirectory(root: string): { count: number; problems: string[]
   const dir = join(root, DIR);
   let names: string[];
   try {
+    // lstat, not stat: a symlink named `decisions` would make this check read files that live, and
+    // change, elsewhere in the tree.
+    if (lstatSync(dir).isSymbolicLink()) return { count: 0, problems: [`${DIR}: a symlink, not a real directory`] };
     names = readdirSync(dir).sort();
   } catch (e) {
     // No directory at all carries no decision; anything else (a file named `decisions`, no permission) is a problem.

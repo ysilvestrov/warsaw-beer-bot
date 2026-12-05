@@ -35,7 +35,7 @@ export interface DecideAnswer {
  */
 export type StaleField =
   | 'beer.id' | 'beer.brewery' | 'beer.name' | 'beer.abv' | 'links' | 'disposition' | 'outcome'
-  | 'target.bid' | 'target.brewery' | 'target.name';
+  | 'target.brewery' | 'target.name';
 
 /** What the database says about a decision (spec, «Операція `decide`», steps 4–6). */
 type State =
@@ -132,7 +132,8 @@ const matchesOutcome = (pin: PinResult, d: PinDecision): boolean => {
  * its tap links and its disposition as the file names them, and whether the decision is applied
  * already (answered without a write and without Untappd); the owner of the bid (`decision_stale`,
  * `pin_would_not_hold`); the target read from Untappd through the gate, charged to `search`
- * (`decision_stale`, or the gate's own reason). Then, as `apply` does, a database identity check on
+ * (`target_unavailable` when Untappd gives no record of it, `decision_stale` when the record differs,
+ * or the gate's own reason). Then, as `apply` does, a database identity check on
  * both sides of opening one short-lived writable handle, and one IMMEDIATE transaction that repeats
  * the database checks on that handle before the unchanged `pinMatch`: a link the bot attached during
  * the Untappd call would otherwise be pinned without the human having seen it. Any mismatch rolls the
@@ -201,9 +202,10 @@ export function decideSkill(deps: {
         if (err instanceof GateRefused) return refuse(err.reason);
         throw err;
       }
-      // Null: Untappd has no such bid. Absent: no record that could be trusted — no proof either way,
-      // and a doubt is a refusal.
-      if (hydrated === undefined || hydrated === null) return refuse('decision_stale', 'target.bid');
+      // Null: Untappd has no such bid. Absent: no record that could be trusted. Neither proves the
+      // target changed — Untappd may be in a temporary gap — so this is "not executed yet", never the
+      // final `decision_stale` that would burn the human's approval. The agent bounds the retries.
+      if (hydrated === undefined || hydrated === null) return refuse('target_unavailable');
       if (baseNormalize(hydrated.brewery_name) !== baseNormalize(decision.target.brewery)) return refuse('decision_stale', 'target.brewery');
       if (baseNormalize(hydrated.beer_name) !== baseNormalize(decision.target.name)) return refuse('decision_stale', 'target.name');
 

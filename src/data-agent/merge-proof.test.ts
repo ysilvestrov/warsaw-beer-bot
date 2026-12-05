@@ -8,11 +8,14 @@ const FILE_COMMIT = '1f2e3d4c'.padEnd(40, 'b');
 const MERGE = '9a8b7c6d'.padEnd(40, 'c');
 const OLDER_MERGE = '5e5e5e5e'.padEnd(40, 'd');
 
-const URL_HEAD = `${API}commits/main`;
+// The branch by its full ref: `commits/main` resolves a NAME, and a tag called main would answer it.
+const URL_HEAD = `${API}git/ref/heads/main`;
 const URL_CONTENT = `${API}contents/decisions/${ID}.json?ref=${HEAD}`;
 const URL_HISTORY = `${API}commits?path=decisions/${ID}.json&sha=${HEAD}&per_page=1`;
-const URL_PULLS = `${API}commits/${FILE_COMMIT}/pulls`;
+const URL_PULLS = `${API}commits/${FILE_COMMIT}/pulls?per_page=100`;
 const URL_FILES = `${API}pulls/1040/files?per_page=100`;
+const filesOf = (n: number) => `${API}pulls/${n}/files?per_page=100`;
+const ONLY_THIS_FILE: Answer = { status: 200, body: [{ filename: `decisions/${ID}.json`, status: 'added' }] };
 
 const decision = { kind: 'pin', id: ID };
 const base64 = (text: string) => Buffer.from(text, 'utf8').toString('base64');
@@ -21,7 +24,8 @@ type Answer = { status: number; body?: unknown } | 'throw';
 
 // GitHub's answers on the happy path, by URL: a merged PR #1040 into main that added only the file.
 const happy = (): Record<string, Answer> => ({
-  [URL_HEAD]: { status: 200, body: { sha: HEAD } },
+  // Measured 2026-12-05 on this repository.
+  [URL_HEAD]: { status: 200, body: { ref: 'refs/heads/main', object: { type: 'commit', sha: HEAD } } },
   [URL_CONTENT]: {
     status: 200,
     // GitHub wraps the base64 at 60 characters with newlines.
@@ -76,15 +80,42 @@ describe('proveMerged', () => {
     });
   });
 
-  it('of several merged PRs into main, the newest by merged_at', async () => {
+  it('of several merged PRs into main, every one is read, newest first, and the answer names the newest', async () => {
     const t = table({
       [URL_PULLS]: { status: 200, body: [
         { number: 1001, merged_at: '2026-12-01T10:00:00Z', merge_commit_sha: OLDER_MERGE, base: { ref: 'main' } },
         { number: 1040, merged_at: '2026-12-05T12:28:37Z', merge_commit_sha: MERGE, base: { ref: 'main' } },
         { number: 1002, merged_at: '2026-12-03T10:00:00Z', merge_commit_sha: OLDER_MERGE, base: { ref: 'main' } },
       ] },
+      [filesOf(1001)]: ONLY_THIS_FILE,
+      [filesOf(1002)]: ONLY_THIS_FILE,
     });
-    expect(await proveMerged(ID, t)).toMatchObject({ ok: true, pullRequest: 1040, mergeCommit: MERGE });
+    expect(await proveMerged(ID, t)).toEqual({
+      ok: true, content: decision, head: HEAD, fileCommit: FILE_COMMIT, pullRequest: 1040, mergeCommit: MERGE,
+    });
+    expect(t.calls).toEqual([URL_HEAD, URL_CONTENT, URL_HISTORY, URL_PULLS, URL_FILES, filesOf(1002), filesOf(1001)]);
+  });
+
+  describe('two merged PRs bring the file commit, and only the newer one is decisions-only', () => {
+    const twoMerged: Answer = { status: 200, body: [
+      { number: 1040, merged_at: '2026-12-05T12:28:37Z', merge_commit_sha: MERGE, base: { ref: 'main' } },
+      { number: 1001, merged_at: '2026-12-01T10:00:00Z', merge_commit_sha: OLDER_MERGE, base: { ref: 'main' } },
+    ] };
+    it.each<[string, Answer]>([
+      ['the older one also changed code', { status: 200, body: [{ filename: `decisions/${ID}.json` }, { filename: 'src/a.ts' }] }],
+      ['the older one does not contain this decision file', { status: 200, body: [{ filename: 'decisions/2026-12-01-pin-1.json' }] }],
+    ])('%s: decision_not_merged', async (_name, older) => {
+      const t = table({ [URL_PULLS]: twoMerged, [filesOf(1001)]: older });
+      expect(await proveMerged(ID, t)).toEqual(NOT_MERGED);
+      expect(t.calls).toEqual([URL_HEAD, URL_CONTENT, URL_HISTORY, URL_PULLS, URL_FILES, filesOf(1001)]);
+    });
+
+    it('both decisions-only: ok, naming the newer one', async () => {
+      const t = table({ [URL_PULLS]: twoMerged, [filesOf(1001)]: ONLY_THIS_FILE });
+      expect(await proveMerged(ID, t)).toEqual({
+        ok: true, content: decision, head: HEAD, fileCommit: FILE_COMMIT, pullRequest: 1040, mergeCommit: MERGE,
+      });
+    });
   });
 
   it('an open PR beside the merged one is passed over', async () => {
@@ -126,6 +157,8 @@ describe('proveMerged', () => {
       ['a PR that moved a code file into decisions/', { [URL_FILES]: { status: 200, body: [{ filename: `decisions/${ID}.json`, previous_filename: 'src/a.json', status: 'renamed' }] } }, 5],
       ['a PR that did not touch this decision file', { [URL_FILES]: { status: 200, body: [{ filename: 'decisions/2026-12-05-pin-1.json' }] } }, 5],
       ['a PR with no files', { [URL_FILES]: { status: 200, body: [] } }, 5],
+      ['exactly 100 PRs for the file commit (a second page may exist)', { [URL_PULLS]: { status: 200, body: Array.from({ length: 100 }, (_, i) => ({ number: 2000 + i, merged_at: '2026-12-05T12:28:37Z', merge_commit_sha: MERGE, base: { ref: 'main' } })) } }, 4],
+      ['a file not in base64 (GitHub sends "none" above 1 MB)', { [URL_CONTENT]: { status: 200, body: { type: 'file', path: `decisions/${ID}.json`, encoding: 'none', content: '' } } }, 2],
       ['a PR of exactly 100 files (a second page may exist)', { [URL_FILES]: { status: 200, body: Array.from({ length: 100 }, () => ({ filename: `decisions/${ID}.json` })) } }, 5],
     ])('%s', async (_name, over, reads) => {
       const t = table(over);
@@ -164,13 +197,18 @@ describe('proveMerged', () => {
     });
 
     it.each<[string, Record<string, Answer>]>([
-      ['a head sha of 39 characters', { [URL_HEAD]: { status: 200, body: { sha: HEAD.slice(1) } } }],
-      ['an uppercase head sha', { [URL_HEAD]: { status: 200, body: { sha: HEAD.toUpperCase() } } }],
-      ['a head without sha', { [URL_HEAD]: { status: 200, body: {} } }],
-      ['a head that is a list', { [URL_HEAD]: { status: 200, body: [{ sha: HEAD }] } }],
+      ['a head sha of 39 characters', { [URL_HEAD]: { status: 200, body: { ref: 'refs/heads/main', object: { type: 'commit', sha: HEAD.slice(1) } } } }],
+      ['an uppercase head sha', { [URL_HEAD]: { status: 200, body: { ref: 'refs/heads/main', object: { type: 'commit', sha: HEAD.toUpperCase() } } } }],
+      ['a head without sha', { [URL_HEAD]: { status: 200, body: { ref: 'refs/heads/main', object: { type: 'commit' } } } }],
+      ['a head without object', { [URL_HEAD]: { status: 200, body: { ref: 'refs/heads/main', sha: HEAD } } }],
+      ['a head that is a list', { [URL_HEAD]: { status: 200, body: [{ ref: 'refs/heads/main', object: { type: 'commit', sha: HEAD } }] } }],
+      ['a head of another ref (a tag)', { [URL_HEAD]: { status: 200, body: { ref: 'refs/tags/main', object: { type: 'commit', sha: HEAD } } } }],
+      ['a head of a branch whose name only starts the same', { [URL_HEAD]: { status: 200, body: { ref: 'refs/heads/main-old', object: { type: 'commit', sha: HEAD } } } }],
+      ['a head without ref', { [URL_HEAD]: { status: 200, body: { object: { type: 'commit', sha: HEAD } } } }],
+      ['a head that points to a tag object, not a commit', { [URL_HEAD]: { status: 200, body: { ref: 'refs/heads/main', object: { type: 'tag', sha: HEAD } } } }],
       ['a file without type', { [URL_CONTENT]: { status: 200, body: { path: `decisions/${ID}.json`, encoding: 'base64', content: base64('{}') } } }],
       ['a file without path', { [URL_CONTENT]: { status: 200, body: { type: 'file', encoding: 'base64', content: base64('{}') } } }],
-      ['a file not in base64 (GitHub sends "none" above 1 MB)', { [URL_CONTENT]: { status: 200, body: { type: 'file', path: `decisions/${ID}.json`, encoding: 'none', content: '' } } }],
+      ['a file without encoding', { [URL_CONTENT]: { status: 200, body: { type: 'file', path: `decisions/${ID}.json`, content: base64('{}') } } }],
       ['a file whose content is not a string', { [URL_CONTENT]: { status: 200, body: { type: 'file', path: `decisions/${ID}.json`, encoding: 'base64', content: null } } }],
       ['a history that is not a list', { [URL_HISTORY]: { status: 200, body: { sha: FILE_COMMIT } } }],
       ['a history commit with a short sha', { [URL_HISTORY]: { status: 200, body: [{ sha: 'abc123' }] } }],
@@ -208,7 +246,7 @@ describe('githubFetch', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
   it.each([
-    ['another host', 'https://example.com/repos/ysilvestrov/warsaw-beer-bot/commits/main'],
+    ['another host', 'https://example.com/repos/ysilvestrov/warsaw-beer-bot/git/ref/heads/main'],
     ['another repository', 'https://api.github.com/repos/ysilvestrov/other/commits/main'],
     ['a repository whose name only starts the same', 'https://api.github.com/repos/ysilvestrov/warsaw-beer-bot-fork/commits/main'],
     ['plain http', 'http://api.github.com/repos/ysilvestrov/warsaw-beer-bot/commits/main'],

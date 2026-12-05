@@ -370,9 +370,20 @@ describe('every difference between the file and the database is decision_stale, 
 });
 
 describe('the target as Untappd has it now', () => {
+  // Not decision_stale: a temporary Untappd gap must not burn the human's approval. The decision is
+  // not executed yet, and the next run asks again.
+  test.each<[string, Map<number, HydratedBeer | null>]>([
+    ['Untappd has no such bid (null)', new Map([[BID, null]])],
+    ['no record that could be trusted (absent)', new Map()],
+  ])('%s: target_unavailable, one search-class call, nothing written', async (_label, answer) => {
+    const log = capture();
+    const f = fixture({ hydrate: async () => answer, logStream: log.logStream });
+    const before = f.state();
+    expect({ outcome: await f.dispatch(), hydrate: f.calls.hydrate, opened: f.calls.opened, unchanged: f.state(), warn: log.parsed().map((l) => [l.reason, l.field]) })
+      .toEqual({ outcome: { kind: 'refused', reason: 'target_unavailable' }, hydrate: [{ cls: 'search', bids: [BID] }], opened: 0, unchanged: before, warn: [['target_unavailable', undefined]] });
+  });
+
   test.each<[string, Map<number, HydratedBeer | null>, string]>([
-    ['Untappd has no such bid (null)', new Map([[BID, null]]), 'target.bid'],
-    ['no record that could be trusted (absent)', new Map(), 'target.bid'],
     ['another name', new Map([[BID, { ...TARGET, beer_name: 'Test Drive Orange' }]]), 'target.name'],
     ['another brewery', new Map([[BID, { ...TARGET, brewery_name: 'Brokreacja Brewing' }]]), 'target.brewery'],
   ])('%s: decision_stale, one search-class call, nothing written', async (_label, answer, field) => {
