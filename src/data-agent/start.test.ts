@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -116,12 +116,24 @@ test('verdict files older than a week are swept before the service listens, youn
 });
 
 // The one pin of the production skill list (it grows with each skill a task adds).
-test('the production skill list is adjudicate, closeout, search and snapshot', async () => {
+test('the production skill list is snapshot, search, adjudicate, closeout and apply', async () => {
   const agent = await startDataAgent(env(), log, null);
   const port = (agent.server.address() as AddressInfo).port;
   const card = await (await fetch(`http://127.0.0.1:${port}/.well-known/agent-card.json`)).json() as { skills: { id: string }[] };
   await agent.close();
-  expect(card.skills.map((s) => s.id).sort()).toEqual(['adjudicate', 'closeout', 'search', 'snapshot']);
+  expect(card.skills.map((s) => s.id)).toEqual(['snapshot', 'search', 'adjudicate', 'closeout', 'apply']);
+});
+
+// `apply` opens its writable handle per call, never at startup: a service without write access on
+// the host starts as before (and `apply` refuses as db_not_writable).
+test('a database file the service may only read (mode 0444) starts the service, and health answers', async () => {
+  const e = env();
+  chmodSync(e.DATABASE_PATH, 0o444);
+  const agent = await startDataAgent(e, log, null, { now: () => 0 });
+  const port = (agent.server.address() as AddressInfo).port;
+  const res = await fetch(`http://127.0.0.1:${port}/healthz`);
+  await agent.close();
+  expect(res.status).toBe(200);
 });
 
 describe('the upstream fetch has a timeout', () => {

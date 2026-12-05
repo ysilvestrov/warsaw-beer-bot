@@ -36,6 +36,10 @@ export const REFUSAL_EXIT_CODES: Record<ClientRefusal, number> = {
   budget_exhausted: 13,
   canary_failed: 14,
   unknown: 15,
+  unknown_verdict: 16,
+  stale_verdict: 17,
+  revision_mismatch: 18,
+  db_not_writable: 19,
 };
 
 /**

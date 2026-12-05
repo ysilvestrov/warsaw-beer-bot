@@ -86,7 +86,10 @@ test.each([
 });
 
 test('the reasons map to their exit codes', () => {
-  expect(REFUSAL_EXIT_CODES).toEqual({ invalid_input: 10, busy: 11, circuit_open: 12, budget_exhausted: 13, canary_failed: 14, unknown: 15 });
+  expect(REFUSAL_EXIT_CODES).toEqual({
+    invalid_input: 10, busy: 11, circuit_open: 12, budget_exhausted: 13, canary_failed: 14, unknown: 15,
+    unknown_verdict: 16, stale_verdict: 17, revision_mismatch: 18, db_not_writable: 19,
+  });
 });
 
 test('deployed has its own exit codes and settle window', () => {

@@ -3,7 +3,9 @@ import { dirname, relative, resolve, sep } from 'node:path';
 
 // The data-agent sits next to the production database and is reachable from the internet. Its
 // runtime import graph must never reach the bot's env loader (it would demand the bot's secrets)
-// nor `openDb` (a writable handle); bot.db is opened only by `openReadOnlyDb`.
+// nor `openDb` (the bot's writable opener, which also migrates). bot.db is opened by
+// `openReadOnlyDb`, and for writing only by `openWritableDb`, which only start.ts wires, once, into
+// the `apply` skill.
 const ROOT = resolve(__dirname, '..', '..');
 const ENTRY = resolve(__dirname, 'index.ts');
 
@@ -43,7 +45,12 @@ const sourceOf = (p: string) => readFileSync(resolve(ROOT, p), 'utf8');
 const containing = (needle: string) => reached.filter((p) => sourceOf(p).includes(needle));
 // A call to `require`/`import` whose argument is not a plain string literal: the walk cannot see it.
 const NON_LITERAL_LOAD_RE = /(?<![.\w$])(?:require|import)\s*\((?!\s*['"][^'"]*['"]\s*\))/;
-const OPENER_FILES = ['src/data-agent/db.ts', 'src/data-agent/snapshot.ts'];
+const OPENER_FILES = ['src/data-agent/db.ts', 'src/data-agent/snapshot.ts', 'src/data-agent/write-db.ts'];
+const WRITE_OPENER = 'src/data-agent/write-db.ts';
+// The reached files that load `target` for a value (type-only imports are erased).
+const loadersOf = (target: string) => reached.filter((p) => runtimeSpecifiers(sourceOf(p))
+  .filter((spec) => spec.startsWith('.'))
+  .some((spec) => relative(ROOT, resolveRelative(resolve(ROOT, p), spec)).split(sep).join('/') === target));
 
 describe('runtimeSpecifiers', () => {
   test('keeps value imports, re-exports, side-effect imports and requires; drops type-only ones', () => {
@@ -113,9 +120,10 @@ describe('runtimeSpecifiers on padded literal calls', () => {
 });
 
 describe('data-agent runtime import graph', () => {
-  test('the walk reaches the server, the skill registry and both database openers', () => {
+  test('the walk reaches the server, the skill registry, the apply skill and the three database openers', () => {
     expect([
-      'src/data-agent/server.ts', 'src/data-agent/skills/registry.ts', 'src/data-agent/db.ts', 'src/data-agent/snapshot.ts',
+      'src/data-agent/server.ts', 'src/data-agent/skills/registry.ts', 'src/data-agent/skills/apply-skill.ts',
+      'src/data-agent/db.ts', 'src/data-agent/snapshot.ts', 'src/data-agent/write-db.ts',
     ].filter((p) => !reached.includes(p))).toEqual([]);
   });
 
@@ -131,13 +139,30 @@ describe('data-agent runtime import graph', () => {
     expect(containing('openDb(')).toEqual([]);
   });
 
-  test('new Database( appears, among all reached files, only in the read-only opener and the snapshot writer', () => {
+  test('new Database( appears, among all reached files, only in the read-only opener, the snapshot writer and the write opener', () => {
     expect(containing('new Database(')).toEqual(OPENER_FILES);
   });
 
-  test('the better-sqlite3 package is loaded as a value only by the read-only opener and the snapshot writer', () => {
+  test('the better-sqlite3 package is loaded as a value only by the read-only opener, the snapshot writer and the write opener', () => {
     const loaders = reached.filter((p) => runtimeSpecifiers(sourceOf(p)).includes('better-sqlite3'));
     expect(loaders).toEqual(OPENER_FILES);
+  });
+
+  // bot.db is written by exactly one function, `apply`: start.ts is the one module that loads the
+  // write opener, and it calls it in exactly one place, the `apply` skill's `openWritable`.
+  test('among the reached files, only start.ts loads the write opener', () => {
+    expect(loadersOf(WRITE_OPENER)).toEqual(['src/data-agent/start.ts']);
+  });
+
+  test('openWritableDb is named only in the write opener and start.ts', () => {
+    expect(containing('openWritableDb')).toEqual(['src/data-agent/start.ts', WRITE_OPENER]);
+  });
+
+  test('start.ts names openWritableDb exactly once outside its import line', () => {
+    const uses = sourceOf('src/data-agent/start.ts').split('\n')
+      .filter((line) => !/^\s*import\b/.test(line))
+      .flatMap((line) => [...line.matchAll(/openWritableDb/g)].map((m) => m[0]));
+    expect(uses).toEqual(['openWritableDb']);
   });
 
   test('no reached file loads a module through a non-literal import( or require(', () => {
