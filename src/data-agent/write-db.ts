@@ -7,11 +7,17 @@ import type { DB } from '../storage/db';
 // writes rows through `applyVerdicts`. A file the service may not write still opens here: SQLite
 // falls back to read-only, and the first write fails with SQLITE_READONLY, which `apply` refuses.
 //
-// No busy_timeout of its own: better-sqlite3's default (5 s) applies, and on `apply`'s path it
-// does not wait anyway. `applyVerdicts` runs a deferred transaction that reads first; SQLite does
-// not call the busy handler when it upgrades that read to a write, so while the bot holds the
-// write lock the upgrade fails at once with SQLITE_BUSY (measured: 1 ms, in WAL and in delete
-// mode), `apply` refuses as `busy`, nothing was written, and the same id can be sent again.
+// busy_timeout 1000 ms, set here (better-sqlite3's default is 5000): this handle is synchronous on
+// the service's event loop, so while it waits nothing else is served — not /healthz, not a search.
+// Upgrading `applyVerdicts`'s deferred read transaction to a write does not wait at all: SQLite
+// does not call the busy handler there, so while the bot holds the write lock the upgrade fails at
+// once with SQLITE_BUSY (measured: 1 ms, in WAL and in delete mode), and `apply` refuses as `busy`.
+// The COMMIT can wait: in rollback-journal (delete) mode it needs an exclusive lock and waits for
+// every reader through the busy handler (measured: 5009 ms with the default, a reader holding a read
+// transaction; AI review round 1, finding 8). bot.db runs in WAL, where readers do not block a
+// commit, but this opener does not set the journal mode and must not stall if the file is in
+// another. After the timeout the commit fails with SQLITE_BUSY: `apply` refuses as `busy`, the
+// transaction rolled back, and the same id can be sent again.
 export function openWritableDb(path: string): DB {
-  return new Database(path, { fileMustExist: true });
+  return new Database(path, { fileMustExist: true, timeout: 1000 });
 }

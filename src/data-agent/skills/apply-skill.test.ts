@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdtempSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -10,6 +10,7 @@ import { openDb, type DB } from '../../storage/db';
 import { migrate } from '../../storage/schema';
 import { seedBeer } from '../../storage/seed-beer.testing';
 import { openReadOnlyDb } from '../db';
+import { databaseIdentity } from '../db-identity';
 import { createVerdictStore } from '../verdict-store';
 import { openWritableDb } from '../write-db';
 import { applySkill } from './apply-skill';
@@ -66,8 +67,11 @@ function fixture(opts: { codeRevision?: string | null; openWritable?: (path: str
   const opened = { count: 0 };
   const open = opts.openWritable ?? openWritableDb;
   const log = opts.logStream ? pino({ level: 'info' }, opts.logStream) : silent;
+  // What start.ts records when it opens its long-lived read handle.
+  const sameDatabase = databaseIdentity(path);
   const skill = applySkill({
     openWritable: () => { opened.count += 1; return open(path); },
+    sameDatabase,
     store, log, now: () => NOW,
     codeRevision: opts.codeRevision === undefined ? REV : opts.codeRevision,
   });
@@ -207,6 +211,42 @@ describe('applying a verdict file this service issued', () => {
 });
 
 describe('every refusal comes before the database is opened for writing', () => {
+  // AI review round 1, finding 6: `adjudicate` and `closeout` read through the handle opened at
+  // start; `apply` opens by path. A file renamed over that path since start is another database.
+  test('a database file replaced since start is refused as db_not_writable: nothing opened, nothing written to either file', async () => {
+    const lines: string[] = [];
+    const logStream = new Writable({ write(chunk, _enc, done) { lines.push(String(chunk)); done(); } });
+    const f = fixture({ logStream });
+    const verdictId = f.store.save(f.file732());
+    // The service's read handle, opened at start: it keeps the original file after the rename.
+    const held = openReadOnlyDb(f.path);
+    const heldState = () => ({
+      failures: held.prepare('SELECT * FROM enrich_failures ORDER BY beer_id').all(),
+      beers: held.prepare('SELECT * FROM beers ORDER BY id').all(),
+    });
+    const before = heldState();
+    copyFileSync(f.path, `${f.path}.restored`);
+    renameSync(`${f.path}.restored`, f.path);
+    const outcome = await f.dispatch({ verdictId });
+    const after = { held: heldState(), replaced: f.state() };
+    held.close();
+    expect({ outcome, opened: f.opened.count }).toEqual({ outcome: { kind: 'refused', reason: 'db_not_writable' }, opened: 0 });
+    expect(after).toEqual({ held: before, replaced: before });
+    expect(lines.map((l) => JSON.parse(l) as Record<string, unknown>).map(({ level, msg, reason, verdictId: id }) => ({ level, msg, reason, id })))
+      .toEqual([{
+        level: 40, msg: 'data-agent: apply refused — the database file was replaced since start; restart the service',
+        reason: 'db_not_writable', id: verdictId,
+      }]);
+  });
+
+  test('the same database file as at start is applied', async () => {
+    const f = fixture();
+    const verdictId = f.store.save(f.file732());
+    const outcome = await f.dispatch({ verdictId });
+    expect({ kind: (outcome as { kind: string }).kind, marked: data(outcome).marked, opened: f.opened.count })
+      .toEqual({ kind: 'completed', marked: 1, opened: 1 });
+  });
+
   test.each([
     ['an issued-shaped id the store does not hold', ABSENT_ID],
     ['a string that is not an issued id', '../x'],

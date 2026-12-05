@@ -5,6 +5,7 @@ import type { FetchInitLike, FetchResponseLike } from '../sources/fetch-like';
 import { ALGOLIA_DEFAULTS, createAlgoliaSearch } from '../sources/untappd/algolia';
 import type { DB } from '../storage/db';
 import { openReadOnlyDb as openReadOnlyDbFile } from './db';
+import { databaseIdentity } from './db-identity';
 import type { DataAgentEnv } from './env';
 import type { DeployedRevision } from './revision';
 import { createSearchBudget } from './search-budget';
@@ -16,7 +17,7 @@ import { searchSkill } from './skills/search-skill';
 import { snapshotSkill, sweepSnapshotDir } from './skills/snapshot-skill';
 import { createUntappdGate } from './untappd-gate';
 import { createVerdictStore, sweepVerdictDir, VERDICT_MAX_AGE_MS } from './verdict-store';
-import { isApplyWritable } from './writable-probe';
+import { applyWritableNow } from './writable-probe';
 import { openWritableDb } from './write-db';
 
 /** Longest an upstream request may take, headers and body together. */
@@ -110,15 +111,19 @@ export async function startDataAgent(
   // The service's one long-lived handle on bot.db, read-only: the gate reads the shared Untappd
   // circuit through it, `adjudicate` and `closeout` run their short synchronous reads on it.
   const readDb = openReadOnlyDb(env.DATABASE_PATH);
+  // The file that handle opened (dev, ino): `apply` opens by path and refuses once the path names
+  // another file (bot.db restored or copied over), until a restart reopens the read handle too.
+  const sameDatabase = databaseIdentity(env.DATABASE_PATH);
   const budget = createSearchBudget(
     env.DATA_AGENT_STATE_DIR,
     { daily: env.DATA_AGENT_SEARCH_DAILY_LIMIT, adjudicateReserve: env.DATA_AGENT_ADJUDICATE_RESERVE },
     (reason) => { log.warn(`data-agent: search budget file is ${reason}, today's searches are refused`); },
   );
   const gate = createUntappdGate({ upstream, db: readDb, budget, pauseMs: env.DATA_AGENT_SEARCH_PAUSE_MS });
-  // Whether `apply` could write bot.db, by access(W_OK) inside this unit's namespace: logged once
-  // here and reported in every `adjudicate` answer, so the host's grant is provable for free.
-  const applyWritable = () => isApplyWritable(env.DATABASE_PATH);
+  // Whether `apply` could write bot.db, by access(W_OK) inside this unit's namespace — and false
+  // while the file is not the one opened at start: logged once here and reported in every
+  // `adjudicate` answer, so the host's grant is provable for free.
+  const applyWritable = applyWritableNow(env.DATABASE_PATH, sameDatabase);
   log.info({ applyWritable: applyWritable() }, 'data-agent: apply write access');
   // The production skill list: the only place skills are added.
   const skills = [
@@ -131,7 +136,7 @@ export async function startDataAgent(
     closeoutSkill({ db: readDb, codeRevision: revision }),
     // The only writer: a writable handle per call, never at startup. Without write access on the
     // host the service starts as before and `apply` refuses as db_not_writable.
-    applySkill({ openWritable: () => openWritableDb(env.DATABASE_PATH), store, codeRevision: revision, log }),
+    applySkill({ openWritable: () => openWritableDb(env.DATABASE_PATH), sameDatabase, store, codeRevision: revision, log }),
   ];
   const app = createDataAgentApp({
     token: env.DATA_AGENT_TOKEN, publicUrl: env.DATA_AGENT_PUBLIC_URL,

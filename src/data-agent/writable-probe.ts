@@ -30,3 +30,12 @@ export function isApplyWritable(dbPath: string, fs: WritableProbeFs = realFs): b
   const sideFileOk = (path: string): boolean => (fs.exists(path) ? writable(path) : writable(dirname(dbPath)));
   return writable(dbPath) && sideFileOk(`${dbPath}-wal`) && sideFileOk(`${dbPath}-shm`);
 }
+
+/**
+ * The `applyWritable` the service reports: false while the database file at `dbPath` is no longer
+ * the one the service opened at start (`sameDatabase`, from `databaseIdentity`), since `apply`
+ * refuses then until a restart — without asking the file system; otherwise `isApplyWritable`.
+ */
+export function applyWritableNow(dbPath: string, sameDatabase: () => boolean, fs: WritableProbeFs = realFs): () => boolean {
+  return () => sameDatabase() && isApplyWritable(dbPath, fs);
+}

@@ -1,7 +1,7 @@
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isApplyWritable, type WritableProbeFs } from './writable-probe';
+import { applyWritableNow, isApplyWritable, type WritableProbeFs } from './writable-probe';
 
 const DB = '/var/lib/bot/bot.db';
 const WAL = '/var/lib/bot/bot.db-wal';
@@ -63,5 +63,22 @@ describe('on the real file system (as a non-root user)', () => {
     writeFileSync(`${path}-shm`, '');
     chmodSync(`${path}-shm`, 0o444);
     expect(isApplyWritable(path)).toBe(false);
+  });
+});
+
+// AI review round 1, finding 6: after bot.db is replaced under a running service, `apply` refuses
+// until a restart; the answer's applyWritable says so first, without asking the file system.
+describe('applyWritableNow: the database the service holds, and the file system', () => {
+  test('a replaced database file → false, and the file system is not asked', () => {
+    const asked: string[] = [];
+    const probe = applyWritableNow(DB, () => false, { exists: () => true, access: (path) => { asked.push(path); } });
+    expect({ writable: probe(), asked }).toEqual({ writable: false, asked: [] });
+  });
+
+  test.each([
+    ['writable', [DB, WAL, SHM], true],
+    ['read-only', [], false],
+  ])('the same database file, %s', (_label, writable, expected) => {
+    expect(applyWritableNow(DB, () => true, fakeFs([DB, WAL, SHM], writable))()).toBe(expected);
   });
 });

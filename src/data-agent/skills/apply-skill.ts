@@ -47,13 +47,19 @@ function refusalOf(err: unknown): RefusalReason | null {
  * issue number, no force. Every check that can refuse runs before the database is opened for
  * writing: an id this store does not hold (`unknown_verdict`), a file probed in the future or more
  * than four hours ago (`stale_verdict`), and a file whose `code_revision` is not the revision this
- * service runs, or either side unknown (`revision_mismatch`). Then one short-lived writable handle,
+ * service runs, or either side unknown (`revision_mismatch`), and a database file that is no longer the
+ * one the service opened at start (`sameDatabase` false: renamed over since; `adjudicate` and
+ * `closeout` still read the old one through their long-lived handle, so a write here would land
+ * where they cannot see it) — refused as `db_not_writable` until the service is restarted. Then one
+ * short-lived writable handle,
  * the unchanged `applyVerdicts` (its per-row checks, one transaction), and the handle is closed.
  * A database the service may not write is refused as `db_not_writable`, a locked one as `busy`;
  * any other error fails the task.
  */
 export function applySkill(deps: {
   openWritable: () => DB;
+  /** Whether the database path still names the file the service's read handle opened at start. */
+  sameDatabase: () => boolean;
   store: VerdictStore;
   codeRevision: DeployedRevision;
   log: pino.Logger;
@@ -81,6 +87,11 @@ export function applySkill(deps: {
       // Once the service's revision is a string, `!==` refuses an absent or null field as well;
       // two unknowns are not the same revision.
       if (deps.codeRevision === null || file.code_revision !== deps.codeRevision) return refuse('revision_mismatch');
+      if (!deps.sameDatabase()) {
+        deps.log.warn({ reason: 'db_not_writable', verdictId },
+          'data-agent: apply refused — the database file was replaced since start; restart the service');
+        return { kind: 'refused', reason: 'db_not_writable' };
+      }
       let db: DB | undefined;
       let report: ReturnType<typeof applyVerdicts>;
       try {

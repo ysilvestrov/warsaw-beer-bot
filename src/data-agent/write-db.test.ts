@@ -46,3 +46,14 @@ test('runs no migrations: the file holds only the table it had', () => {
   reader.close();
   expect(names).toEqual([{ name: 't' }]);
 });
+
+// AI review round 1, finding 8: a commit in rollback-journal mode waits for readers through the busy
+// handler, and this handle is synchronous on the service's event loop: better-sqlite3's default 5 s
+// would hold /healthz and every other request that long.
+test('waits at most 1 s for a lock: busy_timeout is 1000, not the library default of 5000', () => {
+  const path = plainFile();
+  const db = openWritableDb(path);
+  const timeout = db.pragma('busy_timeout', { simple: true });
+  db.close();
+  expect(timeout).toBe(1000);
+});
