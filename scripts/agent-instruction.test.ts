@@ -328,7 +328,8 @@ test.each([
   'і по кожному **закритому** issue, у якого є змерджений PR з рішенням',
   '`closeout` не викликаєш і issue знову не відкриваєш ніколи',
   // The "do not touch" rows of the main table never block what answers the owner's own act on a decision PR.
-  'Рядки 1–3 цієї таблиці («issue не брати й не чіпати») не зупиняють «Звірку рішень», пункт 1а і розбір PR з рішенням у пункті 1: для такого issue агент робить лише це й більше нічого.',
+  // Amendment 3: the owner's pin request is answered on such an issue too (item 1б).
+  'Рядки 1–3 цієї таблиці («issue не брати й не чіпати») не зупиняють «Звірку рішень», пункт 1а, пункт 1б і розбір PR з рішенням у пункті 1: для такого issue агент робить лише це й більше нічого.',
   'Зупинки цієї таблиці (рядки 1 і 2), як і зупинки звірки міток, прогону не закінчують',
   // A file missing on main is final only once the merge commit is known to be on main.
   'git -C /home/user/wbb-main merge-base --is-ancestor <merge_commit_sha> origin/main',
@@ -336,10 +337,11 @@ test.each([
   expect(flat).toContain(sentence);
 });
 
-// Item 1а sits right after item 1 and before closing: owner comments first, then merged decisions.
-test('the order of work lists item 1а between items 1 and 2', () => {
+// Item 1а sits right after item 1 and before closing: owner comments first, then merged decisions;
+// the owner's pin requests (1б) come after merged decisions and before closing.
+test('the order of work lists items 1а and 1б between items 1 and 2', () => {
   const order = instruction.slice(instruction.indexOf('Порядок (спека §4.2)'), instruction.indexOf('Новий PR (пункти 3 і 4)'));
-  expect([...order.matchAll(/^ *([0-9]+а?)\. /gm)].map((m) => m[1])).toEqual(['1', '1а', '2', '3', '4']);
+  expect([...order.matchAll(/^ *([0-9]+[аб]?)\. /gm)].map((m) => m[1])).toEqual(['1', '1а', '1б', '2', '3', '4']);
 });
 
 // The rejected-pair check needs only brewery, name and bid: it runs before `hydrate` spends a call.
@@ -511,7 +513,7 @@ function checkWorld() {
   const dir = makeTempDirectory('wbb-check-decision-');
   const db = openDb(path.join(dir, 'snapshot.db'));
   migrate(db);
-  const seed = (brewery: string, name: string, abv: number, untappdId: number | null) => seedBeer(db, {
+  const seed = (brewery: string, name: string, abv: number | null, untappdId: number | null) => seedBeer(db, {
     untappd_id: untappdId, name, brewery, style: null, abv, rating_global: null,
     normalized_name: name.toLowerCase(), normalized_brewery: brewery.toLowerCase(),
   });
@@ -520,8 +522,10 @@ function checkWorld() {
   upsertMatch(db, CHECK_BREWERY, 'TEST DRIVE ORANGE', orphan, 0.9);
   const owner = seed('Mad Brew', 'Tomatol: Bulgogi', 6.5, OWNED_BID);
   const linked = seed('Somebody Else', 'Another Beer', 5, 777);
+  // A shop orphan: no ABV, no tap links (amendment 3: pinned only on the owner's request).
+  const noAbv = seed('Pinta', 'Shop Beer', null, null);
   db.close();
-  return { dir, orphan, owner, linked };
+  return { dir, orphan, owner, linked, noAbv };
 }
 
 type World = ReturnType<typeof checkWorld>;
@@ -545,6 +549,13 @@ test.each([
   ['a row already linked to another beer', 1, 'check: beer.untappd_id', (w: World) => ({
     ...pinFile(w), id: `2026-12-05-pin-${w.linked}`, beer: { id: w.linked, brewery: 'Somebody Else', name: 'Another Beer', abv: 5 }, links: [],
   })],
+  // A NULL ABV round-trips: SQLite's json_object writes null, JSON.parse reads null, and null === null.
+  ['a row without ABV and a file with abv null', 0, 'check: ok', (w: World) => ({
+    ...pinFile(w), id: `2026-12-05-pin-${w.noAbv}`, beer: { id: w.noAbv, brewery: 'Pinta', name: 'Shop Beer', abv: null }, links: [],
+  })],
+  ['a row without ABV and a file with an ABV', 1, 'check: beer.abv', (w: World) => ({
+    ...pinFile(w), id: `2026-12-05-pin-${w.noAbv}`, beer: { id: w.noAbv, brewery: 'Pinta', name: 'Shop Beer', abv: 5 }, links: [],
+  })],
 ] as const)('the check script on %s exits %i with %s', (_name, code, line, file) => {
   const w = checkWorld();
   const decision = file(w);
@@ -554,4 +565,136 @@ test.each([
   writeFileSync(decisionPath, JSON.stringify(decision));
   const out = spawnSync('node', [script, path.join(w.dir, 'snapshot.db'), decisionPath, '203'], { cwd: root, encoding: 'utf8' });
   expect([out.status, out.stdout, out.stderr]).toEqual([code, `${line}\n`, '']);
+});
+
+// The file-building SQL of section 10а, step 2, as written, on a row without ABV: the file it builds
+// carries `"abv": null`, and the check script (like the service: `===`) accepts it.
+const BUILD_OPEN = 'sqlite3 -readonly /tmp/wbb-agent/snapshot.db "SELECT json_object(\'kind\', \'pin\'';
+const buildSql = instruction.slice(
+  instruction.indexOf(BUILD_OPEN) + 'sqlite3 -readonly /tmp/wbb-agent/snapshot.db "'.length,
+  instruction.indexOf('" > /tmp/wbb-agent/pin-<beer_id>.json'),
+);
+
+test('the file-building SQL writes a NULL ABV that the check script accepts', () => {
+  const w = checkWorld();
+  const db = openDb(path.join(w.dir, 'snapshot.db'));
+  const sql = buildSql.replace('<дата>', '2026-12-06').replace('<N>', '830').replace('<bid>', String(CHECK_BID))
+    .replace('<outcome>', "json_object('kind', 'set')").replace('<beer_id>', String(w.noAbv));
+  const row = db.prepare(sql).pluck().get() as string;
+  db.close();
+  const built = { ...JSON.parse(row), target: { bid: CHECK_BID, brewery: 'Pinta', name: 'Shop Beer' } };
+  const decisionPath = path.join(w.dir, `2026-12-06-pin-${w.noAbv}.json`);
+  const script = path.join(w.dir, 'check-decision.cjs');
+  writeFileSync(script, checkScript);
+  writeFileSync(decisionPath, JSON.stringify(built));
+  const out = spawnSync('node', [script, path.join(w.dir, 'snapshot.db'), decisionPath, '830'], { cwd: root, encoding: 'utf8' });
+  expect([built.beer.abv, out.status, out.stdout, out.stderr]).toEqual([null, 0, 'check: ok\n', '']);
+});
+
+// Amendment 3, change 2: the owner asks for a pin by a line of its own. One pattern, defined in the
+// Terms and used by the jq filter that reads the issue's comments.
+const pinRequestPattern = /\*\*рядок прохання про пін\*\*[\s\S]*?`(\^\(пін[^`]+)`/.exec(instruction)![1];
+
+test('the pin-request pattern of the Terms is the one the brief fixed', () => {
+  expect(pinRequestPattern).toBe('^(пін|pin)\\s+([0-9]+)\\s*(→|->)\\s*([0-9]+)\\s*$');
+});
+
+test('the jq filter matches request lines with the pattern of the Terms, case-insensitively', () => {
+  expect(instruction).toContain(`match("${pinRequestPattern.replace(/\\/g, '\\\\')}"; "i")`);
+});
+
+test.each([
+  ['пін 52137 → 2029598', '52137', '2029598'],
+  ['pin 52137 -> 2029598', '52137', '2029598'],
+  ['Пін 1 →2', '1', '2'],
+])('the pin-request pattern accepts %s', (line, beerId, bid) => {
+  const m = new RegExp(pinRequestPattern, 'i').exec(line);
+  expect([m?.[2], m?.[4]]).toEqual([beerId, bid]);
+});
+
+test.each(['пін 52137 2029598', 'зроби пін 52137 → 2029598', 'пін abc → 1'])('the pin-request pattern rejects %s', (line) => {
+  expect(new RegExp(pinRequestPattern, 'i').test(line)).toBe(false);
+});
+
+test('the pin-request answer header appears exactly once as a template line', () => {
+  expect(instruction.match(/^\*\*triage-fixer: відповідь на прохання про пін\*\*$/gm)).toHaveLength(1);
+});
+
+test('the request filter reads only comments newer than the latest answer, by the owner filter', () => {
+  expect(instruction).toContain('startswith("**triage-fixer: відповідь на прохання про пін**"))) | .created_at] | max // "") as $answered');
+  expect(instruction).toContain('select(.author_association == "OWNER" and .performed_via_github_app == null and .created_at > $answered)');
+});
+
+test.each([
+  'Це прохання, і прохання — не згода',
+  'ти не перевіряєш — чи це те саме пиво, не оцінюєш',
+  'рядок без ABV дозволено (файл несе `"abv": null`',
+  'на його явне прохання пропонуєш знову',
+  '`не запропоновано: більше п\'яти рішень у PR — попроси окремо`',
+  'Пару попросив власник у коментарі <html_url>; чи це те саме пиво, агент не оцінював.',
+  'Пункт діє й на issue з `agent:needs-human` і з власними зупинками',
+  'Пункт 1б — одиниця роботи й PR з рішеннями цього прогону (розділ 2)',
+  'Пишеш її завжди, коли дійшов до цього кроку: без неї наступний прогін узяв би ті самі прохання знову.',
+])('the instruction states the pin-request rule: %s', (sentence) => {
+  expect(flat).toContain(sentence);
+});
+
+// The membership query of section 10а, step 9, as written: one answer line for every case.
+const MEMBER_OPEN = 'sqlite3 -readonly /tmp/wbb-agent/snapshot.db "SELECT CASE WHEN b.id IS NULL THEN \'missing\'';
+const memberSql = instruction.slice(
+  instruction.indexOf(MEMBER_OPEN) + 'sqlite3 -readonly /tmp/wbb-agent/snapshot.db "'.length,
+  instruction.indexOf('LEFT JOIN enrich_failures ef ON ef.beer_id = q.id"') + 'LEFT JOIN enrich_failures ef ON ef.beer_id = q.id'.length,
+);
+
+test('the membership query tells a row of the issue from a missing, foreign, retired and linked one', () => {
+  const w = checkWorld();
+  const db = openDb(path.join(w.dir, 'snapshot.db'));
+  const fail = (beerId: number) => db.prepare(
+    `INSERT INTO enrich_failures (beer_id, brewery, name, search_url, source_url, outcome, candidates_count, candidates_summary, fail_count, last_at)
+     SELECT id, brewery, name, '', '', 'not_found', 1, '', 1, '2026-12-01T00:00:00Z' FROM beers WHERE id = ?`,
+  ).run(beerId);
+  [w.orphan, w.noAbv, w.owner, w.linked].forEach(fail);
+  db.prepare('UPDATE enrich_failures SET issue_number = 830 WHERE beer_id IN (?, ?, ?)').run(w.orphan, w.noAbv, w.linked);
+  db.prepare("UPDATE enrich_failures SET issue_number = 830, retired_at = '2026-12-02T00:00:00Z' WHERE beer_id = ?").run(w.noAbv);
+  db.prepare('UPDATE enrich_failures SET issue_number = 999 WHERE beer_id = ?').run(w.owner);
+  const ask = (beerId: number) => db.prepare(memberSql.replace('<N>', '830').replace('<beer_id>', String(beerId))).pluck().get();
+  const answers = [ask(w.orphan), ask(w.owner), ask(w.noAbv), ask(w.linked), ask(999_999)];
+  db.close();
+  expect(answers).toEqual(['ok', 'other_issue 999', 'retired', 'linked 777', 'missing']);
+});
+
+// Amendment 3, change 1: a no-fix outcome records its verdicts itself; the human is asked only for
+// decisions. `npm run adjudicate` and `--apply` survive only in the list of CLAUDE.md rules that do
+// not apply in the cloud.
+const cloudExceptions = instruction.slice(instruction.indexOf('У хмарі не діють такі пункти `CLAUDE.md`'), instruction.indexOf('**Результат прогону над новим issue'));
+
+test('npm run adjudicate and --apply appear only in the list of rules that do not apply in the cloud', () => {
+  expect([instruction.match(/npm run adjudicate/g)?.length, instruction.match(/--apply/g)?.length]).toEqual([1, 1]);
+  expect(cloudExceptions).toContain('(`npm run adjudicate -- --apply`)');
+});
+
+test('no request to the human names a command', () => {
+  const asks = instruction.split('\n').filter((line) => line.includes('Що потрібно від людини'));
+  expect(asks.filter((line) => /npm run|--apply|sudo|adjudicate/.test(line))).toEqual([]);
+});
+
+test.each(['| жоден `unrescued` рядок не є дефектом (усі', '| жоден `unrescued` рядок не є дефектом, і є рядки для піна', '| `counts.rescued` = `counts.probed`, `counts.inconclusive` 0, `counts.unreached` 0'])(
+  'the stop row starting %s does not hand verdicts to the human',
+  (start) => {
+    const rows = instruction.split('\n').filter((line) => line.trimStart().startsWith(start));
+    expect(rows).toHaveLength(1);
+    expect([/[Вв]ердикти без фіксу \(крок 10\)/.test(rows[0]), rows[0].includes('adjudicate')]).toEqual([true, false]);
+  },
+);
+
+test.each([
+  'Вердикти без фіксу застосовуєш лише тоді, коли сервіс виконує рівно той код, яким зроблено пробу: `deployed --contains <M>` дає код 0 (устоялось) з `revision` = `M`, і `codeRevision` кожної відповіді `adjudicate` дорівнює `M`',
+  'jq -r --arg m <M> \'if .revision == $m then "same" else "other" end\' /tmp/wbb-agent/deployed-main.json',
+  '«вердикти не застосовано: сервіс не на `main` цього прогону (`deployed` — код <rc>, `revision` <revision або —>)»',
+  'вимір, а не вирок: маркер `unrescued` рядка не запечатує',
+  'Рядки `inconclusive` не дістають нічого.',
+  'Що не застосовано в цьому прогоні, не застосовує ніхто, і повтору немає',
+  'Вердиктів у декомпозиції не застосовуєш і людину про них не просиш',
+])('the instruction states the no-fix verdict rule: %s', (sentence) => {
+  expect(flat).toContain(sentence);
 });
