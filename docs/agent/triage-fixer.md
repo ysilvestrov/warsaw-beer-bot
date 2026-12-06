@@ -72,8 +72,9 @@
   на пін — як завжди, лише мердж цього PR (розділ 10а, крок 9). Рядок, у якому перед `пін` є інший
   текст, — не прохання.
 - **відповідь на прохання про пін** — власний коментар у issue, що починається заголовком
-  `**triage-fixer: відповідь на прохання про пін**` (розділ 9) і називає кожну пару, на яку
-  відповідає: `PR #<n>` або `не запропоновано: <причина>`.
+  `**triage-fixer: відповідь на прохання про пін**` (розділ 9), називає кожну пару, на яку
+  відповідає (`PR #<n>` або `не запропоновано: <причина>`), і рядком «Опрацьовано до коментаря: <id>»
+  — останній коментар власника, який вона опрацювала.
 - **інший агент** — другий виконавець, який чинить ті самі `orphan-triage` issue і ставить ті самі
   мітки `agent:*`, але пише з власного акаунта `wbb-triage-fixer[bot]` у гілки
   `agy/issue-<N>-…`. **PR іншого агента** — PR із цього репозиторію, у якого `user.login` =
@@ -1487,6 +1488,7 @@ PR: немає
 **triage-fixer: відповідь на прохання про пін**
 
 Прохання: <html_url кожного коментаря з `/tmp/wbb-agent/pin-asks-<N>.jsonl`>
+Опрацьовано до коментаря: <найбільший `id` серед рядків `/tmp/wbb-agent/pin-asks-<N>.jsonl`>
 Зліпок: `fileSha256` <…>, `builtAt` <…>.
 
 | Прохання | Результат |
@@ -2031,13 +2033,16 @@ EOF
 
    1. Розділ 2, крок 6 (зв'язок) для `<N>`; зліпок (розділ 4, крок 1); скрипт перевірки (вище).
    2. Прохання без відповіді. Коментарі issue — одним файлом; далі коментарі власника, новіші за
-      найновішу власну відповідь на прохання про пін (Терміни; редагування старого коментаря нового
-      прохання не робить — порівнюється `created_at`), з їхніми рядками прохання; далі пари по одній
+      той, до якого дійшла найновіша власна відповідь на прохання про пін (Терміни; відповідь
+      називає `id` останнього коментаря, який вона опрацювала, — рядок «Опрацьовано до коментаря»;
+      порівнюється `id` коментаря, а не час відповіді: прохання, яке власник написав, поки прогін
+      працював, має більший `id` і дістанеться наступному прогону; редагування старого коментаря
+      нового прохання не робить), з їхніми рядками прохання; далі пари по одній
       на рядок, у порядку коментарів і рядків:
 
       ```bash
       . /tmp/wbb-agent/env.sh && gh api --paginate "repos/ysilvestrov/warsaw-beer-bot/issues/<N>/comments?per_page=100" | jq -s 'add // []' > /tmp/wbb-agent/comments-<N>.json
-      . /tmp/wbb-agent/env.sh && jq -c --arg login "$AGENT_LOGIN" --arg app "$AGENT_APP" '([.[] | select(.user.login == $login and .author_association == "OWNER" and .performed_via_github_app.slug == $app and ((.body // "") | startswith("**triage-fixer: відповідь на прохання про пін**"))) | .created_at] | max // "") as $answered | .[] | select(.author_association == "OWNER" and .performed_via_github_app == null and .created_at > $answered) | {id, html_url, created_at, pins: [(.body // "") | split("\n")[] | rtrimstr("\r") | match("^(пін|pin)\\s+([0-9]+)\\s*(→|->)\\s*([0-9]+)\\s*$"; "i") | {beerId: (.captures[1].string | tonumber), bid: (.captures[3].string | tonumber)}]} | select(.pins | length > 0)' /tmp/wbb-agent/comments-<N>.json > /tmp/wbb-agent/pin-asks-<N>.jsonl
+      . /tmp/wbb-agent/env.sh && jq -c --arg login "$AGENT_LOGIN" --arg app "$AGENT_APP" '([.[] | select(.user.login == $login and .author_association == "OWNER" and .performed_via_github_app.slug == $app and ((.body // "") | startswith("**triage-fixer: відповідь на прохання про пін**"))) | (.body | capture("Опрацьовано до коментаря: (?<id>[0-9]+)") | .id | tonumber)] | max // 0) as $answered | .[] | select(.author_association == "OWNER" and .performed_via_github_app == null and .id > $answered) | {id, html_url, created_at, pins: [(.body // "") | split("\n")[] | rtrimstr("\r") | match("^(пін|pin)\\s+([0-9]+)\\s*(→|->)\\s*([0-9]+)\\s*$"; "i") | {beerId: (.captures[1].string | tonumber), bid: (.captures[3].string | tonumber)}]} | select(.pins | length > 0)' /tmp/wbb-agent/comments-<N>.json > /tmp/wbb-agent/pin-asks-<N>.jsonl
       jq -s -c '[.[] | .html_url as $u | .pins[] | . + {comment: $u}] | . as $all | to_entries[] | .key as $k | .value as $v | $v + {line: ($k + 1), superseded: any($all[$k + 1:][]; .beerId == $v.beerId)}' /tmp/wbb-agent/pin-asks-<N>.jsonl > /tmp/wbb-agent/pin-pairs-<N>.jsonl
       ```
 

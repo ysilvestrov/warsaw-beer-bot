@@ -627,8 +627,9 @@ test('the pin-request answer header appears exactly once as a template line', ()
 });
 
 test('the request filter reads only comments newer than the latest answer, by the owner filter', () => {
-  expect(instruction).toContain('startswith("**triage-fixer: відповідь на прохання про пін**"))) | .created_at] | max // "") as $answered');
-  expect(instruction).toContain('select(.author_association == "OWNER" and .performed_via_github_app == null and .created_at > $answered)');
+  expect(instruction).toContain('startswith("**triage-fixer: відповідь на прохання про пін**"))) | (.body | capture("Опрацьовано до коментаря: (?<id>[0-9]+)") | .id | tonumber)] | max // 0) as $answered');
+  expect(instruction).toContain('select(.author_association == "OWNER" and .performed_via_github_app == null and .id > $answered)');
+  expect(instruction).toContain('Опрацьовано до коментаря: <найбільший `id` серед рядків `/tmp/wbb-agent/pin-asks-<N>.jsonl`>');
 });
 
 test.each([
