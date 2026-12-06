@@ -453,7 +453,7 @@ describe('ci.yml scope: a decisions-only pull request', () => {
   // A producer under pipefail must not meet a closed pipe: the classifier reads to the end even
   // when the first path already decides. 20000 paths (about 300 KiB) are far past the 64 KiB pipe buffer.
   it('a large PR whose first path is code is full, and the producer of the paths is not killed', () => {
-    const r = spawnSync('bash', ['-o', 'pipefail', '-c', `{ echo src/index.ts; seq 1 20000 | sed 's|^|src/file-|'; } | bash "${scopeScript}"`], { encoding: 'utf8' });
+    const r = spawnSync('bash', ['-o', 'pipefail', '-c', `{ echo src/index.ts; seq 1 20000 | sed 's|^|src/file-|'; } | bash "$1"`, 'bash', scopeScript], { encoding: 'utf8' });
     expect([r.status, r.stdout]).toEqual([0, 'full\n']);
   });
 
@@ -464,7 +464,7 @@ describe('ci.yml scope: a decisions-only pull request', () => {
     expect(runBlock(scope).trimEnd()).toBe([
       'scope=full',
       'if [ "$EVENT" = pull_request ]; then',
-      '  scope=$(git diff --no-renames --name-only "origin/$BASE_REF...HEAD" | bash scripts/decisions/pr-scope.sh)',
+      '  scope=$(git diff --no-renames --name-only "refs/remotes/origin/$BASE_REF...HEAD" | bash scripts/decisions/pr-scope.sh)',
       'fi',
       'echo "scope: $scope"',
       'if [ "$scope" = decisions-only ]; then',
@@ -473,6 +473,13 @@ describe('ci.yml scope: a decisions-only pull request', () => {
       '  echo "decisions_only=false" >> "$GITHUB_OUTPUT"',
       'fi',
     ].join('\n'));
+  });
+
+  it('the scope job checks the repository out on a pull request only', () => {
+    expect(steps(scope).map((s) => [s.head, s.if])).toEqual([
+      ['- uses: actions/checkout@v7', "github.event_name == 'pull_request'"],
+      ['- name: Classify the changed paths', null],
+    ]);
   });
 
   it('build waits for scope; a decisions-only PR still runs the decision lint and skips typecheck and tests', () => {

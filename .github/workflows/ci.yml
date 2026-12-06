@@ -28,7 +28,10 @@ jobs:
       decisions_only: ${{ steps.scope.outputs.decisions_only }}
     steps:
       # Full history, as in `build`: the three-dot diff needs the merge base with the base branch.
+      # Only on a pull request: a push is `full` without looking, and must not depend on one more fetch.
+      # The base is named by its full ref: a tag called origin/<base> must not be what the diff resolves.
       - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
 
@@ -41,7 +44,7 @@ jobs:
         run: |
           scope=full
           if [ "$EVENT" = pull_request ]; then
-            scope=$(git diff --no-renames --name-only "origin/$BASE_REF...HEAD" | bash scripts/decisions/pr-scope.sh)
+            scope=$(git diff --no-renames --name-only "refs/remotes/origin/$BASE_REF...HEAD" | bash scripts/decisions/pr-scope.sh)
           fi
           echo "scope: $scope"
           if [ "$scope" = decisions-only ]; then
@@ -102,7 +105,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           if [ "$EVENT" = pull_request ]; then
-            npm run -s decisions:lint -- --base "origin/$BASE_REF"
+            npm run -s decisions:lint -- --base "refs/remotes/origin/$BASE_REF"
           else
             npm run -s decisions:lint
           fi
