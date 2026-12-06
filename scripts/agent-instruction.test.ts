@@ -431,10 +431,11 @@ test.each([
 // The gate needs real ACL tools (the data-agent installer's tests); a session whose environment was
 // set up before that requirement installs them itself.
 test('the session start makes sure setfacl and getfacl exist before any gate', () => {
-  expect(instruction).toContain(
-    'command -v setfacl >/dev/null && command -v getfacl >/dev/null || apt-get install -y acl > /tmp/wbb-agent/acl.log 2>&1; command -v setfacl && command -v getfacl',
-  );
-  expect(instruction.indexOf('apt-get install -y acl')).toBeLessThan(instruction.indexOf('## 3. Вибір роботи'));
+  const command = 'command -v setfacl >/dev/null && command -v getfacl >/dev/null || apt-get install -y acl > /tmp/wbb-agent/acl.log 2>&1; command -v setfacl && command -v getfacl';
+  // Exactly once, and that one occurrence stands in section 2 (after its heading, before section 3).
+  expect(instruction.split(command)).toHaveLength(2);
+  expect(instruction.indexOf(command)).toBeGreaterThan(instruction.indexOf('## 2. Початок сесії'));
+  expect(instruction.indexOf(command)).toBeLessThan(instruction.indexOf('## 3. Вибір роботи'));
 });
 
 const npmScripts = [...new Set([...instruction.matchAll(/npm run -s ([a-z][a-z0-9:-]*)/g)].map((m) => m[1]))].sort();
