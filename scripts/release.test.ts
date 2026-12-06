@@ -70,7 +70,7 @@ describe('ci.yml image job', () => {
 
   it.each([
     'runs-on: ubuntu-24.04',
-    'needs: [build]',
+    'needs: [scope, build]',
     'contents: read',
     'packages: write',
     'id-token: write',
@@ -89,8 +89,9 @@ describe('ci.yml image job', () => {
     expect(trimmed).toContain(line);
   });
 
-  it('runs on every event: no job-level if', () => {
-    expect(image.filter((l) => /^ {4}if:/.test(l))).toEqual([]);
+  // Skipped for one kind of run only: a pull request that changes nothing but decision files.
+  it('runs on every event except a decisions-only PR: exactly that job-level if', () => {
+    expect(image.filter((l) => /^ {4}if:/.test(l))).toEqual(["    if: needs.scope.outputs.decisions_only != 'true'"]);
   });
 
   // The audit is last: on a main push publication (push, attest, record) does not depend on
@@ -313,23 +314,33 @@ describe('ci.yml aggregator (image spec §3.1)', () => {
   const ci = job('ci');
   const script = runBlock(ci);
 
-  it('waits for build and image, always', () => {
-    expect(ci.map((l) => l.trim())).toEqual(expect.arrayContaining(['needs: [build, image]', 'if: always()']));
+  it('waits for scope, build and image, always', () => {
+    expect(ci.map((l) => l.trim())).toEqual(expect.arrayContaining(['needs: [scope, build, image]', 'if: always()']));
   });
 
-  // The aggregator's own shell, run as Actions runs it (bash -e) for every outcome pair.
-  // `image` runs on every event, so skipped is a failure everywhere.
+  // The aggregator's own shell, run as Actions runs it (bash -e) for every outcome.
+  // On a full run `image` must succeed, so skipped is a failure; on a decisions-only PR it must be
+  // exactly skipped; a scope that did not succeed fails everything.
   it.each([
-    ['success', 'success', 0],
-    ['success', 'skipped', 1],
-    ['success', 'failure', 1],
-    ['success', 'cancelled', 1],
-    ['failure', 'success', 1],
-    ['failure', 'skipped', 1],
-    ['cancelled', 'skipped', 1],
-  ])('build=%s image=%s exits %i', (build, imageResult, code) => {
+    ['success', 'false', 'success', 'success', 0],
+    ['success', 'false', 'success', 'skipped', 1],
+    ['success', 'false', 'success', 'failure', 1],
+    ['success', 'false', 'success', 'cancelled', 1],
+    ['success', 'false', 'failure', 'success', 1],
+    ['success', 'false', 'failure', 'skipped', 1],
+    ['success', 'false', 'cancelled', 'skipped', 1],
+    ['success', 'true', 'success', 'skipped', 0],
+    ['success', 'true', 'success', 'success', 1],
+    ['success', 'true', 'success', 'failure', 1],
+    ['success', 'true', 'failure', 'skipped', 1],
+    ['success', '', 'success', 'skipped', 1],
+    ['failure', '', 'skipped', 'skipped', 1],
+    ['failure', 'true', 'success', 'skipped', 1],
+    ['cancelled', 'true', 'success', 'skipped', 1],
+  ])('scope=%s decisions_only=%j build=%s image=%s exits %i', (scope, decisionsOnly, build, imageResult, code) => {
     const r = spawnSync('bash', ['-e', '-c', script], {
-      encoding: 'utf8', env: { PATH: process.env.PATH, BUILD: build, IMAGE: imageResult },
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, SCOPE: scope, DECISIONS_ONLY: decisionsOnly, BUILD: build, IMAGE: imageResult },
     });
     expect(r.status).toBe(code);
   });
@@ -413,4 +424,64 @@ describe.skipIf(process.platform !== 'linux')('payload-probe.cjs migrate', () =>
     const r = probe(bad);
     expect([r.status, r.stdout]).toEqual([1, 'PROBE FAILED migrate: file is not a database\n']);
   }, 60_000);
+});
+
+// A pull request that changes only decision files runs the decision lint and nothing else.
+describe('ci.yml scope: a decisions-only pull request', () => {
+  const scopeScript = resolve(root, 'scripts/decisions/pr-scope.sh');
+  const classify = (paths: string) => spawnSync('bash', [scopeScript], { encoding: 'utf8', input: paths });
+
+  it.each([
+    ['decisions/2026-12-06-pin-52137.json\n', 'decisions-only'],
+    ['decisions/2026-12-06-pin-52137.json\ndecisions/2026-12-06-pin-35025.json\n', 'decisions-only'],
+    ['decisions/2026-12-06-pin-52137.json', 'decisions-only'],
+    ['', 'full'],
+    ['\n', 'full'],
+    ['decisions/2026-12-06-pin-52137.json\nsrc/index.ts\n', 'full'],
+    ['src/index.ts\ndecisions/2026-12-06-pin-52137.json\n', 'full'],
+    ['decisions/README.md\n', 'full'],
+    ['decisions/x/2026-12-06-pin-1.json\n', 'full'],
+    ['decisions/2026-12-06-pin-1.json.bak\n', 'full'],
+    ['xdecisions/2026-12-06-pin-1.json\n', 'full'],
+    ['.github/workflows/ci.yml\ndecisions/2026-12-06-pin-1.json\n', 'full'],
+    ['docs/agent/triage-fixer.md\n', 'full'],
+  ])('paths %j are %s', (paths, expected) => {
+    const r = classify(paths);
+    expect([r.status, r.stdout]).toEqual([0, `${expected}\n`]);
+  });
+
+  // A producer under pipefail must not meet a closed pipe: the classifier reads to the end even
+  // when the first path already decides. 20000 paths (about 300 KiB) are far past the 64 KiB pipe buffer.
+  it('a large PR whose first path is code is full, and the producer of the paths is not killed', () => {
+    const r = spawnSync('bash', ['-o', 'pipefail', '-c', `{ echo src/index.ts; seq 1 20000 | sed 's|^|src/file-|'; } | bash "${scopeScript}"`], { encoding: 'utf8' });
+    expect([r.status, r.stdout]).toEqual([0, 'full\n']);
+  });
+
+  const scope = job('scope');
+  const build = job('build');
+
+  it('is classified from the PR\'s own diff against its base, and every push is full', () => {
+    expect(runBlock(scope).trimEnd()).toBe([
+      'scope=full',
+      'if [ "$EVENT" = pull_request ]; then',
+      '  scope=$(git diff --no-renames --name-only "origin/$BASE_REF...HEAD" | bash scripts/decisions/pr-scope.sh)',
+      'fi',
+      'echo "scope: $scope"',
+      'if [ "$scope" = decisions-only ]; then',
+      '  echo "decisions_only=true" >> "$GITHUB_OUTPUT"',
+      'else',
+      '  echo "decisions_only=false" >> "$GITHUB_OUTPUT"',
+      'fi',
+    ].join('\n'));
+  });
+
+  it('build waits for scope; a decisions-only PR still runs the decision lint and skips typecheck and tests', () => {
+    expect(build.map((l) => l.trim())).toContain('needs: [scope]');
+    expect(steps(build).filter((s) => s.lines.some((l) => /name: (Install|Decision files|Typecheck|Test)$/.test(l))).map((s) => [s.head, s.if])).toEqual([
+      ['- name: Install', "matrix.name == 'root' || needs.scope.outputs.decisions_only != 'true'"],
+      ['- name: Decision files', "matrix.name == 'root'"],
+      ['- name: Typecheck', "needs.scope.outputs.decisions_only != 'true'"],
+      ['- name: Test', "needs.scope.outputs.decisions_only != 'true'"],
+    ]);
+  });
 });

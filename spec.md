@@ -3404,8 +3404,8 @@ Browser/extension relay не гейтиться цими breaker-ами: бло�
   (`enable --now` на запущеному unit'і не перезапускає).
 - **Runtime-образ (деплой образом і відкат лише коду, спека
   `docs/superpowers/specs/2026-10/2026-10-11-wbb-image-deployment-design.md`; зараз — ядро, лише
-  CI, хост образ не використовує).** Job `image` у `.github/workflows/ci.yml` на кожному PR і push
-  збирає образ `deploy/image/Dockerfile` (`linux/amd64`, один маніфест; build-stage
+  CI, хост образ не використовує).** Job `image` у `.github/workflows/ci.yml` на кожному push і на
+  кожному PR, крім PR, що міняє лише файли рішень (нижче), збирає образ `deploy/image/Dockerfile` (`linux/amd64`, один маніфест; build-stage
   `node:24-bookworm`, runtime `node:24-bookworm-slim`, обидва за digest із `mirror.gcr.io`;
   runtime-digest — літерал у `FROM`, щоб його бампав Dependabot `docker`). У `/app` — payload
   `package_runtime.py` (як нижче, плюс `scripts/autodeploy/audit-verdict*.ts`), `trial-migrate.cjs`,
@@ -3422,7 +3422,12 @@ Browser/extension relay не гейтиться цими breaker-ами: бло�
   іде після публікації й high/critical (чи аудит, що не відбувся) валить job — `ci` червоний,
   merge-deploy цей SHA не деплоїть; на PR — лише анотація `::error::`, job не падає (advisory,
   опублікований апстрімом, не блокує мердж). Check `ci` вимагає `image=success`
-  на будь-якій події. Артефакт Actions `wbb-release-*` більше не публікується.
+  на будь-якій події, з одним винятком: PR, що міняє **лише** файли рішень
+  (`decisions/<дата>-pin-<id>.json`), коду не зачіпає, тож job `scope`
+  (`scripts/decisions/pr-scope.sh`, класифікує власний диф PR) позначає його, typecheck, тести й
+  `image` для нього пропускаються, лишається лінтер рішень, а `ci` вимагає, щоб `image` був саме
+  `skipped`, а `scope` — `success`. Це економія, а не замок: «лише `decisions/`» перед виконанням
+  рішення доводить сам data-agent. Кожен push у `main` проходить повний CI. Артефакт Actions `wbb-release-*` більше не публікується.
 - **Runtime artifact (історія; спека
   `docs/superpowers/specs/2026-10/2026-10-08-wbb-artifact-deployment-design.md`, замінена спекою
   2026-10-11; код `deploy/release/` лишається до плану переходу).** Колись на кожен push у `main` job `package` у `.github/workflows/ci.yml`
