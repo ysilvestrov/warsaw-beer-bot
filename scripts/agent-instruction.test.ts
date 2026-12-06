@@ -428,6 +428,15 @@ test.each([
   expect(rows[0].split('|')[3].trim()).toBe(action);
 });
 
+// The gate needs real ACL tools (the data-agent installer's tests); a session whose environment was
+// set up before that requirement installs them itself.
+test('the session start makes sure setfacl and getfacl exist before any gate', () => {
+  expect(instruction).toContain(
+    'command -v setfacl >/dev/null && command -v getfacl >/dev/null || apt-get install -y acl > /tmp/wbb-agent/acl.log 2>&1; command -v setfacl && command -v getfacl',
+  );
+  expect(instruction.indexOf('apt-get install -y acl')).toBeLessThan(instruction.indexOf('## 3. Вибір роботи'));
+});
+
 const npmScripts = [...new Set([...instruction.matchAll(/npm run -s ([a-z][a-z0-9:-]*)/g)].map((m) => m[1]))].sort();
 
 test('the instruction runs exactly these npm scripts', () => {

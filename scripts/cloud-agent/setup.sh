@@ -5,6 +5,8 @@
 #
 # Gives the sandbox what `bash scripts/cloud-agent/gate.sh` needs:
 #   - sqlite3, rsync, xz-utils (about 11 test files spawn sqlite3/rsync);
+#   - acl (setfacl/getfacl): the tests of deploy/install-data-agent.sh and deploy/db-snapshot.sh set real
+#     ACLs on temp files; without it the gate is red on a clean main (measured 2026-12-06, issue #896);
 #   - Node 24 in /opt/node24 (the image has 20/21/22; package.json wants >=24), sha256-checked;
 #   - /opt/wbb-python/python3 -> python 3.13 (else 3.12): the image's default python3 is 3.11;
 #   - the user `wbbagent` (own home, /bin/bash, no password, no sudo): the gate runs as it;
@@ -51,7 +53,7 @@ if [ -e "$R/opt/node24/bin/node" ]; then
 fi
 
 apt-get update
-apt-get install -y sqlite3 rsync xz-utils
+apt-get install -y sqlite3 rsync xz-utils acl
 
 # Node 24, only when /opt/node24 has no node at all (a complete one was accepted above).
 if [ ! -e "$R/opt/node24/bin/node" ]; then

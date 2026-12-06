@@ -657,7 +657,7 @@ describe('scripts/cloud-agent/setup.sh', () => {
     expect(res.code).toBe(0);
     expect(res.calls).toEqual([
       'apt-get update',
-      'apt-get install -y sqlite3 rsync xz-utils',
+      'apt-get install -y sqlite3 rsync xz-utils acl',
       'useradd --create-home --shell /bin/bash wbbagent',
       `chown root:root ${r.root}/opt/wbb-gate`,
     ]);
@@ -677,11 +677,11 @@ describe('scripts/cloud-agent/setup.sh', () => {
     expect(second.code).toBe(0);
     expect(second.calls).toEqual([
       'apt-get update',
-      'apt-get install -y sqlite3 rsync xz-utils',
+      'apt-get install -y sqlite3 rsync xz-utils acl',
       'useradd --create-home --shell /bin/bash wbbagent',
       `chown root:root ${r.root}/opt/wbb-gate`,
       'apt-get update',
-      'apt-get install -y sqlite3 rsync xz-utils',
+      'apt-get install -y sqlite3 rsync xz-utils acl',
       `chown root:root ${r.root}/opt/wbb-gate`,
     ]);
     expect(readlinkSync(join(r.root, 'opt/wbb-python/python3'))).toBe('/usr/bin/python3.13');
