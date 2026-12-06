@@ -1,0 +1,26 @@
+{
+  "kind": "pin",
+  "id": "2026-12-06-pin-52137",
+  "issue": 830,
+  "beer": {
+    "id": 52137,
+    "brewery": "Brokreacja Brewery",
+    "name": "Nafciarz BA",
+    "abv": 10.0
+  },
+  "links": [
+    {
+      "ontapRef": "Nafciarz BA",
+      "breweryRef": "Brokreacja Brewery"
+    }
+  ],
+  "target": {
+    "bid": 2029598,
+    "brewery": "Browar Brokreacja",
+    "name": "Imperialny Nafciarz Laphroaig BA"
+  },
+  "outcome": {
+    "kind": "merged",
+    "canonicalId": 1453
+  }
+}
