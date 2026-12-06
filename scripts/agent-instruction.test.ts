@@ -440,6 +440,12 @@ test('the session start makes sure setfacl and getfacl exist before any gate', (
   expect(instruction.indexOf(command)).toBeLessThan(instruction.indexOf('## 3. Вибір роботи'));
 });
 
+test('no-fix verdicts are not applied while a row may still turn out to be a defect', () => {
+  expect(instruction.replace(/\s+/g, ' ')).toContain(
+    'вердикти без фіксу не застосовуєш, якщо хоч один `unrescued` рядок твоєї проби — «не встановлено»',
+  );
+});
+
 const npmScripts = [...new Set([...instruction.matchAll(/npm run -s ([a-z][a-z0-9:-]*)/g)].map((m) => m[1]))].sort();
 
 test('the instruction runs exactly these npm scripts', () => {
