@@ -9,6 +9,7 @@ import { makeTempDirectory } from './test-temp';
 import { DEPLOYED_EXIT_CODES, REFUSAL_EXIT_CODES, SETTLE_SECONDS } from './data-agent-client/cli';
 import { STALE_VERDICT_FILE_MS } from '../src/jobs/adjudicate-apply';
 import { isAllowedAgentBranch } from './agent-mcp/core';
+import { parseDecisionFile } from '../src/domain/decision-file';
 
 // docs/agent/triage-fixer.md is the whole of what the cloud agent knows: it quotes exit codes,
 // thresholds, npm scripts and labels that live in the code. A drift between the two would not fail
@@ -597,6 +598,24 @@ test('the file-building SQL writes a NULL ABV that the check script accepts', ()
   expect([built.beer.abv, out.status, out.stdout, out.stderr]).toEqual([null, 0, 'check: ok\n', '']);
 });
 
+// The links subquery sits inside `json(...)`: without it SQLite would embed the array as a JSON string.
+test('the file-building SQL writes the tap links as a JSON array the decision parser accepts', () => {
+  const w = checkWorld();
+  const db = openDb(path.join(w.dir, 'snapshot.db'));
+  upsertMatch(db, '', 'TEST DRIVE BLANK', w.orphan, 0.9);
+  const sql = buildSql.replace('<дата>', '2026-12-06').replace('<N>', '203').replace('<bid>', String(CHECK_BID))
+    .replace('<outcome>', "json_object('kind', 'set')").replace('<beer_id>', String(w.orphan));
+  const row = db.prepare(sql).pluck().get() as string;
+  db.close();
+  const built = { ...JSON.parse(row), target: { bid: CHECK_BID, brewery: 'Brokreacja', name: 'Test Drive' } };
+  expect(built.links).toEqual([
+    { ontapRef: 'TEST DRIVE', breweryRef: CHECK_BREWERY },
+    { ontapRef: 'TEST DRIVE BLANK', breweryRef: '' },
+    { ontapRef: 'TEST DRIVE ORANGE', breweryRef: CHECK_BREWERY },
+  ]);
+  expect(parseDecisionFile(built, `2026-12-06-pin-${w.orphan}`).links).toEqual(built.links);
+});
+
 // Amendment 3, change 2: the owner asks for a pin by a line of its own. One pattern, defined in the
 // Terms and used by the jq filter that reads the issue's comments.
 const pinRequestPattern = /\*\*рядок прохання про пін\*\*[\s\S]*?`(\^\(пін[^`]+)`/.exec(instruction)![1];
@@ -630,6 +649,50 @@ test('the request filter reads only comments newer than the latest answer, by th
   expect(instruction).toContain('startswith("**triage-fixer: відповідь на прохання про пін**"))) | (.body | capture("Опрацьовано до коментаря: (?<id>[0-9]+)") | .id | tonumber)] | max // 0) as $answered');
   expect(instruction).toContain('select(.author_association == "OWNER" and .performed_via_github_app == null and .id > $answered)');
   expect(instruction).toContain('Опрацьовано до коментаря: <найбільший `id` серед рядків `/tmp/wbb-agent/pin-asks-<N>.jsonl`>');
+});
+
+// The complete filter of section 10а, step 9, as written, run by jq on a comments array.
+const askFilter = (() => {
+  const open = "jq -c --arg login \"$AGENT_LOGIN\" --arg app \"$AGENT_APP\" '";
+  const from = instruction.indexOf(open) + open.length;
+  return instruction.slice(from, instruction.indexOf("' /tmp/wbb-agent/comments-<N>.json", from));
+})();
+
+const ownerComment = (id: number, body: string) => ({
+  id, html_url: `https://github.com/x/y/issues/830#issuecomment-${id}`, created_at: `2026-12-06T10:0${id - 100}:00Z`,
+  user: { login: 'ysilvestrov' }, author_association: 'OWNER', performed_via_github_app: null, body,
+});
+const agentComment = (id: number, body: string) => ({
+  ...ownerComment(id, body), performed_via_github_app: { slug: 'claude' },
+});
+
+function runAskFilter(comments: unknown[]): unknown[] {
+  const dir = makeTempDirectory('wbb-pin-asks-');
+  const file = path.join(dir, 'comments.json');
+  writeFileSync(file, JSON.stringify(comments));
+  const out = spawnSync('jq', ['-c', '--arg', 'login', 'ysilvestrov', '--arg', 'app', 'claude', askFilter, file], { encoding: 'utf8' });
+  expect([out.status, out.stderr]).toEqual([0, '']);
+  return out.stdout.split('\n').filter((l) => l !== '').map((l) => JSON.parse(l));
+}
+
+const askNoise = [
+  agentComment(104, 'пін 9 → 99'),
+  { ...ownerComment(105, 'пін 8 → 88'), author_association: 'NONE' },
+  ownerComment(106, 'будь ласка, пін 7 → 77'),
+];
+const ask = (id: number, pins: { beerId: number; bid: number }[]) => ({
+  id, html_url: `https://github.com/x/y/issues/830#issuecomment-${id}`, created_at: `2026-12-06T10:0${id - 100}:00Z`, pins,
+});
+
+test('the pin-request filter returns only the owner comments after the answered one, with their parsed pairs', () => {
+  const reply = agentComment(103, '**triage-fixer: відповідь на прохання про пін**\n\nОпрацьовано до коментаря: 101');
+  const comments = [ownerComment(101, 'пін 1 → 11'), ownerComment(102, 'text\nPin 2 -> 22\r\nпін 3 → 33'), reply, ...askNoise];
+  expect(runAskFilter(comments)).toEqual([ask(102, [{ beerId: 2, bid: 22 }, { beerId: 3, bid: 33 }])]);
+});
+
+test('without an answer the pin-request filter returns every owner request, in order', () => {
+  const comments = [ownerComment(101, 'пін 1 → 11'), ownerComment(102, 'пін 2 → 22'), ...askNoise];
+  expect(runAskFilter(comments)).toEqual([ask(101, [{ beerId: 1, bid: 11 }]), ask(102, [{ beerId: 2, bid: 22 }])]);
 });
 
 test.each([
@@ -670,6 +733,19 @@ test('the membership query tells a row of the issue from a missing, foreign, ret
   expect(answers).toEqual(['ok', 'other_issue 999', 'retired', 'linked 777', 'missing']);
 });
 
+test('the membership query calls a row without an enrich_failures row, or with a NULL issue number, other_issue none', () => {
+  const w = checkWorld();
+  const db = openDb(path.join(w.dir, 'snapshot.db'));
+  db.prepare(
+    `INSERT INTO enrich_failures (beer_id, brewery, name, search_url, source_url, outcome, candidates_count, candidates_summary, fail_count, last_at)
+     SELECT id, brewery, name, '', '', 'not_found', 1, '', 1, '2026-12-01T00:00:00Z' FROM beers WHERE id = ?`,
+  ).run(w.orphan);
+  const ask = (beerId: number) => db.prepare(memberSql.replace('<N>', '830').replace('<beer_id>', String(beerId))).pluck().get();
+  const answers = [ask(w.noAbv), ask(w.orphan)];
+  db.close();
+  expect(answers).toEqual(['other_issue none', 'other_issue none']);
+});
+
 // Amendment 3, change 1: a no-fix outcome records its verdicts itself; the human is asked only for
 // decisions. `npm run adjudicate` and `--apply` survive only in the list of CLAUDE.md rules that do
 // not apply in the cloud.
@@ -683,6 +759,20 @@ test('npm run adjudicate and --apply appear only in the list of rules that do no
 test('no request to the human names a command', () => {
   const asks = instruction.split('\n').filter((line) => line.includes('Що потрібно від людини'));
   expect(asks.filter((line) => /npm run|--apply|sudo|adjudicate/.test(line))).toEqual([]);
+});
+
+// A request block runs from a line starting «Що потрібно від людини» to the template's next field line, `PR:`.
+const requestBlocks = (() => {
+  const lines = instruction.split('\n');
+  return lines.flatMap((line, i) => (line.startsWith('Що потрібно від людини') ? [lines.slice(i, i + lines.slice(i).findIndex((l) => l.startsWith('PR:')))] : []));
+})();
+
+test('the guard sees every request block of the stop templates, and one of them spans several lines', () => {
+  expect(requestBlocks.map((block) => block.length)).toEqual([1, 1, 1, 4, 1]);
+});
+
+test('no request block, in whole, names a host command', () => {
+  expect(requestBlocks.filter((block) => /npm run|--apply|sudo|adjudicate|systemctl|\/opt\//.test(block.join('\n')))).toEqual([]);
 });
 
 test.each(['| жоден `unrescued` рядок не є дефектом (усі', '| жоден `unrescued` рядок не є дефектом, і є рядки для піна', '| `counts.rescued` = `counts.probed`, `counts.inconclusive` 0, `counts.unreached` 0'])(
