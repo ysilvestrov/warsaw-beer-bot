@@ -4535,4 +4535,46 @@ describe('#927 trailing Ale/Fruit Ale suffix rescue', () => {
     assert(singleOut.kind === 'matched');
     expect(singleOut.result.bid).toBe(930001);
   });
+
+  test('refuses trailing Ale match after #271 head retry drops explicit flavour (Orchard Fruit, Raspberry)', async () => {
+    const queries: string[] = [];
+    const retryPool: SearchResult[] = [
+      {
+        bid: 930001,
+        beer_name: 'Orchard Fruit Ale',
+        brewery_name: 'Browar Testowy',
+        style: 'Fruit Beer',
+        abv: 5.5,
+        global_rating: 3.6,
+        rating_count: 40,
+      },
+      {
+        bid: 930003,
+        beer_name: 'Orchard Fruit Honey',
+        brewery_name: 'Browar Testowy',
+        style: 'Fruit Beer',
+        abv: 5.5,
+        global_rating: 3.5,
+        rating_count: 40,
+      },
+    ];
+    const responses = new Map<string, SearchResult[]>([
+      ['Testowy Orchard Fruit, Raspberry', []],
+      ['Testowy Orchard Fruit', retryPool],
+    ]);
+    const search: BeerSearch = {
+      search: async (query: string) => {
+        queries.push(query);
+        return responses.get(query)!;
+      },
+    };
+    const out = await lookupBeer({
+      brewery: 'Browar Testowy',
+      name: 'Orchard Fruit, Raspberry',
+      abv: 5.5,
+      search,
+    });
+    expect(queries).toEqual(['Testowy Orchard Fruit, Raspberry', 'Testowy Orchard Fruit']);
+    expect(out.kind).toBe('not_found');
+  });
 });

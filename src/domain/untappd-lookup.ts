@@ -729,14 +729,13 @@ export async function lookupBeer(
     const ident = nameIdentity(name, breweryNorm);
     if (ident.restored || ident.value === '') return null;
     const cleanInput = stripBreweryFromName(baseNormalize(stripSearchNoise(name)), breweryNorm);
-    if (cleanInput !== ident.value) return null;
+    if (cleanInput !== ident.value || ident.value !== origIdent.value) return null;
 
-    const directValues = new Set([ident.value, origIdent.value]);
     if (pool.some((result) => {
       const candNorm = baseNormalize(stripSearchNoise(result.beer_name));
       const candId = candIdent(result).value;
       const stripped = stripBreweryFromName(candNorm, normalizeBrewery(result.brewery_name));
-      return directValues.has(candNorm) || directValues.has(candId) || directValues.has(stripped);
+      return candNorm === ident.value || candId === ident.value || stripped === ident.value;
     })) {
       return null;
     }
