@@ -719,7 +719,7 @@ export async function lookupBeer(
   // `Piernikowe 18°` -> `Piernikowe Ale`) when Stage 2a.5 ties or misses. Checks `identityName`
   // so an explicit stripped style word (`IPA`, `Lager`, ...) remains protected even after retries.
   const styleAleSuffixRescue = (pool: SearchResult[]): SearchResult | null => {
-    if (abv == null) return null;
+    if (abv == null || !Number.isFinite(abv)) return null;
     const breweryNorm = normalizeBrewery(brewery);
     const origIdent = nameIdentity(identityName, breweryNorm);
     if (origIdent.restored || origIdent.value === '') return null;
@@ -731,11 +731,12 @@ export async function lookupBeer(
     const cleanInput = stripBreweryFromName(baseNormalize(stripSearchNoise(name)), breweryNorm);
     if (cleanInput !== ident.value) return null;
 
+    const directValues = new Set([ident.value, origIdent.value]);
     if (pool.some((result) => {
       const candNorm = baseNormalize(stripSearchNoise(result.beer_name));
       const candId = candIdent(result).value;
       const stripped = stripBreweryFromName(candNorm, normalizeBrewery(result.brewery_name));
-      return candNorm === ident.value || candId === ident.value || stripped === ident.value;
+      return directValues.has(candNorm) || directValues.has(candId) || directValues.has(stripped);
     })) {
       return null;
     }
@@ -743,13 +744,17 @@ export async function lookupBeer(
     const hits = new Map<number, SearchResult>();
     for (const result of pool) {
       if (isAlcoholClassMismatch(abv, identityName, result)) continue;
-      if (result.abv == null || result.abv <= 0 || Math.abs(result.abv - abv) > ABV_TOLERANCE) continue;
+      if (
+        result.abv == null ||
+        !Number.isFinite(result.abv) ||
+        result.abv <= 0 ||
+        Math.abs(result.abv - abv) > ABV_TOLERANCE
+      ) continue;
       const candClean = stripBreweryFromName(
         baseNormalize(stripSearchNoise(result.beer_name)),
         normalizeBrewery(result.brewery_name),
       );
-      const stem = candClean.replace(/\s+(?:fruit\s+)?ale$/, '');
-      if (stem === candClean || stem === '' || stem !== ident.value) continue;
+      if (candClean !== `${ident.value} ale` && candClean !== `${ident.value} fruit ale`) continue;
       hits.set(result.bid, result);
     }
     return hits.size === 1 ? [...hits.values()][0] : null;

@@ -4395,4 +4395,144 @@ describe('#927 trailing Ale/Fruit Ale suffix rescue', () => {
     });
     expect(out.kind).toBe('not_found');
   });
+  test('refuses non-finite (NaN) input ABV', async () => {
+    const out = await lookupBeer({
+      brewery: 'Nowomiejski Brewery',
+      name: 'Piernikowe 18°',
+      abv: Number.NaN,
+      search: fakeSearch(() => piernikoweCandidates),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('refuses candidate with non-finite (NaN) ABV', async () => {
+    const out = await lookupBeer({
+      brewery: 'Nowomiejski Brewery',
+      name: 'Piernikowe 18°',
+      abv: 7.5,
+      search: fakeSearch(() => [
+        { ...piernikoweCandidates[0], abv: Number.NaN },
+        piernikoweCandidates[1],
+      ]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains after #271 head retry when direct original-name candidate is in pool', async () => {
+    const queries: string[] = [];
+    const retryPool: SearchResult[] = [
+      {
+        bid: 920001,
+        beer_name: 'Mango, Raspberry',
+        brewery_name: 'Reden',
+        style: 'Sour - Fruited',
+        abv: 5.6,
+        global_rating: 3.6,
+        rating_count: 50,
+      },
+      {
+        bid: 920002,
+        beer_name: 'Mango Ale',
+        brewery_name: 'Reden',
+        style: 'Fruit Beer',
+        abv: 5.6,
+        global_rating: 3.6,
+        rating_count: 50,
+      },
+      {
+        bid: 920003,
+        beer_name: 'Mango Gold',
+        brewery_name: 'Reden',
+        style: 'Blonde Ale',
+        abv: 5.0,
+        global_rating: 3.5,
+        rating_count: 40,
+      },
+    ];
+    const responses = new Map<string, SearchResult[]>([
+      ['Reden Mango, Raspberry', []],
+      ['Reden Mango', retryPool],
+    ]);
+    const search: BeerSearch = {
+      search: async (query: string) => {
+        queries.push(query);
+        return responses.get(query)!;
+      },
+    };
+    const out = await lookupBeer({
+      brewery: 'Reden Brewery',
+      name: 'Mango, Raspberry',
+      abv: 5.6,
+      search,
+    });
+    expect(queries).toEqual(['Reden Mango, Raspberry', 'Reden Mango']);
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('matches Orchard Fruit -> Orchard Fruit Ale even when Orchard Fruit Fruit Ale is absent/ambiguous', async () => {
+    const out = await lookupBeer({
+      brewery: 'Browar Testowy',
+      name: 'Orchard Fruit',
+      abv: 5.5,
+      search: fakeSearch(() => [
+        {
+          bid: 930001,
+          beer_name: 'Orchard Fruit Ale',
+          brewery_name: 'Browar Testowy',
+          style: 'Fruit Beer',
+          abv: 5.5,
+          global_rating: 3.6,
+          rating_count: 40,
+        },
+        {
+          bid: 930002,
+          beer_name: 'Orchard Fruit Fruit Ale',
+          brewery_name: 'Browar Testowy',
+          style: 'Fruit Beer',
+          abv: 5.5,
+          global_rating: 3.5,
+          rating_count: 40,
+        },
+        {
+          bid: 930004,
+          beer_name: 'Orchard Fruit Red',
+          brewery_name: 'Browar Testowy',
+          style: 'Fruit Beer',
+          abv: 5.0,
+          global_rating: 3.4,
+          rating_count: 30,
+        },
+      ]),
+    });
+    expect(out.kind).toBe('not_found');
+
+    const singleOut = await lookupBeer({
+      brewery: 'Browar Testowy',
+      name: 'Orchard Fruit',
+      abv: 5.5,
+      search: fakeSearch(() => [
+        {
+          bid: 930001,
+          beer_name: 'Orchard Fruit Ale',
+          brewery_name: 'Browar Testowy',
+          style: 'Fruit Beer',
+          abv: 5.5,
+          global_rating: 3.6,
+          rating_count: 40,
+        },
+        {
+          bid: 930003,
+          beer_name: 'Orchard Fruit Honey',
+          brewery_name: 'Browar Testowy',
+          style: 'Fruit Beer',
+          abv: 5.5,
+          global_rating: 3.5,
+          rating_count: 40,
+        },
+      ]),
+    });
+    expect(singleOut.kind).toBe('matched');
+    assert(singleOut.kind === 'matched');
+    expect(singleOut.result.bid).toBe(930001);
+  });
 });
