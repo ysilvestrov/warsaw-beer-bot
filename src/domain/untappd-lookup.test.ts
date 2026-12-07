@@ -4253,10 +4253,15 @@ describe('#927 trailing Ale/Fruit Ale suffix rescue', () => {
   });
 
   test('preserves cross-style guard across #353 descriptor retry (Reden / Mango IPA)', async () => {
+    const queries: string[] = [];
+    const responses = new Map<string, SearchResult[]>([
+      ['Reden Mango IPA', []],
+      ['Reden Mango', mangoCandidates],
+    ]);
     const search: BeerSearch = {
       search: async (query: string) => {
-        if (/\bIPA\b/i.test(query)) return [];
-        return mangoCandidates;
+        queries.push(query);
+        return responses.get(query)!;
       },
     };
     const out = await lookupBeer({
@@ -4265,7 +4270,10 @@ describe('#927 trailing Ale/Fruit Ale suffix rescue', () => {
       abv: 5.6,
       search,
     });
+    expect(queries).toEqual(['Reden Mango IPA', 'Reden Mango']);
     expect(out.kind).toBe('not_found');
+    assert(out.kind === 'not_found');
+    expect(out.candidates.map((c) => c.bid)).toEqual(mangoCandidates.map((c) => c.bid));
   });
 
   test('refuses ambiguous Mango Ale + Mango Fruit Ale when Stage 2a.5 ties', async () => {
