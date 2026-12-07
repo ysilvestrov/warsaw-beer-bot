@@ -4107,3 +4107,284 @@ describe('#664 numbered-series retry', () => {
     });
   });
 });
+
+describe('#927 trailing Ale/Fruit Ale suffix rescue', () => {
+  const mangoCandidates: SearchResult[] = [
+    {
+      bid: 4951287,
+      beer_name: 'Mango Fruit Ale',
+      brewery_name: 'Reden',
+      style: 'Fruit Beer',
+      abv: 5.6,
+      global_rating: 3.5,
+      rating_count: 263,
+    },
+    {
+      bid: 5879770,
+      beer_name: 'Ananas & Mango & Marakuja',
+      brewery_name: 'Reden',
+      style: 'Sour - Fruited',
+      abv: 5.5,
+      global_rating: 3.6,
+      rating_count: 23,
+    },
+    {
+      bid: 6215830,
+      beer_name: 'Mango Session Fruit Ale',
+      brewery_name: 'Reden',
+      style: 'IPA - Session',
+      abv: 4.5,
+      global_rating: 3.4,
+      rating_count: 12,
+    },
+    {
+      bid: 3402301,
+      beer_name: 'Mangomeda',
+      brewery_name: 'Minibrowar Reden',
+      style: 'Mead',
+      abv: 5.5,
+      global_rating: 3.7,
+      rating_count: 9,
+    },
+  ];
+
+  const piernikoweCandidates: SearchResult[] = [
+    {
+      bid: 5179531,
+      beer_name: 'Piernikowe Ale',
+      brewery_name: 'Browar Nowomiejski',
+      style: 'Spiced / Herbed Beer',
+      abv: 7.5,
+      global_rating: 3.4,
+      rating_count: 32,
+    },
+    {
+      bid: 6551432,
+      beer_name: 'Piernikowe Ale',
+      brewery_name: 'Browar Nowomiejski',
+      style: 'Other',
+      abv: null,
+      global_rating: 0,
+      rating_count: 1,
+    },
+  ];
+
+  test('rescues #68275 Reden Brewery / Mango 15° @ 5.6% to Mango Fruit Ale', async () => {
+    const out = await lookupBeer({
+      brewery: 'Reden Brewery',
+      name: 'Mango 15°',
+      abv: 5.6,
+      search: fakeSearch(() => mangoCandidates),
+    });
+    expect(out.kind).toBe('matched');
+    assert(out.kind === 'matched');
+    expect(out.result.bid).toBe(4951287);
+  });
+
+  test('rescues #68326 Nowomiejski Brewery / Piernikowe 18° @ 7.5% to Piernikowe Ale', async () => {
+    const out = await lookupBeer({
+      brewery: 'Nowomiejski Brewery',
+      name: 'Piernikowe 18°',
+      abv: 7.5,
+      search: fakeSearch(() => piernikoweCandidates),
+    });
+    expect(out.kind).toBe('matched');
+    assert(out.kind === 'matched');
+    expect(out.result.bid).toBe(5179531);
+  });
+
+  test('refuses when input ABV is missing (Piernikowe 18°)', async () => {
+    const out = await lookupBeer({
+      brewery: 'Nowomiejski Brewery',
+      name: 'Piernikowe 18°',
+      abv: null,
+      search: fakeSearch(() => piernikoweCandidates),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('refuses when ABV contradicts candidate (Mango 15° @ 4.5%)', async () => {
+    const out = await lookupBeer({
+      brewery: 'Reden Brewery',
+      name: 'Mango 15°',
+      abv: 4.5,
+      search: fakeSearch(() => [mangoCandidates[0], mangoCandidates[1]]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('does not strip intermediate style tokens (Mango Session Fruit Ale)', async () => {
+    const out = await lookupBeer({
+      brewery: 'Reden Brewery',
+      name: 'Mango 15°',
+      abv: 4.5,
+      search: fakeSearch(() => [mangoCandidates[2], mangoCandidates[1]]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('refuses cross-style match when STYLE_WORDS stripped a style token (Dead Guy IPA -> Dead Guy Ale)', async () => {
+    const out = await lookupBeer({
+      brewery: 'Rogue Ales',
+      name: 'Dead Guy IPA',
+      abv: 6.8,
+      search: fakeSearch(() => [
+        {
+          bid: 800001,
+          beer_name: 'Dead Guy Ale',
+          brewery_name: 'Rogue Ales',
+          style: 'Bock - Maibock',
+          abv: 6.8,
+          global_rating: 3.7,
+          rating_count: 50,
+        },
+        {
+          bid: 800002,
+          beer_name: 'Dead Guy Red',
+          brewery_name: 'Rogue Ales',
+          style: 'Red Ale',
+          abv: 6.8,
+          global_rating: 3.6,
+          rating_count: 40,
+        },
+      ]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('preserves cross-style guard across #353 descriptor retry (Reden / Mango IPA)', async () => {
+    const search: BeerSearch = {
+      search: async (query: string) => {
+        if (/\bIPA\b/i.test(query)) return [];
+        return mangoCandidates;
+      },
+    };
+    const out = await lookupBeer({
+      brewery: 'Reden Brewery',
+      name: 'Mango IPA',
+      abv: 5.6,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('refuses ambiguous Mango Ale + Mango Fruit Ale when Stage 2a.5 ties', async () => {
+    const out = await lookupBeer({
+      brewery: 'Reden Brewery',
+      name: 'Mango 15°',
+      abv: 5.6,
+      search: fakeSearch(() => [
+        {
+          bid: 900001,
+          beer_name: 'Mango Ale',
+          brewery_name: 'Reden',
+          style: 'Fruit Beer',
+          abv: 5.6,
+          global_rating: 3.5,
+          rating_count: 100,
+        },
+        {
+          bid: 900002,
+          beer_name: 'Mango Gold',
+          brewery_name: 'Reden',
+          style: 'Blonde Ale',
+          abv: 5.0,
+          global_rating: 3.4,
+          rating_count: 80,
+        },
+        mangoCandidates[0],
+      ]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains in favour of direct candidate when both Islay Whisky Cask and Islay Whisky Cask Ale exist', async () => {
+    const out = await lookupBeer({
+      brewery: 'Browar Testowy',
+      name: 'Islay Whisky Cask',
+      abv: 7.4,
+      search: fakeSearch(() => [
+        {
+          bid: 59498,
+          beer_name: 'Islay Whisky Cask',
+          brewery_name: 'Browar Testowy',
+          style: 'Porter',
+          abv: 7.4,
+          global_rating: 3.9,
+          rating_count: 40,
+        },
+        {
+          bid: 59499,
+          beer_name: 'Islay Whisky Cask Ale (2022)',
+          brewery_name: 'Browar Testowy',
+          style: 'Strong Ale',
+          abv: 7.4,
+          global_rating: 3.8,
+          rating_count: 35,
+        },
+      ]),
+    });
+    expect(out.kind).toBe('matched');
+    assert(out.kind === 'matched');
+    expect(out.result.bid).toBe(59498);
+  });
+
+  test('refuses when tied direct 1-token candidates exist alongside trailing Ale candidate', async () => {
+    const out = await lookupBeer({
+      brewery: 'Browar Testowy',
+      name: 'Cask',
+      abv: 7.4,
+      search: fakeSearch(() => [
+        {
+          bid: 59501,
+          beer_name: 'Cask',
+          brewery_name: 'Browar Testowy',
+          style: 'Porter',
+          abv: 5.0,
+          global_rating: 3.9,
+          rating_count: 40,
+        },
+        {
+          bid: 59502,
+          beer_name: 'Cask',
+          brewery_name: 'Browar Testowy',
+          style: 'Stout',
+          abv: 5.0,
+          global_rating: 3.8,
+          rating_count: 35,
+        },
+        {
+          bid: 59503,
+          beer_name: 'Cask Ale',
+          brewery_name: 'Browar Testowy',
+          style: 'Strong Ale',
+          abv: 7.4,
+          global_rating: 3.8,
+          rating_count: 30,
+        },
+      ]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('refuses alcohol-class mismatch (alcoholic input vs Non-Alcoholic Fruit Ale)', async () => {
+    const out = await lookupBeer({
+      brewery: 'Reden Brewery',
+      name: 'Mango 15°',
+      abv: 5.6,
+      search: fakeSearch(() => [
+        {
+          bid: 910001,
+          beer_name: 'Mango Fruit Ale',
+          brewery_name: 'Reden',
+          style: 'Non-Alcoholic - Fruited',
+          abv: 5.6,
+          global_rating: 3.5,
+          rating_count: 120,
+        },
+        mangoCandidates[1],
+      ]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+});

@@ -715,6 +715,45 @@ export async function lookupBeer(
     }
     return hits.size === 1 ? [...hits.values()][0] : null;
   };
+  // #927: Narrow refusal refinement for bare non-style stems (`Mango 15°` -> `Mango Fruit Ale`,
+  // `Piernikowe 18°` -> `Piernikowe Ale`) when Stage 2a.5 ties or misses. Checks `identityName`
+  // so an explicit stripped style word (`IPA`, `Lager`, ...) remains protected even after retries.
+  const styleAleSuffixRescue = (pool: SearchResult[]): SearchResult | null => {
+    if (abv == null) return null;
+    const breweryNorm = normalizeBrewery(brewery);
+    const origIdent = nameIdentity(identityName, breweryNorm);
+    if (origIdent.restored || origIdent.value === '') return null;
+    const origClean = stripBreweryFromName(baseNormalize(stripSearchNoise(identityName)), breweryNorm);
+    if (origClean !== origIdent.value) return null;
+
+    const ident = nameIdentity(name, breweryNorm);
+    if (ident.restored || ident.value === '') return null;
+    const cleanInput = stripBreweryFromName(baseNormalize(stripSearchNoise(name)), breweryNorm);
+    if (cleanInput !== ident.value) return null;
+
+    if (pool.some((result) => {
+      const candNorm = baseNormalize(stripSearchNoise(result.beer_name));
+      const candId = candIdent(result).value;
+      const stripped = stripBreweryFromName(candNorm, normalizeBrewery(result.brewery_name));
+      return candNorm === ident.value || candId === ident.value || stripped === ident.value;
+    })) {
+      return null;
+    }
+
+    const hits = new Map<number, SearchResult>();
+    for (const result of pool) {
+      if (isAlcoholClassMismatch(abv, identityName, result)) continue;
+      if (result.abv == null || result.abv <= 0 || Math.abs(result.abv - abv) > ABV_TOLERANCE) continue;
+      const candClean = stripBreweryFromName(
+        baseNormalize(stripSearchNoise(result.beer_name)),
+        normalizeBrewery(result.brewery_name),
+      );
+      const stem = candClean.replace(/\s+(?:fruit\s+)?ale$/, '');
+      if (stem === candClean || stem === '' || stem !== ident.value) continue;
+      hits.set(result.bid, result);
+    }
+    return hits.size === 1 ? [...hits.values()][0] : null;
+  };
   // Refinement of a refusal only: a matched outcome passes through untouched.
   const judge = (results: SearchResult[]): LookupOutcome | null => {
     const outcome = matchAgainst(results);
@@ -722,7 +761,10 @@ export async function lookupBeer(
     refusedStrictPools.push(...lastStrictPool);
     if (outcome?.kind !== 'not_found') return outcome;
     // Uniqueness is over every strict pool this lookup refused so far, not just this one.
-    const rescued = colonPrefixRescue(refusedStrictPools) ?? movedLetterRescue(refusedStrictPools);
+    const rescued =
+      colonPrefixRescue(refusedStrictPools) ??
+      movedLetterRescue(refusedStrictPools) ??
+      styleAleSuffixRescue(refusedStrictPools);
     if (!rescued) return outcome;
     rescueDecided = true;
     return { kind: 'matched', result: rescued };
@@ -1318,6 +1360,10 @@ export async function lookupBeer(
 
   // #746 / #659: every search attempt ended without a match (matchAgainst returned null). Same refinement
   // as in judge(), over all strict pools this lookup refused.
-  const rescued = rescueDecided ? null : (colonPrefixRescue(refusedStrictPools) ?? movedLetterRescue(refusedStrictPools));
+  const rescued = rescueDecided
+    ? null
+    : (colonPrefixRescue(refusedStrictPools) ??
+      movedLetterRescue(refusedStrictPools) ??
+      styleAleSuffixRescue(refusedStrictPools));
   return rescued ? { kind: 'matched', result: rescued } : notFound();
 }
