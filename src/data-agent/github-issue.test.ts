@@ -31,6 +31,11 @@ describe('readIssue', () => {
     expect(t.calls).toEqual([URL]);
   });
 
+  it('the repository named in another capitalization is the same repository', async () => {
+    const t = answering({ status: 200, body: { ...ISSUE, repository_url: 'https://api.github.com/repos/YSilvestrov/Warsaw-Beer-Bot' } });
+    expect(await readIssue(1061, t)).toEqual({ ok: true, state: 'open', isPull: false, labels: ['orphan-triage', 'matcher-bug'], body: ISSUE.body });
+  });
+
   it('a pull request is told apart by its pull_request field', async () => {
     const t = answering({ status: 200, body: { ...ISSUE, pull_request: { url: 'x' } } });
     expect(await readIssue(1061, t)).toEqual({ ok: true, state: 'open', isPull: true, labels: ['orphan-triage', 'matcher-bug'], body: ISSUE.body });

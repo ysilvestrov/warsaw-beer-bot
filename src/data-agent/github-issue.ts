@@ -41,7 +41,9 @@ export async function readIssue(n: number, deps: { fetch: GithubFetch }): Promis
   // other answer is not one the decision can be judged on, so "ask again", never a final refusal.
   if (!isObject(body) || (body.state !== 'open' && body.state !== 'closed') || !Array.isArray(body.labels)) return UNAVAILABLE;
   // Issue numbers are local to a repository: the issue asked for is this number IN THIS repository.
-  if (body.number !== n || body.repository_url !== REPO_API.replace(/\/$/, '')) return UNAVAILABLE;
+  // Owner and repository names are case-insensitive on GitHub, so is the comparison.
+  if (body.number !== n || typeof body.repository_url !== 'string'
+    || body.repository_url.toLowerCase() !== REPO_API.replace(/\/$/, '').toLowerCase()) return UNAVAILABLE;
   if (body.body !== null && typeof body.body !== 'string') return UNAVAILABLE;
   const labels: string[] = [];
   for (const label of body.labels) {
