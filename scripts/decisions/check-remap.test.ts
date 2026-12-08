@@ -91,6 +91,23 @@ describe('check', () => {
     expect(await check({ snapshot: w.snapshot, file: w.file(w.remap()), issue: w.issue(issue(w)) })).toBe(line);
   });
 
+  test.each([
+    ['an empty saved answer', ''],
+    ['a truncated saved answer', '{"number": 1061, "state": "op'],
+  ])('%s: to.unavailable, not a crash', async (_name, text) => {
+    const w = world();
+    w.close();
+    const saved = join(w.dir, 'issue-bad.json');
+    writeFileSync(saved, text);
+    expect(await check({ snapshot: w.snapshot, file: w.file(w.remap()), issue: saved })).toBe('check: to.unavailable');
+  });
+
+  test('a saved answer that does not exist: to.unavailable', async () => {
+    const w = world();
+    w.close();
+    expect(await check({ snapshot: w.snapshot, file: w.file(w.remap()), issue: join(w.dir, 'missing.json') })).toBe('check: to.unavailable');
+  });
+
   test('a file the schema refuses names the field, not a value', async () => {
     const w = world();
     w.close();
@@ -136,5 +153,6 @@ test('the command prints one line and exits 0 on ok, 1 on a problem, 2 on bad ar
     run('--snapshot', w.snapshot, '--file', ok),
     run('--snapshot', w.snapshot, '--file', ok, '--issue', w.issue({ ...w.childIssue(), state: 'closed' })),
     run('--snapshot', w.snapshot),
-  ]).toEqual([[0, 'check: ok\n'], [1, 'check: to.state\n'], [2, '']]);
+    run('--snapshot', join(w.dir, 'no-such.db'), '--file', ok),
+  ]).toEqual([[0, 'check: ok\n'], [1, 'check: to.state\n'], [2, ''], [2, '']]);
 });

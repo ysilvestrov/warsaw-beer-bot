@@ -12,7 +12,8 @@
  * Prints one line: `check: ok` (exit 0), or `check: <what>` (exit 1) — the first thing that does not
  * hold: `file` (the schema, with the message), `rows.on_to` (a row already on `to`: nothing to propose),
  * a `RemapStaleField` of the service (`rows.*`, `to.*`), or `to.unavailable` (the saved answer is not
- * one the service could judge on). Exit 2 on bad arguments.
+ * one the service could judge on, unreadable or not JSON). Exit 2 on bad arguments or a snapshot that
+ * cannot be opened, with the reason on stderr.
  */
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -57,7 +58,13 @@ export async function check(args: CheckArgs): Promise<string> {
     // A proposal moves every row it names; a row already on `to` means the file is not what to propose.
     if (state.move.length !== decision.rows.length || state.clear.length > 0) return 'check: rows.on_to';
     if (args.issue === null) return 'check: ok';
-    const saved: unknown = JSON.parse(readFileSync(args.issue, 'utf8'));
+    // An empty, truncated or unreadable saved answer is not one the service could judge on either.
+    let saved: unknown;
+    try {
+      saved = JSON.parse(readFileSync(args.issue, 'utf8'));
+    } catch {
+      return 'check: to.unavailable';
+    }
     const issue = await readIssue(decision.to, { fetch: async () => ({ status: 200, json: async () => saved }) });
     if (!issue.ok && issue.reason === 'github_unavailable') return 'check: to.unavailable';
     const target = targetScope(issue as Exclude<typeof issue, { ok: false; reason: 'github_unavailable' }>);
@@ -74,7 +81,13 @@ async function main(): Promise<number> {
     console.error(USAGE);
     return 2;
   }
-  const line = await check(args);
+  let line: string;
+  try {
+    line = await check(args);
+  } catch (e) {
+    console.error(`decisions:check-remap: ${(e as Error).message}`);
+    return 2;
+  }
   console.log(line);
   return line === 'check: ok' ? 0 : 1;
 }
