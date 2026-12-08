@@ -9,7 +9,7 @@ import { makeTempDirectory } from './test-temp';
 import { DEPLOYED_EXIT_CODES, REFUSAL_EXIT_CODES, SETTLE_SECONDS } from './data-agent-client/cli';
 import { STALE_VERDICT_FILE_MS } from '../src/jobs/adjudicate-apply';
 import { isAllowedAgentBranch } from './agent-mcp/core';
-import { parseDecisionFile } from '../src/domain/decision-file';
+import { DECISION_ID_RE, parseDecisionFile } from '../src/domain/decision-file';
 
 // docs/agent/triage-fixer.md is the whole of what the cloud agent knows: it quotes exit codes,
 // thresholds, npm scripts and labels that live in the code. A drift between the two would not fail
@@ -280,6 +280,10 @@ test('the decision-PR path check greps with the pattern of the Terms', () => {
 
 test.each([
   ['decisions/2026-12-05-pin-37895.json', true],
+  ['decisions/2026-12-09-remap-511-1061.json', true],
+  ['decisions/2026-12-09-remap-0-1061.json', false],
+  ['decisions/2026-12-09-remap-0511-1061.json', false],
+  ['decisions/2026-12-09-remap-511.json', false],
   ['decisions/README.md', false],
   ['decisions/x/2026-12-05-pin-1.json', false],
   ['decisions/2026-12-05-pin-1.json.bak', false],
@@ -803,4 +807,15 @@ test.each([
 test('no-fix verdicts no longer demand that the service runs the probe commit itself', () => {
   expect([flat.includes('if .revision == $m then "same"'), flat.includes('сервіс не на `main` цього прогону'), flat.includes('`deployed --contains <M>`')])
     .toEqual([false, false, false]);
+});
+
+// The path pattern of a decision PR is the service's own id pattern, wrapped as a path: a file the
+// agent may put in such a PR is exactly a file `decide` can be asked to execute.
+test('the decision-PR path pattern is the decision id pattern of the code', () => {
+  expect(decisionPathPattern).toBe(`^decisions/${DECISION_ID_RE.source.slice(1, -1)}\\.json$`);
+});
+
+test('a child issue is reconciled by its parent\'s decision PR, never by the label-without-PR row', () => {
+  expect(instruction).toContain('**Дочірнє issue** (Терміни) звіряє лише рядок 0, замість рядків 1–5');
+  expect(instruction).toContain("grep -E '^decisions/[0-9]{4}-[0-9]{2}-[0-9]{2}-remap-<P>-<C>\\.json$'");
 });
