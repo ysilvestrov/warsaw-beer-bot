@@ -12,7 +12,7 @@ import type { MergeProof } from '../merge-proof';
 import type { DeployedRevision } from '../revision';
 import { GateRefused, type UntappdGate } from '../untappd-gate';
 import type { RefusalReason } from './refusal';
-import { examineRemap, RemapStale, targetScope, fitsScope, writeRemap, type RemapStaleField } from './decide-remap';
+import { examineRemap, RemapStale, targetScope, writeRemap, type RemapStaleField } from './decide-remap';
 import type { SkillDef, SkillOutcome } from './registry';
 
 const Input = z.strictObject({ decisionId: z.string().regex(DECISION_ID_RE) });
@@ -228,7 +228,8 @@ export function decideSkill(deps: {
         if (!issue.ok && issue.reason === 'github_unavailable') return refuse('github_unavailable');
         const target = targetScope(issue as Exclude<IssueRead, { ok: false; reason: 'github_unavailable' }>);
         if (!target.ok) return refuse('decision_stale', target.field);
-        if (!fitsScope(before.move, target.scope)) return refuse('decision_stale', 'to.scope');
+        // The rows against the scope only under the write lock (writeRemap): the snapshot above is older
+        // than the GitHub read, and a row that came to fit the scope meanwhile must not be refused for good.
 
         if (!deps.sameDatabase()) return replaced();
         let db: DB | undefined;

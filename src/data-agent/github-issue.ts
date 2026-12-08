@@ -37,8 +37,11 @@ export async function readIssue(n: number, deps: { fetch: GithubFetch }): Promis
   // As in the merge proof: only a 404 whose message is exactly `Not Found` says the issue is absent; any
   // other 404 (a replica lagging, a proxy) is "ask again", never the final answer that burns the approval.
   if (res.status === 404) return isObject(body) && body.message === 'Not Found' ? { ok: false, reason: 'missing' } : UNAVAILABLE;
-  if (!isObject(body) || typeof body.state !== 'string' || !Array.isArray(body.labels)) return UNAVAILABLE;
-  if (body.body !== null && body.body !== undefined && typeof body.body !== 'string') return UNAVAILABLE;
+  // Only the two states GitHub has, the issue asked for, and a body that is there (null when empty): any
+  // other answer is not one the decision can be judged on, so "ask again", never a final refusal.
+  if (!isObject(body) || (body.state !== 'open' && body.state !== 'closed') || !Array.isArray(body.labels)) return UNAVAILABLE;
+  if (body.number !== n) return UNAVAILABLE;
+  if (body.body !== null && typeof body.body !== 'string') return UNAVAILABLE;
   const labels: string[] = [];
   for (const label of body.labels) {
     if (!isObject(label) || typeof label.name !== 'string') return UNAVAILABLE;

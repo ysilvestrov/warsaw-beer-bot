@@ -12,7 +12,7 @@ import { z } from 'zod';
  * `<YYYY-MM-DD>-pin-<beer_id>` or `<YYYY-MM-DD>-remap-<from>-<to>` (spec 2026-12-08-agent-decisions-remap-design.md).
  * The only shapes an id may have before it reaches a path or a URL.
  */
-export const DECISION_ID_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-(pin-[0-9]+|remap-[0-9]+-[0-9]+)$/;
+export const DECISION_ID_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-(pin-[0-9]+|remap-[1-9][0-9]*-[1-9][0-9]*)$/;
 
 /** The repository path of a decision file. Throws on an id that is not of the decision shape. */
 export function decisionPath(id: string): string {

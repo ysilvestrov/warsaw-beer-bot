@@ -31,6 +31,9 @@ describe('DECISION_ID_RE and decisionPath', () => {
     ['a different kind', '2026-12-05-unpin-1'],
     ['a remap without its target', '2026-12-05-remap-1'],
     ['a remap with a third number', '2026-12-05-remap-1-2-3'],
+    ['a remap from issue 0', '2026-12-05-remap-0-1061'],
+    ['a remap whose from has a leading zero', '2026-12-05-remap-0511-1061'],
+    ['a remap whose to has a leading zero', '2026-12-05-remap-511-01061'],
     ['no beer id', '2026-12-05-pin-'],
     ['a two-digit year', '26-12-05-pin-1'],
     ['a trailing newline', '2026-12-05-pin-1\n'],
@@ -238,9 +241,9 @@ describe('parseDecisionFile: remap', () => {
     expect(() => parseDecisionFile({ ...remap(), ...change }, REMAP_ID)).toThrow(err('from, to: do not match the id'));
   });
 
-  it('an id that writes from with a leading zero is another id than from 511', () => {
+  it('an id that writes from with a leading zero is not a decision id at all', () => {
     const id = '2026-12-09-remap-0511-1061';
-    expect(() => parseDecisionFile({ ...remap(), id }, id)).toThrow(err('from, to: do not match the id'));
+    expect(() => parseDecisionFile({ ...remap(), id }, id)).toThrow(err('id: invalid'));
   });
 
   it('a row twice is refused, naming the repeat', () => {

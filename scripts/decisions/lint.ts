@@ -111,7 +111,9 @@ function remapProblems(remaps: { path: string; d: RemapDecision }[]): string[] {
       const first = firstOut.get(key);
       if (first === undefined) firstOut.set(key, path);
       else problems.push(`${path}: moves beer ${row.beerId} out of #${d.from} again (${first}); at most one remap per row and issue in ${DIR}/`);
-      edges.set(row.beerId, [...(edges.get(row.beerId) ?? []), { from: d.from, to: d.to, path }]);
+      const moves = edges.get(row.beerId);
+      if (moves === undefined) edges.set(row.beerId, [{ from: d.from, to: d.to, path }]);
+      else moves.push({ from: d.from, to: d.to, path });
     }
   }
   for (const [beerId, moves] of edges) {
@@ -124,27 +126,38 @@ function remapProblems(remaps: { path: string; d: RemapDecision }[]): string[] {
 }
 
 /** The files of one cycle among a row's moves (sorted, distinct), or null when the moves form none. */
-function findCycle(moves: { from: number; to: number; path: string }[]): string[] | null {
+export function findCycle(moves: { from: number; to: number; path: string }[]): string[] | null {
   const out = new Map<number, { to: number; path: string }[]>();
-  for (const m of moves) out.set(m.from, [...(out.get(m.from) ?? []), m]);
-  const onPath: { issue: number; path: string }[] = [];
+  for (const m of moves) {
+    const list = out.get(m.from);
+    if (list === undefined) out.set(m.from, [m]);
+    else list.push(m);
+  }
+  // Depth-first with an explicit stack: a long legitimate chain must not exhaust the call stack.
   const done = new Set<number>();
-  const visit = (issue: number): string[] | null => {
-    const at = onPath.findIndex((p) => p.issue === issue);
-    if (at >= 0) return [...new Set(onPath.slice(at).map((p) => p.path))].sort();
-    if (done.has(issue)) return null;
-    for (const next of out.get(issue) ?? []) {
-      onPath.push({ issue, path: next.path });
-      const found = visit(next.to);
-      onPath.pop();
-      if (found !== null) return found;
-    }
-    done.add(issue);
-    return null;
-  };
   for (const start of out.keys()) {
-    const found = visit(start);
-    if (found !== null) return found;
+    if (done.has(start)) continue;
+    // Each frame: an issue on the current path, the file that led to it, and the next edge to try.
+    const stack: { issue: number; via: string | null; next: number }[] = [{ issue: start, via: null, next: 0 }];
+    const onPath = new Set<number>([start]);
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      const edge = (out.get(top.issue) ?? [])[top.next++];
+      if (edge === undefined) {
+        stack.pop();
+        onPath.delete(top.issue);
+        done.add(top.issue);
+        continue;
+      }
+      if (onPath.has(edge.to)) {
+        const at = stack.findIndex((f) => f.issue === edge.to);
+        const files = [...stack.slice(at + 1).map((f) => f.via as string), edge.path];
+        return [...new Set(files)].sort();
+      }
+      if (done.has(edge.to)) continue;
+      stack.push({ issue: edge.to, via: edge.path, next: 0 });
+      onPath.add(edge.to);
+    }
   }
   return null;
 }

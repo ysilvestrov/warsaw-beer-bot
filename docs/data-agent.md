@@ -348,7 +348,7 @@ npm run -s data-agent -- <команда> …
   `decisions/<decisionId>.json`: пін (дизайн: `docs/superpowers/specs/2026-12/2026-12-05-agent-decisions-pin-design.md`)
   чи перемап рядків (`docs/superpowers/specs/2026-12/2026-12-08-agent-decisions-remap-design.md`, нижче).
   Від викликача — лише id: `<YYYY-MM-DD>-pin-<beer_id>` чи `<YYYY-MM-DD>-remap-<from>-<to>`, рівно за
-  шаблоном `^[0-9]{4}-[0-9]{2}-[0-9]{2}-(pin-[0-9]+|remap-[0-9]+-[0-9]+)$` (інакше клієнт відповідає
+  шаблоном `^[0-9]{4}-[0-9]{2}-[0-9]{2}-(pin-[0-9]+|remap-[1-9][0-9]*-[1-9][0-9]*)$` (інакше клієнт відповідає
   кодом 2 і нічого не надсилає; іншого прапорця немає). Кроки 1–2 спільні; кроки 3–5 нижче — для піна. Зміст рішення сервіс бере з GitHub сам. Порядок, кожна відмова — без
   запису:
   1. **Згода** — публічний API GitHub без токена (таймаут 10 с, лише `GET`, лише цей репозиторій),
@@ -414,11 +414,14 @@ npm run -s data-agent -- <команда> …
      `review_class`. Інакше — `decision_stale`. Усі рядки на `to` і жодного для `cleared` —
      `already_applied` без запису й без запиту до GitHub.
   4. **«Куди»** — `GET issues/<to>` з публічного API GitHub (той самий fetch: без токена, 10 с).
-     Мережа, 403/429/5xx, відповідь не тієї форми — `github_unavailable`. 404/410, PR, не `open`, без
-     мітки `orphan-triage`, без блоку `triage-scope`, або рядок на `from` суперечить скоупу
-     (`rowSatisfiesScope` з його `review_class`) — `decision_stale`.
+     Мережа, 403/429/5xx, 404 без `message` рівно `Not Found`, відповідь не тієї форми (стан не
+     `open`/`closed`, без поля `body`, інший `number`) — `github_unavailable`. 404 `Not Found`/410, PR, не
+     `open`, без мітки `orphan-triage`, без блоку `triage-scope` — `decision_stale`.
   5. **Запис** — перевірка файла БД до й після відкриття хендла запису; одна транзакція `IMMEDIATE`, у
-     якій кроки 3 і перевірка скоупу (з тим самим тілом issue) повторюються на хендлі запису, далі
+     якій крок 3 повторюється на хендлі запису, а рядки на `from`, якими вони є **під замком**,
+     звіряються зі скоупом прочитаного тіла issue (`rowSatisfiesScope` з власним `review_class` рядка;
+     суперечить — `decision_stale`, усе відкочено; знімок до запиту в GitHub для цього не береться:
+     рядок міг тим часом почати відповідати скоупу), далі
      `UPDATE enrich_failures SET issue_number = <to>, unrescued_at = NULL, unrescued_issue = NULL` для
      кожного рядка на `from` і зняття чужого маркера для кожного з `cleared` — кожен рівно один рядок,
      інакше все відкочено. `review_class` не пишеться. Untappd не викликається.

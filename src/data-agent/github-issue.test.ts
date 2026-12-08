@@ -5,7 +5,7 @@ import type { GithubFetch } from './merge-proof';
 const URL = 'https://api.github.com/repos/ysilvestrov/warsaw-beer-bot/issues/1061';
 const SCOPE = '```triage-scope\n{"beer_ids":[37586],"where":[]}\n```';
 // The fields of GET issues/933, measured 2026-12-08 (spec, П3), trimmed.
-const ISSUE = { state: 'open', labels: [{ name: 'orphan-triage' }, { name: 'matcher-bug' }], body: `Scope: beer_ids 37586\n\n${SCOPE}` };
+const ISSUE = { number: 1061, state: 'open', labels: [{ name: 'orphan-triage' }, { name: 'matcher-bug' }], body: `Scope: beer_ids 37586\n\n${SCOPE}` };
 
 type Answer = { status: number; body?: unknown; badJson?: true } | 'throw';
 
@@ -36,7 +36,7 @@ describe('readIssue', () => {
   });
 
   it('a closed issue with a null body reads as closed with an empty body', async () => {
-    const t = answering({ status: 200, body: { state: 'closed', labels: [], body: null } });
+    const t = answering({ status: 200, body: { number: 1061, state: 'closed', labels: [], body: null } });
     expect(await readIssue(1061, t)).toEqual({ ok: true, state: 'closed', isPull: false, labels: [], body: '' });
   });
 
@@ -68,10 +68,14 @@ describe('readIssue', () => {
   });
 
   it.each([
-    ['no state', { labels: [], body: '' }],
-    ['labels not an array', { state: 'open', labels: 'orphan-triage', body: '' }],
-    ['a label without a name', { state: 'open', labels: [{}], body: '' }],
-    ['a body that is a number', { state: 'open', labels: [], body: 5 }],
+    ['no state', { number: 1061, labels: [], body: '' }],
+    ['a state GitHub does not have', { ...ISSUE, state: 'unknown' }],
+    ['no body field at all', { number: 1061, state: 'open', labels: [] }],
+    ['another issue number (a transfer or a redirect)', { ...ISSUE, number: 1062 }],
+    ['no number', { state: 'open', labels: [], body: '' }],
+    ['labels not an array', { number: 1061, state: 'open', labels: 'orphan-triage', body: '' }],
+    ['a label without a name', { number: 1061, state: 'open', labels: [{}], body: '' }],
+    ['a body that is a number', { number: 1061, state: 'open', labels: [], body: 5 }],
     ['an array', []],
   ])('a 200 body with %s is github_unavailable', async (_name, body) => {
     expect(await readIssue(1061, answering({ status: 200, body }))).toEqual(UNAVAILABLE);

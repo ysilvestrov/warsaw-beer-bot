@@ -235,7 +235,6 @@ describe('the issue the rows move to', () => {
     ['it is closed', (ids) => ({ ...openIssue({ beer_ids: ids, where: [] }), state: 'closed' } as IssueRead), 'to.state'],
     ['it has no orphan-triage label', (ids) => ({ ...openIssue({ beer_ids: ids, where: [] }), labels: ['matcher-bug'] } as IssueRead), 'to.label'],
     ['it has no scope block', () => ({ ok: true, state: 'open', isPull: false, labels: ['orphan-triage'], body: 'Механізм без скоупу.' }), 'to.scope'],
-    ['a row contradicts its scope', (ids) => openIssue({ beer_ids: [ids[0]], where: [{ col: 'candidates_count', op: '>', value: 5 }] }), 'to.scope'],
   ])('%s: decision_stale, nothing opened, nothing written', async (_name, issue, field) => {
     const log = capture();
     const f = fixture({ issue: async (ids) => issue(ids), logStream: log.logStream });
@@ -244,6 +243,29 @@ describe('the issue the rows move to', () => {
       outcome: STALE, unchanged: before, calls: { readIssue: [TO], opened: 0 },
       refusals: [{ reason: 'decision_stale', decisionId: ID, field }],
     });
+  });
+
+  // Judged under the write lock on the rows as they are then, never on the snapshot older than the read.
+  test('a row contradicts its scope: decision_stale, the transaction rolled back, nothing written', async () => {
+    const log = capture();
+    const f = fixture({ issue: async (ids) => openIssue({ beer_ids: [ids[0]], where: [{ col: 'candidates_count', op: '>', value: 5 }] }), logStream: log.logStream });
+    const before = f.failures();
+    expect({ outcome: await f.dispatch(), unchanged: f.failures(), calls: f.calls, refusals: log.refusals() }).toEqual({
+      outcome: STALE, unchanged: before, calls: { readIssue: [TO], opened: 1 },
+      refusals: [{ reason: 'decision_stale', decisionId: ID, field: 'to.scope' }],
+    });
+  });
+
+  test('a row that came to fit the scope during the GitHub read: applied on the rows as they are under the lock', async () => {
+    const f = fixture({
+      issue: async (ids, { path }) => {
+        const w = openDb(path);
+        w.prepare('UPDATE enrich_failures SET candidates_count = 7 WHERE beer_id = ?').run(ids[1]);
+        w.close();
+        return openIssue({ beer_ids: [ids[0]], where: [{ col: 'candidates_count', op: '>', value: 5 }] });
+      },
+    });
+    expect(await f.dispatch()).toEqual(answer('applied', f.ids, []));
   });
 
   test('a scope whose `where` admits the rows outside its cohort: applied', async () => {

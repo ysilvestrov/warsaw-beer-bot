@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { makeTempDirectory } from '../test-temp';
-import { changedPaths, lint, lintChangedPaths, parseArgs, type Git } from './lint';
+import { changedPaths, findCycle, lint, lintChangedPaths, parseArgs, type Git } from './lint';
 
 const CLI = resolve(__dirname, 'lint.ts');
 // The repository's own tsx: `npx tsx` run from a fixture outside the project asks the registry.
@@ -411,5 +411,31 @@ describe('the command', () => {
     const r = repo();
     const out = run(r.dir, ['--base']);
     expect([out.status, out.stdout, out.stderr]).toEqual([2, '', 'usage: npm run -s decisions:lint -- [--base <ref>]\n']);
+  });
+});
+
+describe('findCycle', () => {
+  const move = (from: number, to: number) => ({ from, to, path: `decisions/x-remap-${from}-${to}.json` });
+
+  test('a chain of 100 000 moves is no cycle, and does not exhaust the call stack', () => {
+    const chain = Array.from({ length: 100_000 }, (_, i) => move(i + 1, i + 2));
+    expect(findCycle(chain)).toBe(null);
+  });
+
+  test('a long chain that returns to its start names every file of the cycle once', () => {
+    const chain = [...Array.from({ length: 4 }, (_, i) => move(i + 1, i + 2)), move(5, 1)];
+    expect(findCycle(chain)).toEqual(chain.map((m) => m.path).sort());
+  });
+
+  test('a cycle off a chain names only the files of the cycle', () => {
+    expect(findCycle([move(1, 2), move(2, 3), move(3, 2)])).toEqual([move(2, 3).path, move(3, 2).path].sort());
+  });
+
+  test('two branches into one issue are no cycle', () => {
+    expect(findCycle([move(1, 3), move(2, 3), move(3, 4)])).toBe(null);
+  });
+
+  test('no moves: no cycle', () => {
+    expect(findCycle([])).toBe(null);
   });
 });
