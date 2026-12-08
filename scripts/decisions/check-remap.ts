@@ -32,7 +32,8 @@ export function parseArgs(argv: string[]): CheckArgs | null {
   const flags = new Map<string, string>();
   for (let i = 0; i < argv.length; i += 2) {
     const [flag, value] = [argv[i], argv[i + 1]];
-    if (!['--snapshot', '--file', '--issue'].includes(flag) || value === undefined || value === '' || flags.has(flag)) return null;
+    // A value that looks like a flag is a missing value, never a path.
+    if (!['--snapshot', '--file', '--issue'].includes(flag) || value === undefined || value === '' || value.startsWith('--') || flags.has(flag)) return null;
     flags.set(flag, value);
   }
   const snapshot = flags.get('--snapshot');
@@ -43,11 +44,20 @@ export function parseArgs(argv: string[]): CheckArgs | null {
 
 /** The verdict line for a file against a snapshot, and against the saved issue answer when given. */
 export async function check(args: CheckArgs): Promise<string> {
+  const name = basename(args.file);
+  if (!name.endsWith('.json')) return 'check: file — not a <id>.json file';
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(args.file, 'utf8'));
+  } catch {
+    // Not the error's text: it would repeat the path, which may hold anything, a newline included.
+    return 'check: file — not readable JSON';
+  }
   let decision;
   try {
-    const id = basename(args.file).replace(/\.json$/, '');
-    decision = parseDecisionFile(JSON.parse(readFileSync(args.file, 'utf8')), id);
+    decision = parseDecisionFile(raw, name.slice(0, -'.json'.length));
   } catch (e) {
+    // The schema's messages name fields only, never a value of the file.
     return `check: file — ${(e as Error).message}`;
   }
   if (decision.kind !== 'remap') return 'check: file — not a remap decision';

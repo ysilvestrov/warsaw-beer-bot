@@ -115,6 +115,23 @@ describe('check', () => {
       .toBe('check: file — decision file: from, to: do not match the id; decision file: to: equals from');
   });
 
+  test('a file without the .json extension is refused, even with a valid remap inside', async () => {
+    const w = world();
+    w.close();
+    const bare = join(w.dir, '2026-12-09-remap-511-1061');
+    writeFileSync(bare, JSON.stringify(w.remap()));
+    expect(await check({ snapshot: w.snapshot, file: bare, issue: null })).toBe('check: file — not a <id>.json file');
+  });
+
+  test.each([
+    ['a missing file whose path holds a newline', (w: ReturnType<typeof world>) => join(w.dir, 'a\nb', `${ID}.json`)],
+    ['a file that is not JSON', (w: ReturnType<typeof world>) => { const p = join(w.dir, `${ID}.json`); writeFileSync(p, '{"kind":'); return p; }],
+  ])('%s: one line that repeats no path', async (_name, file) => {
+    const w = world();
+    w.close();
+    expect(await check({ snapshot: w.snapshot, file: file(w), issue: null })).toBe('check: file — not readable JSON');
+  });
+
   test('a pin file is not a remap decision', async () => {
     const w = world();
     w.close();
@@ -135,6 +152,8 @@ describe('parseArgs', () => {
     [['--snapshot', 's.db', '--file', ''], null],
     [['--snapshot', 's.db', '--file', 'f.json', '--file', 'g.json'], null],
     [['--snapshot', 's.db', '--file', 'f.json', '--force', '1'], null],
+    [['--snapshot', 's.db', '--file', 'f.json', '--issue', '--file'], null],
+    [['--snapshot', '--file', '--file', 'f.json'], null],
   ])('%j → %j', (argv, parsed) => {
     expect(parseArgs(argv)).toEqual(parsed);
   });
