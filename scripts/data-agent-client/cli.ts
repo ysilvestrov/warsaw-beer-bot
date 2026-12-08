@@ -464,8 +464,8 @@ export const SAME_CODE_MAX_SHOWN = 20;
 /**
  * Whether the running revision R runs the same code as `commit` M, by the predicate merge-deploy uses
  * (docs/superpowers/specs/2026-12/2026-12-08-no-fix-verdicts-same-code-design.md): R and M on one line of
- * history and no path between them that `deploy/ships.sh` marks SHIP under `deploy/rsync-filter`, both read
- * from M's git objects, not the working tree. 0 same code and settled, 20 different code (diverged, or
+ * history and no path between them that `deploy/ships.sh` (from M) marks SHIP under the `deploy/rsync-filter`
+ * of either commit, all read from git objects, not the working tree. 0 same code and settled, 20 different code (diverged, or
  * something that ships differs), 21 not proven, 22 same code but not settled yet. A failure is never "same".
  */
 async function runSameCode(commit: string, deps: DeployedDeps): Promise<CommandOutcome> {
@@ -500,24 +500,37 @@ async function runSameCode(commit: string, deps: DeployedDeps): Promise<CommandO
     }
     // --no-renames: with rename detection --name-only names only a rename's destination, so moving
     // src/x.ts to docs/ would read as SKIP although rsync --delete removes src/x.ts (as in merge-deploy).
-    const diff = deps.run('git', [...GIT_SAFE, '-c', 'core.quotePath=false', 'diff', '--no-renames', '--name-only', r, commit]);
+    // --no-relative: a diff.relative setting run from a subdirectory would hide paths outside it.
+    const diff = deps.run('git', [...GIT_SAFE, '-c', 'core.quotePath=false', 'diff', '--no-renames', '--no-relative', '--name-only', r, commit]);
     if (diff.status !== 0) return gitFailed('git diff', diff);
+    const asked = diff.stdout.split('\n').filter((l) => l.length > 0);
     const predicate = deps.run('git', [...GIT_SAFE, 'show', `${commit}:deploy/ships.sh`]);
     if (predicate.status !== 0) return gitFailed(`git show ${commit}:deploy/ships.sh`, predicate);
-    const filter = deps.run('git', [...GIT_SAFE, 'show', `${commit}:deploy/rsync-filter`]);
-    if (filter.status !== 0) return gitFailed(`git show ${commit}:deploy/rsync-filter`, filter);
-    const withFiles = deps.withFiles ?? withPrivateFiles;
-    const verdict = withFiles({ 'ships.sh': predicate.stdout, 'rsync-filter': filter.stdout },
-      (paths) => deps.run('bash', [paths['ships.sh'], paths['rsync-filter']], diff.stdout));
-    if (verdict.status !== 0) {
-      return notProven([verdict.timedOut === true
-        ? 'data-agent: deploy/ships.sh timed out — cannot tell whether the code is the same'
-        : `data-agent: deploy/ships.sh refused the diff (exit ${String(verdict.status)}) — cannot tell whether the code is the same`]);
+    // Both filters, as merge-deploy classifies: a filter at M that stopped shipping something must not
+    // be the only judge of whether that something differs.
+    const shipsUnder: Set<string>[] = [];
+    for (const at of [commit, r]) {
+      const filter = deps.run('git', [...GIT_SAFE, 'show', `${at}:deploy/rsync-filter`]);
+      if (filter.status !== 0) return gitFailed(`git show ${at}:deploy/rsync-filter`, filter);
+      const withFiles = deps.withFiles ?? withPrivateFiles;
+      const verdict = withFiles({ 'ships.sh': predicate.stdout, 'rsync-filter': filter.stdout },
+        (paths) => deps.run('bash', [paths['ships.sh'], paths['rsync-filter']], diff.stdout));
+      if (verdict.status !== 0) {
+        return notProven([verdict.timedOut === true
+          ? 'data-agent: deploy/ships.sh timed out — cannot tell whether the code is the same'
+          : `data-agent: deploy/ships.sh refused the diff (exit ${String(verdict.status)}) — cannot tell whether the code is the same`]);
+      }
+      const lines = verdict.stdout.split('\n').filter((l) => l.length > 0);
+      const odd = lines.find((l) => !/^(SHIP|SKIP) ./.test(l));
+      if (odd !== undefined) return notProven([`data-agent: deploy/ships.sh printed an unexpected line: ${shown(odd)}`]);
+      // merge-deploy's I2: an answer for fewer paths, or about other paths, says nothing — never "nothing ships".
+      const answered = lines.map((l) => l.slice('SHIP '.length));
+      if (answered.length !== asked.length || answered.some((path, i) => path !== asked[i])) {
+        return notProven([`data-agent: deploy/ships.sh answered for ${answered.length} path(s) other than the ${asked.length} asked about — cannot tell whether the code is the same`]);
+      }
+      shipsUnder.push(new Set(lines.filter((l) => l.startsWith('SHIP ')).map((l) => l.slice('SHIP '.length))));
     }
-    const lines = verdict.stdout.split('\n').filter((l) => l.length > 0);
-    const odd = lines.find((l) => !/^(SHIP|SKIP) ./.test(l));
-    if (odd !== undefined) return notProven([`data-agent: deploy/ships.sh printed an unexpected line: ${shown(odd)}`]);
-    shipping = lines.filter((l) => l.startsWith('SHIP ')).map((l) => l.slice('SHIP '.length));
+    shipping = asked.filter((path) => shipsUnder.some((set) => set.has(path)));
   }
   if (shipping.length > 0) {
     return {
