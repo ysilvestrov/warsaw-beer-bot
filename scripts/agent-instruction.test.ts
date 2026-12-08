@@ -328,7 +328,7 @@ test.each([
   'коли власник просить інший рядок — старий файл теж прибираєш',
   'Стару пару (рядок → старий bid) запиши рядком `Відхилено: <рядок>` у коментар розбору',
   'git -C /home/user/wt-<N> ls-files decisions/ | sed -n -E \'s/^decisions\\/[0-9]{4}-[0-9]{2}-[0-9]{2}-pin-([0-9]+)\\.json$/\\1/p\' | sort | uniq -d',
-  'Вивід мусить бути порожнім (кожен надрукований `beer_id` має в гілці два файли рішень, і мердж виконав би старий першим) — інакше зупинка з цим виводом і без пушу.',
+  'Обидва виводи мусять бути порожніми (кожен надрукований `beer_id` має в гілці два файли піна чи два файли перемапу з `<N>`, і мердж виконав би старий першим чи відмовив би в лінтері) — інакше зупинка з цим виводом і без пушу.',
   'і каже, що мердж цього PR усе одно виконав би кожен із них, тож PR треба закрити без мерджу',
   // A merged decision runs whatever the state of its issue; a closed issue is never reopened.
   'хоч би в якому стані було його issue (відкрите чи закрите)',
@@ -909,4 +909,38 @@ test('the child issue template puts the agent\'s first line first and the scope 
   const template = /\*\*Дочірнє issue\*\* \(тіло[\s\S]*?````markdown\n([\s\S]*?)\n````/.exec(instruction)![1];
   expect(template.split('\n')[0]).toBe('triage-fixer: створено з #<P>');
   expect(template.trimEnd().endsWith('```triage-scope\n<вивід jq кроку 2>\n```')).toBe(true);
+});
+
+test.each(['дочірнє issue закрито', 'рядки перенесено'])('the template header «%s» appears exactly once as a template line', (header) => {
+  expect(instruction.match(new RegExp(`^\\*\\*triage-fixer: ${header}\\*\\*$`, 'gm'))).toHaveLength(1);
+});
+
+// Section 10а, step 8, as written: the jq that turns each file of a PR closed without a merge into a
+// `Відхилено:` line gives the pin shape for a pin and the remap shape section 10б, step 1 reads.
+const rejectJq = /base64 -d \| jq -c '(if \.kind == "remap"[^']+)'/.exec(instruction)![1];
+
+test.each([
+  ['a pin file', { kind: 'pin', id: '2026-12-05-pin-37895', beer: { id: 37895, brewery: 'Brokreacja Brewery', name: 'TEST DRIVE', abv: 0.5 }, links: [], target: { bid: 5039134, brewery: 'Brokreacja', name: 'Test Drive' }, outcome: { kind: 'set' } },
+    '{"beerId":37895,"brewery":"Brokreacja Brewery","name":"TEST DRIVE","bid":5039134}'],
+  ['a remap file', { kind: 'remap', id: '2026-12-09-remap-511-1061', from: 511, to: 1061, rows: [{ beerId: 37586, brewery: 'Old Nation', name: 'B-43', unrescued: null }, { beerId: 30036, brewery: 'M', name: 'LSD', unrescued: null }] },
+    '{"remap":[511,1061],"beerIds":[37586,30036]}'],
+])('the rejection jq of a closed decision PR turns %s into its line', (_name, file, line) => {
+  const out = spawnSync('jq', ['-c', rejectJq], { input: JSON.stringify(file), encoding: 'utf8' });
+  expect([out.status, out.stdout]).toEqual([0, `${line}\n`]);
+});
+
+// Section 10б, step 1: a rejection line of the remap shape keeps back a group that shares a row with it,
+// from the same issue only; a pin rejection line never does.
+const rejectedRemapJq = /--argjson n <N> '(\[\$r\[\] \| select\(\.remap\?[^']+)'/.exec(instruction)![1];
+
+test.each([
+  ['a group sharing a row with a rejected remap from this issue', [37586, 40], 511, 1],
+  ['a group with no row of it', [1, 2], 511, 0],
+  ['the same rows from another issue', [37586], 999, 0],
+] as const)('the rejected-remap filter counts %s as %i', (_name, ids, n, count) => {
+  const dir = makeTempDirectory('wbb-rejected-remap-');
+  const rejected = path.join(dir, 'rejected.jsonl');
+  writeFileSync(rejected, '{"beerId":37586,"brewery":"Old Nation","name":"B-43","bid":5}\n{"remap":[511,1061],"beerIds":[37586,30036]}\n');
+  const out = spawnSync('jq', ['-n', '--slurpfile', 'r', rejected, '--argjson', 'ids', JSON.stringify(ids), '--argjson', 'n', String(n), rejectedRemapJq], { encoding: 'utf8' });
+  expect([out.status, out.stdout]).toEqual([0, `${count}\n`]);
 });
