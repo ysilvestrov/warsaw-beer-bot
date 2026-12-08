@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { DEPLOYED_EXIT_CODES, DEPLOYED_GIT_TIMEOUT_MS, runLocal, SETTLE_SECONDS, fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic, type DeployedDeps } from './cli';
+import { DEPLOYED_EXIT_CODES, DEPLOYED_GIT_TIMEOUT_MS, runLocal, SAME_CODE_MAX_SHOWN, SETTLE_SECONDS, withPrivateFiles, fetchSnapshot, formatError, parseCliArgs, pickToken, REFUSAL_EXIT_CODES, runCommand, writeFileAtomic, type DeployedDeps } from './cli';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readServiceRevision, type ClientRefusal, type SkillFile, type SkillResult } from './client';
@@ -20,6 +21,8 @@ const USAGE = [
   '  npm run -s data-agent -- decide --id <decisionId>   (<YYYY-MM-DD>-pin-<beer_id>)',
   '  npm run -s data-agent -- deployed --contains <commit>   (the full 40-digit lowercase sha)',
   '    exit 0 deployed and settled, 20 not deployed, 21 not proven, 22 deployed but not settled yet',
+  '  npm run -s data-agent -- deployed --same-code <commit>   (the full 40-digit lowercase sha)',
+  '    exit 0 nothing that ships differs and settled, 20 different code, 21 not proven, 22 same code but not settled yet',
 ].join('\n');
 
 test.each([
@@ -32,6 +35,7 @@ test.each([
   [['apply', '--verdict', 'b3a1c0de-0000-4000-8000-000000000001'], { command: 'apply', verdictId: 'b3a1c0de-0000-4000-8000-000000000001' }],
   [['decide', '--id', '2026-12-05-pin-37895'], { command: 'decide', decisionId: '2026-12-05-pin-37895' }],
   [['deployed', '--contains', 'abcdef0123456789abcdef0123456789abcdef01'], { command: 'deployed', contains: 'abcdef0123456789abcdef0123456789abcdef01' }],
+  [['deployed', '--same-code', 'abcdef0123456789abcdef0123456789abcdef01'], { command: 'deployed', sameCode: 'abcdef0123456789abcdef0123456789abcdef01' }],
   [['search', '--query', '-- Experimental IPA'], { command: 'search', query: '-- Experimental IPA' }],
   [['search', '--query', '--5 IPA'], { command: 'search', query: '--5 IPA' }],
   [['hydrate', '--bids', Array.from({ length: 50 }, (_, i) => i + 1).join(',')], { command: 'hydrate', bids: Array.from({ length: 50 }, (_, i) => i + 1) }],
@@ -70,7 +74,10 @@ test.each([
   [['snapshot'], 'missing required flag: --out'],
   [['adjudicate', '--limit', '5'], 'missing required flag: --issue'],
   [['closeout', '7'], 'unexpected argument: "7"'],
-  [['deployed'], 'missing required flag: --contains'],
+  [['deployed'], 'deployed needs --contains <commit> or --same-code <commit>'],
+  [['deployed', '--contains', 'abcdef0123456789abcdef0123456789abcdef01', '--same-code', 'abcdef0123456789abcdef0123456789abcdef01'], '--contains and --same-code cannot be used together'],
+  [['deployed', '--same-code', 'main'], '--same-code must be a full 40-digit lowercase hex commit sha: "main"'],
+  [['deployed', '--same-code', 'abcdef0'], '--same-code must be a full 40-digit lowercase hex commit sha: "abcdef0"'],
   [['deployed', '--contains', 'abcdef'], '--contains must be a full 40-digit lowercase hex commit sha: "abcdef"'],
   [['deployed', '--contains', 'abcdef0'], '--contains must be a full 40-digit lowercase hex commit sha: "abcdef0"'],
   [['deployed', '--contains', 'ABCDEF0123456789abcdef0123456789abcdef01'], '--contains must be a full 40-digit lowercase hex commit sha: "ABCDEF0123456789abcdef0123456789abcdef01"'],
@@ -709,5 +716,239 @@ describe('runLocal', () => {
 
   test('a command that cannot be started has no status and is not marked timed out', () => {
     expect(runLocal('wbb-no-such-binary', [], 5000)).toEqual({ status: null, stdout: '', timedOut: false });
+  });
+  test('input goes to the command on stdin', () => {
+    expect(runLocal('cat', [], 5000, 'src/a.ts\ndocs/b.md\n')).toEqual({ status: 0, stdout: 'src/a.ts\ndocs/b.md\n', timedOut: false });
+  });
+});
+
+describe('deployed --same-code', () => {
+  const R = 'abcdef0123456789abcdef0123456789abcdef01';
+  const M = '1234567abcdef1234567abcdef1234567abcdef0';
+  type Answer = { status: number | null; stdout?: string; timedOut?: boolean };
+
+  /** A recorded `git` and `bash`: each call is answered from `answers` by its command line (git without --no-replace-objects). */
+  function rig(revision: string | null, uptimeSeconds: number | null, answers: Record<string, Answer>) {
+    const calls: string[] = [];
+    const inputs: string[] = [];
+    const written: Record<string, string>[] = [];
+    const run: DeployedDeps['run'] = (command, args, input) => {
+      calls.push(`${command} ${args.join(' ')}`);
+      if (input !== undefined) inputs.push(input);
+      const a = answers[`${command} ${args.join(' ').replace(/^--no-replace-objects /, '')}`];
+      return { status: a.status, stdout: a.stdout ?? '', timedOut: a.timedOut };
+    };
+    const deployed: DeployedDeps = {
+      health: async () => ({ revision, uptimeSeconds }),
+      run,
+      withFiles: (files, use) => { written.push(files); return use({ 'ships.sh': '/p/ships.sh', 'rsync-filter': '/p/rsync-filter' }); },
+    };
+    const client = { runSkill: async () => { throw new Error('runSkill must not be called'); }, downloadFile: async () => Buffer.alloc(0) };
+    return { calls, inputs, written, deps: { client, writeAtomic: () => {}, deployed } };
+  }
+  const READY: Record<string, Answer> = {
+    'git rev-parse --is-shallow-repository': { status: 0, stdout: 'false\n' },
+    [`git merge-base --is-ancestor ${M} refs/remotes/origin/main`]: { status: 0 },
+  };
+  const BACK = `git merge-base --is-ancestor ${R} ${M}`;
+  const AHEAD = `git merge-base --is-ancestor ${M} ${R}`;
+  const DIFF = `git -c core.quotePath=false diff --no-renames --name-only ${R} ${M}`;
+  const SHOW_SHIPS = `git show ${M}:deploy/ships.sh`;
+  const SHOW_FILTER = `git show ${M}:deploy/rsync-filter`;
+  const BASH = 'bash /p/ships.sh /p/rsync-filter';
+  /** R is an ancestor of M, the diff is `paths`, and the predicate answers `verdict`. */
+  const behind = (paths: string, verdict: Answer): Record<string, Answer> => ({
+    ...READY, [BACK]: { status: 0 }, [DIFF]: { status: 0, stdout: paths },
+    [SHOW_SHIPS]: { status: 0, stdout: 'PREDICATE' }, [SHOW_FILTER]: { status: 0, stdout: 'FILTER' }, [BASH]: verdict,
+  });
+  const same = (r: ReturnType<typeof rig>) => runCommand(['deployed', '--same-code', M], r.deps);
+
+  test('the service runs M itself: same code, settled, exit 0; no diff is taken', async () => {
+    const r = rig(M, 5000, READY);
+    expect({ outcome: await same(r), calls: r.calls }).toEqual({
+      outcome: { exitCode: 0, stdout: `{"revision":"${M}","sameCode":true,"settled":true,"uptimeSeconds":5000,"shipping":[]}`, stderr: [] },
+      calls: ['git --no-replace-objects rev-parse --is-shallow-repository', `git --no-replace-objects merge-base --is-ancestor ${M} refs/remotes/origin/main`],
+    });
+  });
+
+  test('R behind M by a document only: the predicate gets the diff on stdin and M\'s own predicate and filter; exit 0', async () => {
+    const r = rig(R, 5000, behind('docs/a.md\n', { status: 0, stdout: 'SKIP docs/a.md\n' }));
+    expect({ outcome: await same(r), calls: r.calls, inputs: r.inputs, written: r.written }).toEqual({
+      outcome: { exitCode: 0, stdout: `{"revision":"${R}","sameCode":true,"settled":true,"uptimeSeconds":5000,"shipping":[]}`, stderr: [] },
+      calls: [
+        'git --no-replace-objects rev-parse --is-shallow-repository', `git --no-replace-objects merge-base --is-ancestor ${M} refs/remotes/origin/main`,
+        `git --no-replace-objects merge-base --is-ancestor ${R} ${M}`,
+        `git --no-replace-objects -c core.quotePath=false diff --no-renames --name-only ${R} ${M}`,
+        `git --no-replace-objects show ${M}:deploy/ships.sh`, `git --no-replace-objects show ${M}:deploy/rsync-filter`, BASH,
+      ],
+      inputs: ['docs/a.md\n'],
+      written: [{ 'ships.sh': 'PREDICATE', 'rsync-filter': 'FILTER' }],
+    });
+  });
+
+  test('a source file between R and M: different code, exit 20, the path is named', async () => {
+    const r = rig(R, 5000, behind('docs/a.md\nsrc/x.ts\n', { status: 0, stdout: 'SKIP docs/a.md\nSHIP src/x.ts\n' }));
+    expect(await same(r)).toEqual({
+      exitCode: 20, stdout: `{"revision":"${R}","sameCode":false,"settled":null,"uptimeSeconds":5000,"shipping":["src/x.ts"]}`,
+      stderr: [`data-agent: 1 path(s) that ship differ between ${R} and ${M} — not the same code`],
+    });
+  });
+
+  test('M behind R with a shipping path between them is also different code: exit 20', async () => {
+    const r = rig(R, 5000, { ...behind('src/x.ts\n', { status: 0, stdout: 'SHIP src/x.ts\n' }), [BACK]: { status: 1 }, [AHEAD]: { status: 0 } });
+    expect((await same(r)).exitCode).toBe(20);
+  });
+
+  test('M behind R with nothing that ships between them: same code, exit 0', async () => {
+    const r = rig(R, 5000, { ...behind('docs/a.md\n', { status: 0, stdout: 'SKIP docs/a.md\n' }), [BACK]: { status: 1 }, [AHEAD]: { status: 0 } });
+    expect((await same(r)).exitCode).toBe(0);
+  });
+
+  test('R and M on different lines of history: exit 20, shipping null, no diff taken', async () => {
+    const r = rig(R, 5000, { ...READY, [BACK]: { status: 1 }, [AHEAD]: { status: 1 } });
+    expect({ outcome: await same(r), last: r.calls[r.calls.length - 1] }).toEqual({
+      outcome: {
+        exitCode: 20, stdout: `{"revision":"${R}","sameCode":false,"settled":null,"uptimeSeconds":5000,"shipping":null}`,
+        stderr: [`data-agent: ${R} and ${M} are on different lines of history — not the same code`],
+      },
+      last: `git --no-replace-objects merge-base --is-ancestor ${M} ${R}`,
+    });
+  });
+
+  const NOT_PROVEN = `{"revision":"${R}","sameCode":null,"settled":null,"uptimeSeconds":5000,"shipping":null}`;
+
+  test.each([
+    ['the ancestry check fails (exit 128)', { [BACK]: { status: 128 } }, `data-agent: git merge-base --is-ancestor ${R} ${M} failed (exit 128) — cannot tell whether the code is the same`],
+    ['the reverse ancestry check fails', { [BACK]: { status: 1 }, [AHEAD]: { status: 128 } }, `data-agent: git merge-base --is-ancestor ${M} ${R} failed (exit 128) — cannot tell whether the code is the same`],
+    ['git diff fails', { [DIFF]: { status: 128 } }, 'data-agent: git diff failed (exit 128) — cannot tell whether the code is the same'],
+    ['git diff times out', { [DIFF]: { status: null, timedOut: true } }, 'data-agent: git timed out after 60 s — cannot compare commits'],
+    ['M has no deploy/ships.sh', { [SHOW_SHIPS]: { status: 128 } }, `data-agent: git show ${M}:deploy/ships.sh failed (exit 128) — cannot tell whether the code is the same`],
+    ['M has no deploy/rsync-filter', { [SHOW_FILTER]: { status: 128 } }, `data-agent: git show ${M}:deploy/rsync-filter failed (exit 128) — cannot tell whether the code is the same`],
+    ['the predicate refuses', { [BASH]: { status: 1 } }, 'data-agent: deploy/ships.sh refused the diff (exit 1) — cannot tell whether the code is the same'],
+    ['the predicate times out', { [BASH]: { status: null, timedOut: true } }, 'data-agent: deploy/ships.sh timed out — cannot tell whether the code is the same'],
+    ['the predicate prints a line it never prints', { [BASH]: { status: 0, stdout: 'SKIP docs/a.md\nMAYBE src/x.ts\n' } }, 'data-agent: deploy/ships.sh printed an unexpected line: "MAYBE src/x.ts"'],
+  ])('%s: not proven, exit 21, never "same"', async (_label, override, message) => {
+    const r = rig(R, 5000, { ...behind('docs/a.md\n', { status: 0, stdout: 'SKIP docs/a.md\n' }), ...override });
+    expect(await same(r)).toEqual({ exitCode: 21, stdout: NOT_PROVEN, stderr: [message] });
+  });
+
+  test('a shallow clone is exit 21 with the fix-it hint, and nothing is compared', async () => {
+    const r = rig(R, 5000, { 'git rev-parse --is-shallow-repository': { status: 0, stdout: 'true\n' } });
+    expect({ outcome: await same(r), calls: r.calls.length }).toEqual({
+      outcome: { exitCode: 21, stdout: NOT_PROVEN, stderr: ['data-agent: shallow clone — run git fetch --unshallow'] }, calls: 1,
+    });
+  });
+
+  test('M not on origin/main is exit 21, and nothing is compared with the service', async () => {
+    const r = rig(R, 5000, { ...READY, [`git merge-base --is-ancestor ${M} refs/remotes/origin/main`]: { status: 1 } });
+    const outcome = await same(r);
+    expect({ code: outcome.exitCode, calls: r.calls.length }).toEqual({ code: 21, calls: 2 });
+  });
+
+  test('the service names no revision: exit 21 and git is never asked', async () => {
+    const r = rig(null, 5000, {});
+    expect({ code: (await same(r)).exitCode, calls: r.calls }).toEqual({ code: 21, calls: [] });
+  });
+
+  test.each([
+    [1199, 22, 'false'],
+    [1200, 0, 'true'],
+  ])('same code after %i s of uptime: exit %i, settled %s', async (uptime, code, settled) => {
+    const r = rig(R, uptime, behind('docs/a.md\n', { status: 0, stdout: 'SKIP docs/a.md\n' }));
+    const outcome = await same(r);
+    expect({ code: outcome.exitCode, stdout: outcome.stdout }).toEqual({
+      code, stdout: `{"revision":"${R}","sameCode":true,"settled":${settled},"uptimeSeconds":${uptime},"shipping":[]}`,
+    });
+  });
+
+  test('same code with an unusable uptime is exit 21 naming the value /healthz gave', async () => {
+    const r = rig(R, -1, behind('docs/a.md\n', { status: 0, stdout: 'SKIP docs/a.md\n' }));
+    expect(await same(r)).toEqual({
+      exitCode: 21, stdout: `{"revision":"${R}","sameCode":true,"settled":null,"uptimeSeconds":null,"shipping":[]}`,
+      stderr: ['data-agent: the code is the same, but /healthz gives no usable uptimeSeconds (-1) — the service is older than this check or broken'],
+    });
+  });
+
+  test('more shipping paths than are shown: the first 20 and shippingTruncated true', async () => {
+    const paths = Array.from({ length: SAME_CODE_MAX_SHOWN + 1 }, (_v, i) => `src/f${String(i).padStart(2, '0')}.ts`);
+    const r = rig(R, 5000, behind(`${paths.join('\n')}\n`, { status: 0, stdout: paths.map((p) => `SHIP ${p}\n`).join('') }));
+    const outcome = await same(r);
+    expect({ code: outcome.exitCode, out: JSON.parse(outcome.stdout!) }).toEqual({
+      code: 20,
+      out: { revision: R, sameCode: false, settled: null, uptimeSeconds: 5000, shipping: paths.slice(0, 20), shippingTruncated: true },
+    });
+  });
+});
+
+describe('withPrivateFiles', () => {
+  test('writes each file 0600 into a private directory and removes the files and the directory afterwards', () => {
+    const seen = withPrivateFiles({ a: 'one', b: 'two' }, (paths) => ({
+      paths, a: readFileSync(paths.a, 'utf8'), b: readFileSync(paths.b, 'utf8'),
+      mode: statSync(paths.a).mode & 0o777, dirMode: statSync(join(paths.a, '..')).mode & 0o777,
+    }));
+    expect({ a: seen.a, b: seen.b, mode: seen.mode, dirMode: seen.dirMode, left: [existsSync(seen.paths.a), existsSync(join(seen.paths.a, '..'))] })
+      .toEqual({ a: 'one', b: 'two', mode: 0o600, dirMode: 0o700, left: [false, false] });
+  });
+
+  test('a throwing callback still removes the files and the directory, and the error reaches the caller', () => {
+    const box: { path: string } = { path: '' };
+    expect(() => withPrivateFiles({ a: 'one' }, (paths) => { box.path = paths.a; throw new Error('boom'); })).toThrow('boom');
+    expect([existsSync(box.path), existsSync(join(box.path, '..'))]).toEqual([false, false]);
+  });
+});
+
+describe('deployed --same-code on a real repository with the real predicate', () => {
+  const repoRoot = join(__dirname, '..', '..');
+  const repo = mkdtempSync(join(tmpdir(), 'wbb-same-code-repo-'));
+  afterAll(() => { rmSync(repo, { recursive: true, force: true }); });
+  const git = (...args: string[]): string => {
+    const res = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' });
+    if (res.status !== 0) throw new Error(`git ${args.join(' ')}: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+  const commitFile = (path: string, content: string): string => {
+    mkdirSync(join(repo, path, '..'), { recursive: true });
+    writeFileSync(join(repo, path), content);
+    git('add', '-A'); git('commit', '-qm', path);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  mkdirSync(join(repo, 'deploy'));
+  copyFileSync(join(repoRoot, 'deploy', 'ships.sh'), join(repo, 'deploy', 'ships.sh'));
+  copyFileSync(join(repoRoot, 'deploy', 'rsync-filter'), join(repo, 'deploy', 'rsync-filter'));
+  commitFile('src/legacy.ts', 'export const x = 1;\n');
+  const base = git('rev-parse', 'HEAD');
+  const docOnly = commitFile('docs/a.md', '# a\n');
+  const withSource = commitFile('src/y.ts', 'export const y = 2;\n');
+  git('checkout', '-q', docOnly);
+  git('mv', 'src/legacy.ts', 'docs/legacy.ts'); git('commit', '-qm', 'move');
+  const moved = git('rev-parse', 'HEAD');
+
+  /** Asks whether the service, running `revision`, runs the same code as `m`, with `m` as origin/main. */
+  const ask = (revision: string, m: string) => {
+    git('update-ref', 'refs/remotes/origin/main', m);
+    const deployed: DeployedDeps = {
+      health: async () => ({ revision, uptimeSeconds: 5000 }),
+      run: (command, args, input) => {
+        const res = spawnSync(command, args, { cwd: repo, encoding: 'utf8', ...(input === undefined ? {} : { input }) });
+        return { status: res.status, stdout: res.stdout ?? '' };
+      },
+    };
+    const client = { runSkill: async () => { throw new Error('runSkill must not be called'); }, downloadFile: async () => Buffer.alloc(0) };
+    return runCommand(['deployed', '--same-code', m], { client, writeAtomic: () => {}, deployed });
+  };
+
+  test('a document between the revision and M: same code, exit 0', async () => {
+    expect((await ask(base, docOnly)).exitCode).toBe(0);
+  });
+
+  test('a source file between them: exit 20 naming it', async () => {
+    const outcome = await ask(base, withSource);
+    expect({ code: outcome.exitCode, shipping: JSON.parse(outcome.stdout!).shipping }).toEqual({ code: 20, shipping: ['src/y.ts'] });
+  });
+
+  test('moving an unchanged source file into docs/ is different code: the removed source path ships', async () => {
+    const outcome = await ask(base, moved);
+    expect({ code: outcome.exitCode, shipping: JSON.parse(outcome.stdout!).shipping }).toEqual({ code: 20, shipping: ['src/legacy.ts'] });
   });
 });
