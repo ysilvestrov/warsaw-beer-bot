@@ -293,6 +293,7 @@ npm run -s data-agent -- <команда> …
 | `npm run -s data-agent -- apply --verdict <verdictId>` | відповідь `apply` (нижче) |
 | `npm run -s data-agent -- decide --id <decisionId>` | відповідь `decide` (нижче) |
 | `npm run -s data-agent -- deployed --contains <commit>` | `{"revision":"<sha>"\|null,"contains":true\|false\|null,"settled":true\|false\|null,"uptimeSeconds":<ціле>\|null}` — усі чотири ключі завжди, у цьому порядку; код виходу несе відповідь (§5.3) |
+| `npm run -s data-agent -- deployed --same-code <commit>` | `{"revision":"<sha>"\|null,"sameCode":true\|false\|null,"settled":true\|false\|null,"uptimeSeconds":<ціле>\|null,"shipping":[<шлях>…]\|null}`, плюс `"shippingTruncated":true`, коли шляхів більше за 20; код виходу несе відповідь (§5.3) |
 
 Подробиці:
 
@@ -434,6 +435,21 @@ npm run -s data-agent -- <команда> …
   git installed?`, для збою `git rev-parse` `data-agent: git rev-parse failed (exit <n>) — is this a git
   checkout?`, для невдалого порівняння — `data-agent: git could not compare <commit> with <revision>
   (exit <n>) — is the commit fetched?`. Недоступний `/healthz` — звичайний код 1.
+- **`deployed --same-code <commit>`.** Чи виконує сервіс той самий код, що коміт `<commit>` (`M`), хоч
+  його ревізія `R` може бути іншою: мердж спеки чи файла рішення не деплоїться, тож `R` часто старіший
+  за `main`. Та сама перевірка входу й та сама преамбула, що в `--contains` (`/healthz`, ревізія,
+  неглибокий клон, `M` на `origin/main` — з тими самими повідомленнями й кодом 21). Далі: `R` = `M` —
+  той самий код; інакше `R` і `M` мусять лежати на одній лінії історії (`merge-base --is-ancestor` в
+  один бік чи в другий; обидва «ні» — код 20, `shipping: null`), а `git -c core.quotePath=false diff
+  --no-renames --name-only R M` проходить через предикат merge-deploy `deploy/ships.sh` з фільтром
+  `deploy/rsync-filter` — обидва взяті з git-об'єктів `M` (`git show M:…`), не з робочого дерева, у
+  приватну тимчасову теку, яку клієнт після виклику прибирає. Хоч один `SHIP` — код 20 зі шляхами в
+  `shipping`; будь-який збій `git` чи предиката, вичерпання 60 с або рядок, якого предикат не друкує, —
+  21 (ніколи «той самий»). Лише на тому самому коді — settle, як у `--contains`: 22 до 1200 с, 21 без
+  придатного `uptimeSeconds`, 0 після. Доводить: коди `R` і `M` різняться лише файлами, яких
+  `deploy.sh` на хост не синхронізує. Не доводить нічого понад це: що на хості виконується саме те, що
+  проходить фільтр, — та сама підстава, на якій merge-deploy вирішує «деплоїти нічого»; хибна вона —
+  помиляються обидва. Для закриття issue, яке чинить фікс, лишається `--contains`.
 - **`adjudicate`.** Жива проба рядків issue **задеплоєним** кодом з канаркою з обох боків; файл
   вердиктів лишається на сервері, викликач отримує лише id і підсумок:
 
@@ -486,9 +502,9 @@ npm run -s data-agent -- <команда> …
 | 17 | `{"refused":"stale_verdict"}` | лише `apply`: файл вердиктів старший за 4 години від `probedAt` або з майбутнього |
 | 18 | `{"refused":"revision_mismatch"}` | лише `apply`: ревізія коду у файлі не збігається з ревізією сервісу, або одну з них невідомо (сервіс передеплоєно після проби) |
 | 19 | `{"refused":"db_not_writable"}` | лише `apply` і `decide`: сервісу не дозволено писати в `bot.db` (права на хості не видано чи зламано) або файл БД замінено після старту сервісу; нічого не записано |
-| 20 | `{"revision":"<sha>","contains":false,"settled":null,…}` | лише `deployed`: коміт є на `origin/main`, але працюючий код його **не містить** — фікс ще не задеплоєно |
-| 21 | `{"revision":…,"contains":null\|true,"settled":null,…}` | лише `deployed`: **не доведено** ні так, ні ні (зокрема коміт не на `origin/main`), або код є, а придатного `uptimeSeconds` нема (див. вище) |
-| 22 | `{"revision":"<sha>","contains":true,"settled":false,"uptimeSeconds":<N<1200>}` | лише `deployed`: фікс задеплоєно, але ще не устоявся — чекати названі секунди |
+| 20 | `{"revision":"<sha>","contains":false,"settled":null,…}` | лише `deployed`: коміт є на `origin/main`, але працюючий код його **не містить** — фікс ще не задеплоєно; для `--same-code` — `"sameCode":false`: код інший (між `R` і `M` є шлях, що деплоїться, або вони на різних лініях історії) |
+| 21 | `{"revision":…,"contains":null\|true,"settled":null,…}` (для `--same-code` — `"sameCode":null\|true`) | лише `deployed`: **не доведено** ні так, ні ні (зокрема коміт не на `origin/main`), або код є, а придатного `uptimeSeconds` нема (див. вище) |
+| 22 | `{"revision":"<sha>","contains":true,"settled":false,"uptimeSeconds":<N<1200>}` (для `--same-code` — `"sameCode":true`) | лише `deployed`: фікс задеплоєно (чи код той самий), але ще не устоявся — чекати названі секунди |
 | 23 | `{"refused":"decision_not_merged"}` | лише `decide`: файла на `main` немає (чи він не файл, чи понад 1 МБ), або хоч один змерджений у `main` PR його коміту міняв щось поза `decisions/` чи не містить цього файла, або фінальний диф найновішого з них має інший blob файла (чи видаляє його) |
 | 24 | `{"refused":"decision_invalid"}` | лише `decide`: файл на `main` не проходить схему або його `id` не той |
 | 25 | `{"refused":"decision_stale"}` | лише `decide`: рядок, його написання на кранах, диспозиція, власник bid чи броварня/назва цілі в Untappd уже не такі, як у файлі, або рядок тим часом дістав інший Untappd id; нічого не записано |

@@ -2928,6 +2928,14 @@ submit сторінки до backend або паузу між сторінкам
   ревізії, неглибокий клон, `git` не може порівняти, `/healthz` без придатного `uptimeSeconds`; збій
   `git` ніколи не читається як «ні»), 22 — код містить коміт, але процес працює менше 1200 с (подвійне
   вікно відкату автодеплою): чекати й повторити. Stdout — `{revision,contains,settled,uptimeSeconds}`.
+  `deployed --same-code <commit>` відповідає, чи сервіс виконує той самий код, що коміт `M`, хоч його
+  ревізія `R` інша: `R` і `M` на одній лінії історії `main` і `git diff --no-renames --name-only R M` не
+  має жодного шляху, який `deploy/ships.sh` позначає `SHIP` під `deploy/rsync-filter` (обидва — з
+  git-об'єктів `M`); 0 — той самий код і устоявся, 20 — інший код, 21 — не доведено (будь-який збій
+  `git` чи предиката), 22 — той самий, але ще не устоявся. Stdout —
+  `{revision,sameCode,settled,uptimeSeconds,shipping}` (+ `shippingTruncated: true` понад 20 шляхів).
+  Ним агент перевіряє, що вердикти без фіксу виміряно кодом проби
+  (`docs/superpowers/specs/2026-12/2026-12-08-no-fix-verdicts-same-code-design.md`).
   npm-скрипти `data-agent` і `replay:*` самі задають `NODE_USE_ENV_PROXY=1`: у хмарному середовищі
   зовнішні хости досяжні лише через його проксі. Шле токен лише на origin з
   `DATA_AGENT_URL` (адреса з картки агента чи з артефакта на іншому origin — відмова до запиту) і
