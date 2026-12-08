@@ -785,13 +785,21 @@ test.each(['| жоден `unrescued` рядок не є дефектом (усі
 );
 
 test.each([
-  'Вердикти без фіксу застосовуєш лише тоді, коли сервіс виконує рівно той код, яким зроблено пробу: `deployed --contains <M>` дає код 0 (устоялось) з `revision` = `M`, і `codeRevision` кожної відповіді `adjudicate` дорівнює `M`',
-  'jq -r --arg m <M> \'if .revision == $m then "same" else "other" end\' /tmp/wbb-agent/deployed-main.json',
-  '«вердикти не застосовано: сервіс не на `main` цього прогону (`deployed` — код <rc>, `revision` <revision або —>)»',
+  'Вердикти без фіксу застосовуєш лише тоді, коли сервіс виконує той самий код, яким зроблено пробу: `deployed --same-code <M>` дає код 0 (`M` — коміт проби, крок 6), і `codeRevision` кожної відповіді `adjudicate` дорівнює `R` — `revision` з цієї відповіді.',
+  '`npm run -s data-agent -- deployed --same-code <M>` і файлом `deployed-main.json`, далі `jq -r \'.revision\' /tmp/wbb-agent/deployed-main.json` — це `R`.',
+  '«вердикти не застосовано: сервіс виконує інший код, ніж проба (`deployed --same-code` — код <rc>, `revision` <revision або —>, шляхи: <shipping або —>)»',
+  '`codeRevision` сторінки ≠ `R` — її `verdictId` не застосовуєш',
+  '`apply` з кодом 0: `verdictId` той самий, `issue` = `<N>` і `codeRevision` = `R`',
+  'Вердикти (без фіксу): `deployed --same-code <M>` — код 0, `revision` <R>.',
   'вимір, а не вирок: маркер `unrescued` рядка не запечатує',
   'Рядки `inconclusive` не дістають нічого.',
   'Що не застосовано в цьому прогоні, не застосовує ніхто, і повтору немає',
   'Вердиктів у декомпозиції не застосовуєш і людину про них не просиш',
 ])('the instruction states the no-fix verdict rule: %s', (sentence) => {
   expect(flat).toContain(sentence);
+});
+
+test('no-fix verdicts no longer demand that the service runs the probe commit itself', () => {
+  expect([flat.includes('if .revision == $m then "same"'), flat.includes('сервіс не на `main` цього прогону'), flat.includes('`deployed --contains <M>`')])
+    .toEqual([false, false, false]);
 });
