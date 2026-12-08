@@ -189,12 +189,14 @@ export function decideSkill(deps: {
       };
 
       // Step 3: the same strict schema as CI.
-      let decision: PinDecision;
+      let parsed;
       try {
-        decision = parseDecisionFile(proof.content, decisionId);
+        parsed = parseDecisionFile(proof.content, decisionId);
       } catch {
         return refuse('decision_invalid');
       }
+      if (parsed.kind !== 'pin') return refuse('decision_invalid');
+      const decision: PinDecision = parsed;
 
       // The read handle answers from the inode it opened at start: after a restore that replaced
       // bot.db it would answer `already_applied` or stale from a file that is no longer the database.

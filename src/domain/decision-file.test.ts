@@ -20,7 +20,7 @@ const example = () => ({
 const err = (...problems: string[]) => new Error(problems.map((p) => `decision file: ${p}`).join('; '));
 
 describe('DECISION_ID_RE and decisionPath', () => {
-  it.each([ID, '2026-01-31-pin-1'])('%s is a decision id with its path', (id) => {
+  it.each([ID, '2026-01-31-pin-1', '2026-12-09-remap-511-1061'])('%s is a decision id with its path', (id) => {
     expect(DECISION_ID_RE.test(id)).toBe(true);
     expect(decisionPath(id)).toBe(`decisions/${id}.json`);
   });
@@ -28,7 +28,9 @@ describe('DECISION_ID_RE and decisionPath', () => {
   it.each([
     ['a path traversal', '../2026-12-05-pin-1'],
     ['a trailing extension', '2026-12-05-pin-1.json'],
-    ['a different kind', '2026-12-05-remap-1'],
+    ['a different kind', '2026-12-05-unpin-1'],
+    ['a remap without its target', '2026-12-05-remap-1'],
+    ['a remap with a third number', '2026-12-05-remap-1-2-3'],
     ['no beer id', '2026-12-05-pin-'],
     ['a two-digit year', '26-12-05-pin-1'],
     ['a trailing newline', '2026-12-05-pin-1\n'],
@@ -51,21 +53,21 @@ describe('parseDecisionFile', () => {
 
   it('abv may be null', () => {
     const file = { ...example(), beer: { ...example().beer, abv: null } };
-    expect(parseDecisionFile(file, ID).beer.abv).toBe(null);
+    expect(parseDecisionFile(file, ID)).toEqual(file);
   });
 
   it('an empty links list passes the schema (the service decides whether such a pin holds)', () => {
-    expect(parseDecisionFile({ ...example(), links: [] }, ID).links).toEqual([]);
+    expect(parseDecisionFile({ ...example(), links: [] }, ID)).toEqual({ ...example(), links: [] });
   });
 
   it('a link without a brewery (breweryRef "") passes, as match_links stores it', () => {
     const links = [{ ontapRef: 'Pear taste', breweryRef: '' }];
-    expect(parseDecisionFile({ ...example(), links }, ID).links).toEqual(links);
+    expect(parseDecisionFile({ ...example(), links }, ID)).toEqual({ ...example(), links });
   });
 
   it('a merge into another row passes', () => {
     const outcome = { kind: 'merged', canonicalId: 25291 };
-    expect(parseDecisionFile({ ...example(), outcome }, ID).outcome).toEqual(outcome);
+    expect(parseDecisionFile({ ...example(), outcome }, ID)).toEqual({ ...example(), outcome });
   });
 
   // Each required field, taken out of an otherwise valid file.
@@ -112,7 +114,7 @@ describe('parseDecisionFile', () => {
   });
 
   it.each([
-    ['kind is not pin', (f: any) => { f.kind = 'remap'; }, 'kind'],
+    ['kind is unknown', (f: any) => { f.kind = 'unpin'; }, 'kind'],
     ['id is not of the decision shape', (f: any) => { f.id = '2026-12-05-pin-37895.json'; }, 'id'],
     ['issue is zero', (f: any) => { f.issue = 0; }, 'issue'],
     ['issue is a string', (f: any) => { f.issue = '203'; }, 'issue'],
@@ -171,7 +173,7 @@ describe('parseDecisionFile', () => {
 
   it('the same tap name under two breweries is two pairs, not a duplicate', () => {
     const links = [{ ontapRef: 'TEST DRIVE', breweryRef: 'Brokreacja Brewery' }, { ontapRef: 'TEST DRIVE', breweryRef: '' }];
-    expect(parseDecisionFile({ ...example(), links }, ID).links).toEqual(links);
+    expect(parseDecisionFile({ ...example(), links }, ID)).toEqual({ ...example(), links });
   });
 
   it('a merge into the row itself is refused', () => {
@@ -186,5 +188,96 @@ describe('parseDecisionFile', () => {
     file.note = 'leak-me';
     expect(() => parseDecisionFile(file, ID))
       .toThrow(new Error('decision file: beer.name: invalid; decision file: target.brewery: invalid; decision file: note: not allowed'));
+  });
+});
+
+const REMAP_ID = '2026-12-09-remap-511-1061';
+
+// The example of the remap spec («Файл рішення `remap`»), verbatim.
+const remap = () => ({
+  kind: 'remap',
+  id: REMAP_ID,
+  from: 511,
+  to: 1061,
+  rows: [
+    { beerId: 37586, brewery: 'Old Nation', name: 'B-43', unrescued: { issue: 334, at: '2026-10-08T07:13:21.796Z' } },
+  ],
+});
+const row = (beerId: number) => ({ beerId, brewery: 'B', name: `N${beerId}`, unrescued: null });
+
+describe('parseDecisionFile: remap', () => {
+  it('the example of the spec passes as it is', () => {
+    expect(parseDecisionFile(remap(), REMAP_ID)).toEqual(remap());
+  });
+
+  it('a row without a marker (unrescued null) passes', () => {
+    const file = { ...remap(), rows: [row(1)] };
+    expect(parseDecisionFile(file, REMAP_ID)).toEqual(file);
+  });
+
+  it('20 rows pass, 21 do not', () => {
+    const rows = Array.from({ length: 21 }, (_, i) => row(i + 1));
+    expect(parseDecisionFile({ ...remap(), rows: rows.slice(0, 20) }, REMAP_ID)).toEqual({ ...remap(), rows: rows.slice(0, 20) });
+    expect(() => parseDecisionFile({ ...remap(), rows }, REMAP_ID)).toThrow(err('rows: invalid'));
+  });
+
+  it('no rows is invalid', () => {
+    expect(() => parseDecisionFile({ ...remap(), rows: [] }, REMAP_ID)).toThrow(err('rows: invalid'));
+  });
+
+  it('from equal to to is refused', () => {
+    const id = '2026-12-09-remap-511-511';
+    expect(() => parseDecisionFile({ ...remap(), id, to: 511 }, id)).toThrow(err('to: equals from'));
+  });
+
+  it.each([
+    ['another from', { from: 512 }],
+    ['another to', { to: 1062 }],
+    ['from and to swapped', { from: 1061, to: 511 }],
+  ])('%s than the id names is refused', (_name, change) => {
+    expect(() => parseDecisionFile({ ...remap(), ...change }, REMAP_ID)).toThrow(err('from, to: do not match the id'));
+  });
+
+  it('a row twice is refused, naming the repeat', () => {
+    expect(() => parseDecisionFile({ ...remap(), rows: [row(1), row(2), row(1)] }, REMAP_ID))
+      .toThrow(err('rows.2: duplicates an earlier row'));
+  });
+
+  it('a pin id on a remap file is refused', () => {
+    expect(() => parseDecisionFile({ ...remap(), id: ID }, ID)).toThrow(err('from, to: do not match the id'));
+  });
+
+  it('a remap id on a pin file is refused', () => {
+    expect(() => parseDecisionFile({ ...example(), id: REMAP_ID }, REMAP_ID)).toThrow(err('id: is not a pin id'));
+  });
+
+  it.each([
+    ['extra', (f: any) => { f.extra = 1; }],
+    ['rows.0.reviewClass', (f: any) => { f.rows[0].reviewClass = 'matcher_bug'; }],
+    ['rows.0.unrescued.verdict', (f: any) => { f.rows[0].unrescued.verdict = 'unrescued'; }],
+    ['issue', (f: any) => { f.issue = 511; }],
+  ])('an extra field %s is not allowed', (field, add) => {
+    const file = remap();
+    add(file);
+    expect(() => parseDecisionFile(file, REMAP_ID)).toThrow(err(`${field}: not allowed`));
+  });
+
+  it.each([
+    ['from is 0', (f: any) => { f.from = 0; }, 'from'],
+    ['to is a string', (f: any) => { f.to = '1061'; }, 'to'],
+    ['rows.0.beerId is fractional', (f: any) => { f.rows[0].beerId = 1.5; }, 'rows.0.beerId'],
+    ['rows.0.brewery is empty', (f: any) => { f.rows[0].brewery = ''; }, 'rows.0.brewery'],
+    ['rows.0.unrescued.issue is 0', (f: any) => { f.rows[0].unrescued.issue = 0; }, 'rows.0.unrescued.issue'],
+    ['rows.0.unrescued.at is empty', (f: any) => { f.rows[0].unrescued.at = ''; }, 'rows.0.unrescued.at'],
+  ])('%s is invalid', (_name, spoil, field) => {
+    const file = remap();
+    spoil(file);
+    expect(() => parseDecisionFile(file, REMAP_ID)).toThrow(err(`${field}: invalid`));
+  });
+
+  it('a marker without its time names unrescued.at as missing', () => {
+    const file = remap();
+    delete (file.rows[0].unrescued as any).at;
+    expect(() => parseDecisionFile(file, REMAP_ID)).toThrow(err('rows.0.unrescued.at: missing'));
   });
 });

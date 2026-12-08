@@ -22,6 +22,14 @@ const decision = (id = ID, beerId = 37895) => JSON.stringify({
   outcome: { kind: 'set' },
 });
 
+const remapFile = (from: number, to: number, beerIds: number[], date = '2026-12-09') => JSON.stringify({
+  kind: 'remap',
+  id: `${date}-remap-${from}-${to}`,
+  from,
+  to,
+  rows: beerIds.map((beerId) => ({ beerId, brewery: 'Old Nation', name: `B-${beerId}`, unrescued: null })),
+});
+
 /** A repository whose `main` holds src/a.ts and decisions/README.md, checked out on branch `pr`. */
 function repo() {
   const dir = makeTempDirectory('wbb-decisions-lint-');
@@ -118,14 +126,65 @@ describe('the decisions directory', () => {
     r.write(`decisions/${ID}.json`, decision());
     r.write(`decisions/${name}`, '{}');
     expect(lint({ root: r.dir, base: null, git: r.git }))
-      .toEqual({ code: 1, lines: [`decisions/${name}: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json and README.md belong in decisions/)`] });
+      .toEqual({ code: 1, lines: [`decisions/${name}: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json, <YYYY-MM-DD>-remap-<from>-<to>.json and README.md belong in decisions/)`] });
+  });
+
+  it('a remap file is ok, and counts as a decision file', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    r.write('decisions/2026-12-09-remap-511-1061.json', remapFile(511, 1061, [37586]));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 0, lines: ['decisions: 2 file(s) ok'] });
+  });
+
+  it('a pin and a remap of the same row are ok', () => {
+    const r = repo();
+    r.write(`decisions/${ID}.json`, decision());
+    r.write('decisions/2026-12-09-remap-511-1061.json', remapFile(511, 1061, [37895]));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 0, lines: ['decisions: 2 file(s) ok'] });
+  });
+
+  it('a row moved along a chain (parent, child, grandchild) is ok', () => {
+    const r = repo();
+    r.write('decisions/2026-12-09-remap-511-1061.json', remapFile(511, 1061, [37586]));
+    r.write('decisions/2026-12-20-remap-1061-1070.json', remapFile(1061, 1070, [37586], '2026-12-20'));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 0, lines: ['decisions: 2 file(s) ok'] });
+  });
+
+  it('a row moved out of the same issue by two files is refused, naming both', () => {
+    const r = repo();
+    r.write('decisions/2026-12-09-remap-511-1061.json', remapFile(511, 1061, [37586, 37587]));
+    r.write('decisions/2026-12-10-remap-511-1062.json', remapFile(511, 1062, [37586], '2026-12-10'));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({
+      code: 1,
+      lines: ['decisions/2026-12-10-remap-511-1062.json: moves beer 37586 out of #511 again (decisions/2026-12-09-remap-511-1061.json); at most one remap per row and issue in decisions/'],
+    });
+  });
+
+  it('a forward and a reverse remap of a row are a cycle', () => {
+    const r = repo();
+    r.write('decisions/2026-12-09-remap-511-1061.json', remapFile(511, 1061, [37586, 37587]));
+    r.write('decisions/2026-12-12-remap-1061-511.json', remapFile(1061, 511, [37586], '2026-12-12'));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({
+      code: 1,
+      lines: ['decisions/2026-12-09-remap-511-1061.json, decisions/2026-12-12-remap-1061-511.json: move beer 37586 in a cycle; a reverse remap deletes the file it reverses'],
+    });
+  });
+
+  it('a cycle through three issues is named with its three files', () => {
+    const r = repo();
+    r.write('decisions/2026-12-09-remap-511-1061.json', remapFile(511, 1061, [37586]));
+    r.write('decisions/2026-12-10-remap-1061-1070.json', remapFile(1061, 1070, [37586], '2026-12-10'));
+    r.write('decisions/2026-12-11-remap-1070-511.json', remapFile(1070, 511, [37586], '2026-12-11'));
+    expect(lint({ root: r.dir, base: null, git: r.git }).lines).toEqual([
+      'decisions/2026-12-09-remap-511-1061.json, decisions/2026-12-10-remap-1061-1070.json, decisions/2026-12-11-remap-1070-511.json: move beer 37586 in a cycle; a reverse remap deletes the file it reverses',
+    ]);
   });
 
   it('a subdirectory is a stray entry', () => {
     const r = repo();
     r.write('decisions/old/x.json', '{}');
     expect(lint({ root: r.dir, base: null, git: r.git }))
-      .toEqual({ code: 1, lines: ['decisions/old: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json and README.md belong in decisions/)'] });
+      .toEqual({ code: 1, lines: ['decisions/old: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json, <YYYY-MM-DD>-remap-<from>-<to>.json and README.md belong in decisions/)'] });
   });
 
   // A real decision is well under 2 KiB; GitHub's contents API stops sending a file's content above

@@ -6,8 +6,12 @@
  *       is a regular file of at most 64 KiB, and the directory holds nothing else but a regular README.md;
  *   (b) with `--base <ref>`: a PR that adds, changes or deletes a decision file changes nothing outside
  *       `decisions/` — consent to a pin must never also be consent to code, or the other way round;
- *   (c) at most one decision file per `beer.id`: a redone decision carries a new date in its name, and a
- *       superseded file left beside it would be executed first (files run in name order).
+ *   (c) at most one pin file per `beer.id`: a redone decision carries a new date in its name, and a
+ *       superseded file left beside it would be executed first (files run in name order);
+ *   (d) remap files (spec 2026-12-08-agent-decisions-remap-design.md): a row moves out of one issue
+ *       at most once (one file per row and `from`), and the moves of one row form no cycle — a
+ *       reverse remap deletes the forward file, which would otherwise, as standing consent, move the
+ *       row back again.
  *
  * Usage: npm run -s decisions:lint -- [--base <ref>]   (from the repository root)
  * Exit:  0 and `decisions: <n> file(s) ok`; 1 and one line per problem; 2 on bad arguments.
@@ -18,7 +22,7 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DECISION_ID_RE, parseDecisionFile } from '../../src/domain/decision-file';
+import { DECISION_ID_RE, parseDecisionFile, type RemapDecision } from '../../src/domain/decision-file';
 
 export const DIR = 'decisions';
 const README = `${DIR}/README.md`;
@@ -44,6 +48,7 @@ export function lintDirectory(root: string): { count: number; problems: string[]
   let count = 0;
   const problems: string[] = [];
   const fileOfBeer = new Map<number, string>();
+  const remaps: { path: string; d: RemapDecision }[] = [];
   for (const name of names) {
     const path = `${DIR}/${name}`;
     if (path === README) {
@@ -54,7 +59,7 @@ export function lintDirectory(root: string): { count: number; problems: string[]
     }
     const id = name.endsWith('.json') ? name.slice(0, -'.json'.length) : null;
     if (id === null || !DECISION_ID_RE.test(id)) {
-      problems.push(`${path}: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json and README.md belong in ${DIR}/)`);
+      problems.push(`${path}: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json, <YYYY-MM-DD>-remap-<from>-<to>.json and README.md belong in ${DIR}/)`);
       continue;
     }
     // A symlink or a directory under a decision name is never read through.
@@ -75,18 +80,73 @@ export function lintDirectory(root: string): { count: number; problems: string[]
       problems.push(`${path}: not valid JSON`);
       continue;
     }
-    let beerId: number;
+    let decision;
     try {
-      beerId = parseDecisionFile(raw, id).beer.id;
+      decision = parseDecisionFile(raw, id);
     } catch (e) {
       problems.push(`${path}: ${(e as Error).message}`);
       continue;
     }
+    if (decision.kind === 'remap') {
+      remaps.push({ path, d: decision });
+      continue;
+    }
+    const beerId = decision.beer.id;
     const first = fileOfBeer.get(beerId);
     if (first === undefined) fileOfBeer.set(beerId, path);
     else problems.push(`${path}: decides beer ${beerId} again (${first}); at most one decision per beer in ${DIR}/`);
   }
+  problems.push(...remapProblems(remaps));
   return { count, problems };
+}
+
+/** Rule (d), over the remap files that passed the schema, in name order. */
+function remapProblems(remaps: { path: string; d: RemapDecision }[]): string[] {
+  const problems: string[] = [];
+  const firstOut = new Map<string, string>(); // `${beerId} ${from}` → the file that moves it out
+  const edges = new Map<number, { from: number; to: number; path: string }[]>();
+  for (const { path, d } of remaps) {
+    for (const row of d.rows) {
+      const key = `${row.beerId} ${d.from}`;
+      const first = firstOut.get(key);
+      if (first === undefined) firstOut.set(key, path);
+      else problems.push(`${path}: moves beer ${row.beerId} out of #${d.from} again (${first}); at most one remap per row and issue in ${DIR}/`);
+      edges.set(row.beerId, [...(edges.get(row.beerId) ?? []), { from: d.from, to: d.to, path }]);
+    }
+  }
+  for (const [beerId, moves] of edges) {
+    const cycle = findCycle(moves);
+    if (cycle !== null) {
+      problems.push(`${cycle.join(', ')}: move beer ${beerId} in a cycle; a reverse remap deletes the file it reverses`);
+    }
+  }
+  return problems;
+}
+
+/** The files of one cycle among a row's moves (sorted, distinct), or null when the moves form none. */
+function findCycle(moves: { from: number; to: number; path: string }[]): string[] | null {
+  const out = new Map<number, { to: number; path: string }[]>();
+  for (const m of moves) out.set(m.from, [...(out.get(m.from) ?? []), m]);
+  const onPath: { issue: number; path: string }[] = [];
+  const done = new Set<number>();
+  const visit = (issue: number): string[] | null => {
+    const at = onPath.findIndex((p) => p.issue === issue);
+    if (at >= 0) return [...new Set(onPath.slice(at).map((p) => p.path))].sort();
+    if (done.has(issue)) return null;
+    for (const next of out.get(issue) ?? []) {
+      onPath.push({ issue, path: next.path });
+      const found = visit(next.to);
+      onPath.pop();
+      if (found !== null) return found;
+    }
+    done.add(issue);
+    return null;
+  };
+  for (const start of out.keys()) {
+    const found = visit(start);
+    if (found !== null) return found;
+  }
+  return null;
 }
 
 const isDecisionChange = (path: string) => path.startsWith(`${DIR}/`) && path !== README;
