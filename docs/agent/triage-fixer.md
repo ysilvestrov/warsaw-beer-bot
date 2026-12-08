@@ -1555,11 +1555,48 @@ PR: немає
 |---|---|---|---|
 | <назва> | <id, id> | #<наявне issue> / нове issue (схоже: #<…>) / лишити тут | <доказ> |
 
-Рядки без названого механізму лишаються в цьому issue. Перемап — дія людини або стадії 3б; агент рядків не переносив.
+Рядки без названого механізму лишаються в цьому issue. <є PR з рішенням:> Перемап запропоновано в PR #<n>: рядки переїдуть лише після мерджу цього PR (мердж — згода, закриття без мерджу — відмова). <немає PR:> Перемап не запропоновано (<причина з розділу 10б>); рядки нікуди не переносились.
 <лише коли є рядки «правильна відмова» з найближчим кандидатом:> Якщо рядок «правильна відмова» — те саме пиво, що його найближчий кандидат, напиши в цьому issue коментар із його рядком нижче (прохання — не згода: агент відповість PR з рішенням, згода — його мердж):
 ~~~text
 пін <beerId> → <bid найближчого кандидата>
 ~~~
+```
+
+**Дочірнє issue** (тіло; розділ 10б, крок 2). Перший рядок — рівно цей, без нічого перед ним; блок скоупу — в
+кінці, рівно вивід `jq` кроку 2:
+
+````markdown
+triage-fixer: створено з #<P>
+
+Механізм: <механізм — як у колонці «Механізм» коментаря розподілу батька>.
+Рядки сюди переїдуть лише після мерджу PR з рішенням для #<P>; до того issue порожнє, і агент його не бере.
+
+| beer_id | brewery | name | class | Чому механізм той самий |
+|---|---|---|---|---|
+| <ef.beer_id> | <beers.brewery> | <beers.name> | <review_class> | <доказ> |
+
+Scope: beer_ids <ids через кому>
+
+```triage-scope
+<вивід jq кроку 2>
+```
+````
+
+**Коментар «дочірнє issue закрито»** (у дочірньому issue перед закриттям; розділ 10б):
+
+```markdown
+**triage-fixer: дочірнє issue закрито**
+
+Причина: <PR з рішенням #<n> закрито без мерджу | перемап у #<n> знято за коментарем власника | перемап не запропоновано: <вивід скрипта перевірки> | PR з рішенням не відкрито: <причина> | жоден PR з рішенням для #<P> не називає цього issue понад 24 год>.
+Рядків у цьому issue немає (зліпок `builtAt` <…>): закрито як «not planned».
+```
+
+**Коментар «рядки перенесено»** (у кожному issue `<C>`, куди перемап переніс рядки; розділ 10а, крок 5):
+
+```markdown
+**triage-fixer: рядки перенесено**
+
+PR: #<PR>, рішення `<id>`: з #<P> сюди перенесено рядки <moved або «—»>; знято чужий маркер `unrescued` з <cleared або «—»>.
 ```
 
 **Повідомлення людині з вердиктами** (в issue; розділ 11):
@@ -1628,16 +1665,21 @@ AI-рев'ю>`, таблиця «№ | Знахідка | Рішення | Пр�
    для яких цей прогін відкрив PR з рішенням (розділ 10а), — група «запропоновано пін» з колонкою
    «Куди» — «лишити тут; запропоновано пін, PR #<n>». Рядки, які
    `main` уже рятує, — група «`main` уже рятує» з тим самим «лишити тут».
-5. Публікуєш коментар-декомпозицію (розділ 9) лише в батьківському issue й ставиш на нього
-   `agent:needs-human`: рішення про розподіл приймає власник, і без мітки наступний прогін узяв би
-   те саме issue знову. Нових issue не створюєш, рядків не перемаплюєш: перемап — стадія 3б, до того —
-   людина (`CLAUDE.md`, «Декомпозиція `orphan-triage` issue»; рецепт там знімає з перенесеного рядка
-   маркер `unrescued`, бо проба пропускає позначений рядок, під яким би issue його не позначили).
+5. Для кожної групи з «Куди» = наявне issue чи нове issue пропонуєш перемап (розділ 10б): для нового
+   issue спершу створюєш дочірнє issue, далі файл рішення на кожну пару «звідки → куди» в PR з рішенням
+   цього прогону (разом із пінами кроку 4, якщо вони є). Рядків сам не переносиш ніколи: згода на
+   перенос — мердж PR власником, виконує сервіс (`decide`). Потім публікуєш коментар-декомпозицію
+   (розділ 9) у батьківському issue. Мітка батьківського issue: PR з рішенням відкрито —
+   `agent:decision-review` (розділ 10а, крок 3), і `agent:needs-human` не ставиш: розподіл тепер
+   вирішує мердж, а з міткою рішення пункт 4 issue не візьме; PR не відкрито (жоден файл не пройшов
+   перевірок розділу 10б чи ліміт PR розділу 3) — `agent:needs-human`, як і раніше: без мітки наступний
+   прогін узяв би те саме issue знову.
 
 Фікс і декомпозиція в одному прогоні не поєднуються; рішення й декомпозиція — поєднуються (розділ 4,
 крок 9).
 
-**Слід:** коментар `triage-fixer: запропонований розподіл` і мітка з кроку 5 у батьківському issue.
+**Слід:** коментар `triage-fixer: запропонований розподіл` і мітка з кроку 5 у батьківському issue;
+дочірні issue й PR з рішенням (розділ 10б), якщо перемап запропоновано.
 
 ## 10а. Рішення: пін
 
@@ -2120,6 +2162,136 @@ EOF
 **Слід:** PR з рішенням і мітка `agent:decision-review`; коментар розбору рев'ю в PR; один звіт
 `triage-fixer: рішення виконано` на PR з рішенням в issue; на прохання про пін — один коментар
 `triage-fixer: відповідь на прохання про пін` в issue; зупинки за цим розділом.
+
+## 10б. Рішення: перемап
+
+Перемап — перенос названих рядків із цього issue `<N>` в issue `<C>`, чий фікс їх справді врятує:
+наявне `orphan-triage` issue чи дочірнє issue (Терміни), яке ти створюєш (крок 2). Рішення приймає лише
+власник — **мерджем PR з рішенням**; виконує перенос сервіс операцією `decide` після мерджу (розділ 10а,
+крок 5). Ти лише пропонуєш, у декомпозиції (розділ 10, крок 5). Дизайн:
+`docs/superpowers/specs/2026-12/2026-12-08-agent-decisions-remap-design.md`; формат файла —
+`decisions/README.md`; контракт `decide` — `docs/data-agent.md` §5.2. Ліміти спільні з піном (розділ 2):
+один PR з рішеннями на прогін і не більше п'яти файлів рішень у ньому — пінів і перемапів разом.
+
+**Скрипт перевірки** — той самий код, яким судить сервіс (схема, кожен рядок, issue `<C>`, його скоуп),
+проти зліпка цього прогону. Запуск — з `/home/user/wbb-main`:
+
+```bash
+. /tmp/wbb-agent/env.sh && cd /home/user/wbb-main && npm run -s decisions:check-remap -- --snapshot /tmp/wbb-agent/snapshot.db --file <файл рішення> --issue /tmp/wbb-agent/issue-<C>.json
+```
+
+`/tmp/wbb-agent/issue-<C>.json` — відповідь `gh api repos/ysilvestrov/warsaw-beer-bot/issues/<C> > /tmp/wbb-agent/issue-<C>.json`,
+узята **після** створення дочірнього issue чи щойно для наявного. Друкує один рядок: `check: ok` (код 0)
+або `check: <що>` (код 1) — перше, що не тримається:
+
+| Вивід | Що це |
+|---|---|
+| `check: ok` | сервіс виконав би перенос на цьому стані |
+| `check: file — …` | файл не проходить схему (побудова кроку 3 зламана — зупинка з виводом) |
+| `check: rows.beer`, `check: rows.brewery`, `check: rows.name` | рядка немає чи броварня й назва рядка `beers` не ті, що у файлі |
+| `check: rows.issue_number` | рядок уже не на `<N>` |
+| `check: rows.unrescued` | маркер `unrescued` рядка не той, що у файлі |
+| `check: rows.rescued` | рядок має доказ порятунку під `<N>` — його доля вирішена тут |
+| `check: rows.review_class` | у рядка немає класу |
+| `check: rows.on_to` | рядок уже на `<C>` — переносити нічого |
+| `check: to.missing`, `check: to.kind`, `check: to.state`, `check: to.label` | `<C>` немає, це PR, воно не відкрите чи без мітки `orphan-triage` |
+| `check: to.scope` | у `<C>` немає блоку `triage-scope` або рядок суперечить скоупу |
+| `check: to.unavailable` | збережена відповідь GitHub не та (інший номер, інший репозиторій, не та форма) — візьми її знову |
+
+Код 2 — неправильні аргументи (зупинка). Порядок для кожної групи декомпозиції з «Куди» = `#<C>` чи нове issue:
+
+1. **Рядки групи** — на зліпку цього прогону (`<ids>` — цілі з запиту розділу 4, крок 2):
+
+   ```bash
+   sqlite3 -readonly -header -column /tmp/wbb-agent/snapshot.db "SELECT ef.beer_id, ef.issue_number, ef.review_class, ef.retired_at IS NOT NULL AS retired, b.untappd_id FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id WHERE ef.beer_id IN (<ids>) ORDER BY ef.beer_id"
+   ```
+
+   Рядок, якого немає у виводі, з `issue_number` ≠ `<N>`, `retired` 1 чи непорожнім `untappd_id`,
+   випадає з групи (у колонку доказу коментаря розподілу — «не перенесено: <причина>»). Далі, по черзі:
+   - Рядків понад 20 (межа файла) — у файл ідуть перші 20 за `beer_id`, решта лишається тут із приміткою
+     «понад 20 рядків — решту перенесе наступне рішення».
+   - Для нового issue всі рядки групи мусять мати той самий `review_class`, `parser_bug` чи
+     `matcher_bug`; інакше нового issue не створюєш, і група лишається тут з приміткою «змішані класи —
+     нового issue не створено».
+   - Для issue немає **іншого** відкритого PR з рішенням (список розділу 3) — інакше перемапу не
+     пропонуєш: група лишається тут з приміткою «відкрито PR з рішенням #<n>».
+   - Перенос не відхилено раніше: рядки `Відхилено: {"remap":…}` власних коментарів issue (той самий
+     запит, що й для пінів, розділ 10а, крок 1, у `/tmp/wbb-agent/rejected.jsonl`):
+
+     ```bash
+     jq -n --slurpfile r /tmp/wbb-agent/rejected.jsonl --argjson ids '[<ids>]' --argjson n <N> '[$r[] | select(.remap? and .remap[0] == $n and any(.beerIds[]; . as $b | $ids | index($b) != null))] | length'
+     ```
+
+     Не `0` — рядок, який власник уже раз не погодив перенести з `<N>`, у групі: групи не пропонуєш
+     («перенос відхилено раніше»).
+   - На `main` немає змердженого перемапу жодного рядка групи з `<N>` (лінтер дозволяє один на рядок):
+
+     ```bash
+     for f in $(git -C /home/user/wbb-main ls-tree --name-only origin/main decisions/ | grep -E -- '-remap-<N>-[1-9][0-9]*\.json$'); do git -C /home/user/wbb-main show "origin/main:$f" | jq -r '.rows[].beerId'; done | sort -u
+     ```
+
+     Рядок групи у виводі — випадає з приміткою «уже є змерджений перемап цього рядка з #<N>».
+   Не лишилось жодного рядка — групи не пропонуєш.
+
+2. **Дочірнє issue** (лише для «нове issue»). Severity — за охопленням рядків групи
+   (`docs/issue-severity.md`, на зліпку):
+
+   ```bash
+   sqlite3 -readonly /tmp/wbb-agent/snapshot.db "WITH latest AS (SELECT pub_id, MAX(snapshot_at) AS s FROM tap_snapshots GROUP BY pub_id HAVING MAX(snapshot_at) >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-3 days')), live AS (SELECT DISTINCT ml.untappd_beer_id AS beer_id FROM taps t JOIN tap_snapshots ts ON ts.id = t.snapshot_id JOIN latest l ON l.pub_id = ts.pub_id AND l.s = ts.snapshot_at JOIN match_links ml ON ml.ontap_ref = t.beer_ref) SELECT IFNULL(SUM(ef.beer_id IN (SELECT beer_id FROM live)), 0) + IFNULL(SUM(ef.source_url <> '' AND ef.last_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-14 days')), 0) FROM enrich_failures ef WHERE ef.beer_id IN (<ids>)"
+   ```
+
+   Більше 0 — `Severity-3`, 0 — `Severity-4`. Effort — `effort/M` завжди (корінь названо, а чи
+   вистачить легкого шляху, вирішує проба вже в дочірньому issue). Мітка класу — `matcher-bug` для
+   `matcher_bug`, `parser-bug` для `parser_bug`. Заголовок — `[<мітка класу>] <механізм англійською,
+   до 120 знаків>` у `/tmp/wbb-agent/child-title.txt`; тіло — за шаблоном «Дочірнє issue» (розділ 9) у
+   `/tmp/wbb-agent/child-body.md`, а його блок скоупу — рівно вивід
+   `jq -cn --argjson ids '[<ids>]' '{beer_ids: ($ids | sort), where: []}'` (лише рядки групи, `where`
+   порожній: тріаж бота не спрямує туди чужих рядків). Створення:
+
+   ```bash
+   . /tmp/wbb-agent/env.sh && jq -n --rawfile title /tmp/wbb-agent/child-title.txt --rawfile body /tmp/wbb-agent/child-body.md --arg cls '<мітка класу>' --arg sev '<Severity-3|Severity-4>' '{title: ($title | rtrimstr("\n")), body: $body, labels: ["orphan-triage", $cls, $sev, "effort/M", "agent:decision-review"]}' > /tmp/wbb-agent/issue-new.json
+   . /tmp/wbb-agent/env.sh && gh api -X POST repos/ysilvestrov/warsaw-beer-bot/issues --input /tmp/wbb-agent/issue-new.json --jq .number
+   ```
+
+   `<C>` — лише надруковане число, перевірене як `^[0-9]+$`. Ненульовий код `gh api` — зупинка (розділ 2,
+   крок 5): створено нічого не було, або створене issue знайде рядок 0д «Звірки рішень» і закриє.
+   Перевір, що issue таке, як ти його створив: `gh api repos/ysilvestrov/warsaw-beer-bot/issues/<C> > /tmp/wbb-agent/issue-<C>.json`.
+
+3. **Файл.** SQL до зліпка, ніколи передрук (`<дата>` — як у розділі 10а, крок 2; `<N>`, `<C>`, `<ids>` —
+   цілі з перевірених джерел):
+
+   ```bash
+   sqlite3 -readonly /tmp/wbb-agent/snapshot.db "SELECT json_object('kind', 'remap', 'id', '<дата>-remap-<N>-<C>', 'from', <N>, 'to', <C>, 'rows', json((SELECT json_group_array(json(r)) FROM (SELECT json_object('beerId', ef.beer_id, 'brewery', b.brewery, 'name', b.name, 'unrescued', json(CASE WHEN ef.unrescued_issue IS NULL AND ef.unrescued_at IS NULL THEN NULL ELSE json_object('issue', ef.unrescued_issue, 'at', ef.unrescued_at) END)) AS r FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id WHERE ef.issue_number = <N> AND ef.beer_id IN (<ids>) ORDER BY ef.beer_id))))" > /tmp/wbb-agent/decision-new/<дата>-remap-<N>-<C>.json
+   ```
+
+   `json(…)` навколо кожного вкладеного JSON — з тієї самої причини, що й у піна (розділ 10а, крок 2).
+   Далі скрипт перевірки з `--issue` — `check: ok`, і лише тоді
+   `cp /tmp/wbb-agent/decision-new/<id>.json /home/user/wt-<N>/decisions/<id>.json`. Інший вивід —
+   група лишається тут з приміткою «перемап не запропоновано: <вивід>», а дочірнє issue, створене для
+   неї в цьому прогоні, закриваєш (нижче, «Закрити порожнє дочірнє issue»).
+
+4. **PR** — розділ 10а, крок 3, з тим самим лічильником гілок рішень і всіма файлами прогону (піни
+   кроку 4 розділу 10 і перемапи). Опис — шаблон «Опис PR з рішенням» (розділ 9) з розділом на кожен
+   перемап. PR не відкрито (не лишилось жодного файла, ліміт відкритих PR розділу 3, зупинка до пушу) —
+   кожне дочірнє issue, створене в цьому прогоні, закриваєш (нижче) і далі — розділ 10, крок 5 без PR.
+
+5. **Після мерджу** — пункт 1а розділу 3 (розділ 10а, кроки 5–7), для перемапу — рядки `remap` таблиці
+   кодів. Крок 7 розділу 10а («Issue після піна») стосується й перемапу: `closeout` батьківського issue.
+
+**Закрити порожнє дочірнє issue** (кроки 3–4, рядки 0г і 0д «Звірки рішень», розділ 10а, кроки 4 і 8).
+Лише дочірнє issue (Терміни) і лише порожнє: на зліпку цього прогону (новий, якщо його ще немає —
+розділ 4, крок 1) `SELECT COUNT(*) FROM enrich_failures WHERE issue_number = <C>` дає `0`. Тоді коментар
+`**triage-fixer: дочірнє issue закрито**` (розділ 9) і
+
+```bash
+. /tmp/wbb-agent/env.sh && gh api -X PATCH repos/ysilvestrov/warsaw-beer-bot/issues/<C> -f state=closed -f state_reason=not_planned --jq .state
+```
+
+Не `0` — не закриваєш: зупинка в `<C>` «дочірнє issue має рядки, хоча перемап його PR не виконано —
+вирішує власник» (власник міг перенести рядки руками).
+
+**Слід:** дочірні issue з міткою `agent:decision-review`; файли `remap` у PR з рішенням; закриті порожні
+дочірні issue з коментарем.
 
 ## 11. Закриття після деплою
 

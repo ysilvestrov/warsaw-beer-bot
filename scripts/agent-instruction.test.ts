@@ -10,6 +10,8 @@ import { DEPLOYED_EXIT_CODES, REFUSAL_EXIT_CODES, SETTLE_SECONDS } from './data-
 import { STALE_VERDICT_FILE_MS } from '../src/jobs/adjudicate-apply';
 import { isAllowedAgentBranch } from './agent-mcp/core';
 import { DECISION_ID_RE, parseDecisionFile } from '../src/domain/decision-file';
+import { recordEnrichFailure } from '../src/storage/enrich_failures';
+import { check as checkRemap } from './decisions/check-remap';
 
 // docs/agent/triage-fixer.md is the whole of what the cloud agent knows: it quotes exit codes,
 // thresholds, npm scripts and labels that live in the code. A drift between the two would not fail
@@ -454,7 +456,7 @@ test('no-fix verdicts are not applied while a row may still turn out to be a def
 const npmScripts = [...new Set([...instruction.matchAll(/npm run -s ([a-z][a-z0-9:-]*)/g)].map((m) => m[1]))].sort();
 
 test('the instruction runs exactly these npm scripts', () => {
-  expect(npmScripts).toEqual(['data-agent', 'decisions:lint', 'replay:diff', 'replay:issue', 'replay:issue-diff', 'replay:links']);
+  expect(npmScripts).toEqual(['data-agent', 'decisions:check-remap', 'decisions:lint', 'replay:diff', 'replay:issue', 'replay:issue-diff', 'replay:links']);
 });
 
 test.each(npmScripts)('npm script %s exists in package.json', (name) => {
@@ -818,4 +820,93 @@ test('the decision-PR path pattern is the decision id pattern of the code', () =
 test('a child issue is reconciled by its parent\'s decision PR, never by the label-without-PR row', () => {
   expect(instruction).toContain('**Дочірнє issue** (Терміни) звіряє лише рядок 0, замість рядків 1–5');
   expect(instruction).toContain("grep -E '^decisions/[0-9]{4}-[0-9]{2}-[0-9]{2}-remap-<P>-<C>\\.json$'");
+});
+
+// Section 10б, step 3, as written: the remap file the SQL builds on a snapshot passes the service's
+// schema and the agent's check (the service's own reading of each row), with a marker and without one.
+const REMAP_OPEN = 'sqlite3 -readonly /tmp/wbb-agent/snapshot.db "SELECT json_object(\'kind\', \'remap\'';
+const remapSql = instruction.slice(
+  instruction.indexOf(REMAP_OPEN) + 'sqlite3 -readonly /tmp/wbb-agent/snapshot.db "'.length,
+  instruction.indexOf('" > /tmp/wbb-agent/decision-new/<дата>-remap-<N>-<C>.json'),
+);
+const COVERAGE_OPEN = 'sqlite3 -readonly /tmp/wbb-agent/snapshot.db "WITH latest AS (';
+const coverageSql = instruction.slice(
+  instruction.indexOf(COVERAGE_OPEN) + 'sqlite3 -readonly /tmp/wbb-agent/snapshot.db "'.length,
+  instruction.indexOf(' FROM enrich_failures ef WHERE ef.beer_id IN (<ids>)"', instruction.indexOf(COVERAGE_OPEN)) + ' FROM enrich_failures ef WHERE ef.beer_id IN (<ids>)'.length,
+);
+
+function remapWorld() {
+  const dir = makeTempDirectory('wbb-remap-sql-');
+  const snapshot = path.join(dir, 'snapshot.db');
+  const db = openDb(snapshot);
+  migrate(db);
+  const seed = (brewery: string, name: string, issue: number, marker: { issue: number; at: string } | null, sourceUrl: string, lastAt: string) => {
+    const id = seedBeer(db, {
+      untappd_id: null, name, brewery, style: null, abv: 7, rating_global: null,
+      normalized_name: name.toLowerCase(), normalized_brewery: brewery.toLowerCase(),
+    });
+    recordEnrichFailure(db, {
+      beer_id: id, brewery, name, search_url: '', source_url: sourceUrl, outcome: 'not_found',
+      candidates_count: 3, candidates_summary: '', at: lastAt,
+    });
+    db.prepare('UPDATE enrich_failures SET issue_number = ?, review_class = ?, unrescued_issue = ?, unrescued_at = ? WHERE beer_id = ?')
+      .run(issue, 'matcher_bug', marker?.issue ?? null, marker?.at ?? null, id);
+    return id;
+  };
+  const marked = seed('Old Nation', 'B-43', 511, { issue: 334, at: '2026-10-08T07:13:21.796Z' }, '', '2026-10-01T00:00:00.000Z');
+  const plain = seed('Moczybroda Brewery', 'LSD', 511, null, '', '2026-10-01T00:00:00.000Z');
+  // A shop row the enrichment touched an hour ago: the weak coverage signal of docs/issue-severity.md.
+  const fresh = seed('Pinta', 'Shop Beer', 511, null, 'https://shop.example/b', new Date(Date.now() - 3_600_000).toISOString());
+  return { dir, snapshot, db, marked, plain, fresh };
+}
+
+test('the remap file the instruction\'s SQL builds passes the schema and the agent\'s check, marker kept as an object', async () => {
+  const w = remapWorld();
+  const sql = remapSql.replace('<дата>', '2026-12-09').replaceAll('<N>', '511').replaceAll('<C>', '1061')
+    .replace('<ids>', `${w.plain}, ${w.marked}`);
+  const built = JSON.parse(w.db.prepare(sql).pluck().get() as string);
+  w.db.close();
+  const file = path.join(w.dir, '2026-12-09-remap-511-1061.json');
+  writeFileSync(file, JSON.stringify(built));
+  expect({
+    built,
+    parsed: parseDecisionFile(built, '2026-12-09-remap-511-1061'),
+    check: await checkRemap({ snapshot: w.snapshot, file, issue: null }),
+  }).toEqual({
+    built: {
+      kind: 'remap', id: '2026-12-09-remap-511-1061', from: 511, to: 1061,
+      rows: [
+        { beerId: w.marked, brewery: 'Old Nation', name: 'B-43', unrescued: { issue: 334, at: '2026-10-08T07:13:21.796Z' } },
+        { beerId: w.plain, brewery: 'Moczybroda Brewery', name: 'LSD', unrescued: null },
+      ],
+    },
+    parsed: built,
+    check: 'check: ok',
+  });
+});
+
+test('the remap SQL leaves out a row that is no longer on the issue', () => {
+  const w = remapWorld();
+  w.db.prepare('UPDATE enrich_failures SET issue_number = 999 WHERE beer_id = ?').run(w.plain);
+  const sql = remapSql.replace('<дата>', '2026-12-09').replaceAll('<N>', '511').replaceAll('<C>', '1061')
+    .replace('<ids>', `${w.plain}, ${w.marked}`);
+  const built = JSON.parse(w.db.prepare(sql).pluck().get() as string);
+  w.db.close();
+  expect(built.rows.map((r: { beerId: number }) => r.beerId)).toEqual([w.marked]);
+});
+
+test.each([
+  ['old rows with no taps and no fresh shop touch', (w: ReturnType<typeof remapWorld>) => `${w.marked}, ${w.plain}`, 0],
+  ['a shop row touched within 14 days', (w: ReturnType<typeof remapWorld>) => `${w.marked}, ${w.fresh}`, 1],
+])('the coverage SQL of a child issue counts %s as %i', (_name, ids, count) => {
+  const w = remapWorld();
+  const value = w.db.prepare(coverageSql.replace('<ids>', ids(w))).pluck().get();
+  w.db.close();
+  expect(value).toBe(count);
+});
+
+test('the child issue template puts the agent\'s first line first and the scope block last', () => {
+  const template = /\*\*Дочірнє issue\*\* \(тіло[\s\S]*?````markdown\n([\s\S]*?)\n````/.exec(instruction)![1];
+  expect(template.split('\n')[0]).toBe('triage-fixer: створено з #<P>');
+  expect(template.trimEnd().endsWith('```triage-scope\n<вивід jq кроку 2>\n```')).toBe(true);
 });
