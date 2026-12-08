@@ -315,8 +315,9 @@ export function withPrivateFiles<T>(files: Record<string, string>, use: (paths: 
   try {
     for (const [name, content] of Object.entries(files)) {
       const path = join(dir, name);
-      writeFileSync(path, content, { mode: 0o600, flag: 'wx' });
+      // Recorded before the write: a write that creates the file and then fails (ENOSPC) is still removed.
       paths[name] = path;
+      writeFileSync(path, content, { mode: 0o600, flag: 'wx' });
     }
     return use(paths);
   } finally {
@@ -501,9 +502,16 @@ async function runSameCode(commit: string, deps: DeployedDeps): Promise<CommandO
     // --no-renames: with rename detection --name-only names only a rename's destination, so moving
     // src/x.ts to docs/ would read as SKIP although rsync --delete removes src/x.ts (as in merge-deploy).
     // --no-relative: a diff.relative setting run from a subdirectory would hide paths outside it.
-    const diff = deps.run('git', [...GIT_SAFE, '-c', 'core.quotePath=false', 'diff', '--no-renames', '--no-relative', '--name-only', r, commit]);
+    // --ignore-submodules=none: a diff.ignoreSubmodules setting would hide a changed submodule pointer.
+    // `--` after the two shas: a file named like a sha must not make git read it as a path.
+    const diff = deps.run('git', [...GIT_SAFE, '-c', 'core.quotePath=false', 'diff', '--no-renames', '--no-relative',
+      '--ignore-submodules=none', '--name-only', r, commit, '--']);
     if (diff.status !== 0) return gitFailed('git diff', diff);
     const asked = diff.stdout.split('\n').filter((l) => l.length > 0);
+    // Git still C-quotes a path with a tab, newline, quote or backslash; such a line is not the path itself,
+    // so nothing can be said about it here, whatever the predicate would answer.
+    const quoted = asked.find((path) => path.startsWith('"'));
+    if (quoted !== undefined) return notProven([`data-agent: git quoted a changed path (${shown(quoted)}) — cannot tell whether the code is the same`]);
     const predicate = deps.run('git', [...GIT_SAFE, 'show', `${commit}:deploy/ships.sh`]);
     if (predicate.status !== 0) return gitFailed(`git show ${commit}:deploy/ships.sh`, predicate);
     // Both filters, as merge-deploy classifies: a filter at M that stopped shipping something must not
@@ -513,8 +521,13 @@ async function runSameCode(commit: string, deps: DeployedDeps): Promise<CommandO
       const filter = deps.run('git', [...GIT_SAFE, 'show', `${at}:deploy/rsync-filter`]);
       if (filter.status !== 0) return gitFailed(`git show ${at}:deploy/rsync-filter`, filter);
       const withFiles = deps.withFiles ?? withPrivateFiles;
-      const verdict = withFiles({ 'ships.sh': predicate.stdout, 'rsync-filter': filter.stdout },
-        (paths) => deps.run('bash', [paths['ships.sh'], paths['rsync-filter']], diff.stdout));
+      let verdict: ReturnType<DeployedDeps['run']>;
+      try {
+        verdict = withFiles({ 'ships.sh': predicate.stdout, 'rsync-filter': filter.stdout },
+          (paths) => deps.run('bash', [paths['ships.sh'], paths['rsync-filter']], diff.stdout));
+      } catch (err) {
+        return notProven([`data-agent: could not write the predicate's temporary files (${formatError(err)}) — cannot tell whether the code is the same`]);
+      }
       if (verdict.status !== 0) {
         return notProven([verdict.timedOut === true
           ? 'data-agent: deploy/ships.sh timed out — cannot tell whether the code is the same'

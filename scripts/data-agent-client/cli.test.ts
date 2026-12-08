@@ -753,7 +753,7 @@ describe('deployed --same-code', () => {
   };
   const BACK = `git merge-base --is-ancestor ${R} ${M}`;
   const AHEAD = `git merge-base --is-ancestor ${M} ${R}`;
-  const DIFF = `git -c core.quotePath=false diff --no-renames --no-relative --name-only ${R} ${M}`;
+  const DIFF = `git -c core.quotePath=false diff --no-renames --no-relative --ignore-submodules=none --name-only ${R} ${M} --`;
   const SHOW_SHIPS = `git show ${M}:deploy/ships.sh`;
   const SHOW_FILTER = `git show ${M}:deploy/rsync-filter`;
   const SHOW_FILTER_R = `git show ${R}:deploy/rsync-filter`;
@@ -782,7 +782,7 @@ describe('deployed --same-code', () => {
       calls: [
         'git --no-replace-objects rev-parse --is-shallow-repository', `git --no-replace-objects merge-base --is-ancestor ${M} refs/remotes/origin/main`,
         `git --no-replace-objects merge-base --is-ancestor ${R} ${M}`,
-        `git --no-replace-objects -c core.quotePath=false diff --no-renames --no-relative --name-only ${R} ${M}`,
+        `git --no-replace-objects -c core.quotePath=false diff --no-renames --no-relative --ignore-submodules=none --name-only ${R} ${M} --`,
         `git --no-replace-objects show ${M}:deploy/ships.sh`,
         `git --no-replace-objects show ${M}:deploy/rsync-filter`, BASH,
         `git --no-replace-objects show ${R}:deploy/rsync-filter`, BASH_R,
@@ -851,6 +851,7 @@ describe('deployed --same-code', () => {
     ['M has no deploy/ships.sh', { [SHOW_SHIPS]: { status: 128 } }, `data-agent: git show ${M}:deploy/ships.sh failed (exit 128) — cannot tell whether the code is the same`],
     ['M has no deploy/rsync-filter', { [SHOW_FILTER]: { status: 128 } }, `data-agent: git show ${M}:deploy/rsync-filter failed (exit 128) — cannot tell whether the code is the same`],
     ['R has no deploy/rsync-filter', { [SHOW_FILTER_R]: { status: 128 } }, `data-agent: git show ${R}:deploy/rsync-filter failed (exit 128) — cannot tell whether the code is the same`],
+    ['git quotes a changed path', { [DIFF]: { status: 0, stdout: '"src/a\\tb.ts"\n' } }, 'data-agent: git quoted a changed path ("\\"src/a\\\\tb.ts\\"") — cannot tell whether the code is the same'],
     ['the predicate answers for no path although one was asked about', { [BASH]: { status: 0, stdout: '' } }, 'data-agent: deploy/ships.sh answered for 0 path(s) other than the 1 asked about — cannot tell whether the code is the same'],
     ['the predicate answers about another path', { [BASH]: { status: 0, stdout: 'SKIP docs/b.md\n' } }, 'data-agent: deploy/ships.sh answered for 1 path(s) other than the 1 asked about — cannot tell whether the code is the same'],
     ['the predicate under R\'s filter answers for a path too many', { [BASH_R]: { status: 0, stdout: 'SKIP docs/a.md\nSKIP docs/c.md\n' } }, 'data-agent: deploy/ships.sh answered for 2 path(s) other than the 1 asked about — cannot tell whether the code is the same'],
@@ -860,6 +861,15 @@ describe('deployed --same-code', () => {
   ])('%s: not proven, exit 21, never "same"', async (_label, override, message) => {
     const r = rig(R, 5000, { ...behind('docs/a.md\n', { status: 0, stdout: 'SKIP docs/a.md\n' }), ...override });
     expect(await same(r)).toEqual({ exitCode: 21, stdout: NOT_PROVEN, stderr: [message] });
+  });
+
+  test('the predicate\'s temporary files cannot be written: exit 21 with the revision, not exit 1', async () => {
+    const r = rig(R, 5000, behind('docs/a.md\n', { status: 0, stdout: 'SKIP docs/a.md\n' }));
+    const deps = { ...r.deps, deployed: { ...r.deps.deployed, withFiles: () => { throw new Error('ENOSPC: no space left on device'); } } };
+    expect(await runCommand(['deployed', '--same-code', M], deps)).toEqual({
+      exitCode: 21, stdout: NOT_PROVEN,
+      stderr: ['data-agent: could not write the predicate\'s temporary files (Error: ENOSPC: no space left on device) — cannot tell whether the code is the same'],
+    });
   });
 
   test('a shallow clone is exit 21 with the fix-it hint, and nothing is compared', async () => {
@@ -949,7 +959,8 @@ describe('deployed --same-code on a real repository with the real predicate', ()
   };
   const c = { base: '', docOnly: '', withSource: '', moved: '' };
   beforeAll(() => {
-    git('init', '-q');
+    // SHA-1 explicitly: the CLI takes 40-digit ids, and a machine default of sha256 must not break the fixture.
+    git('init', '-q', '--object-format=sha1');
     mkdirSync(join(repo, 'deploy'));
     copyFileSync(join(repoRoot, 'deploy', 'ships.sh'), join(repo, 'deploy', 'ships.sh'));
     copyFileSync(join(repoRoot, 'deploy', 'rsync-filter'), join(repo, 'deploy', 'rsync-filter'));
