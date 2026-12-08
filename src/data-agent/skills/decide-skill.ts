@@ -1,23 +1,25 @@
 import type pino from 'pino';
 import { z } from 'zod';
-import { DECISION_ID_RE, parseDecisionFile, type PinDecision } from '../../domain/decision-file';
+import { DECISION_ID_RE, parseDecisionFile, type PinDecision, type RemapDecision } from '../../domain/decision-file';
 import { baseNormalize } from '../../domain/normalize';
 import { pinMatch, type PinResult } from '../../domain/pin-match';
 import type { HydratedBeer } from '../../sources/untappd/search';
 import type { DB } from '../../storage/db';
 import { findActiveDispositionForBeer } from '../../storage/legacy-orphan-dispositions';
 import { tapBreweryKey } from '../../storage/match_links';
+import type { IssueRead } from '../github-issue';
 import type { MergeProof } from '../merge-proof';
 import type { DeployedRevision } from '../revision';
 import { GateRefused, type UntappdGate } from '../untappd-gate';
 import type { RefusalReason } from './refusal';
+import { examineRemap, RemapStale, targetScope, fitsScope, writeRemap, type RemapStaleField } from './decide-remap';
 import type { SkillDef, SkillOutcome } from './registry';
 
 const Input = z.strictObject({ decisionId: z.string().regex(DECISION_ID_RE) });
 
 export type DecideInput = z.infer<typeof Input>;
 
-/** The data part of a decision that was executed now, or found executed already. */
+/** The data part of a pin decision that was executed now, or found executed already. */
 export interface DecideAnswer {
   decisionId: string;
   kind: 'pin';
@@ -29,13 +31,29 @@ export interface DecideAnswer {
   codeRevision: DeployedRevision;
 }
 
+/** The data part of a remap decision (spec 2026-12-08-agent-decisions-remap-design.md, «`decide` для `remap`»). */
+export interface RemapAnswer {
+  decisionId: string;
+  kind: 'remap';
+  result: 'applied' | 'already_applied';
+  from: number;
+  to: number;
+  /** Rows this call moved from `from` to `to`. */
+  moved: number[];
+  /** Rows already on `to` whose marker of another issue this call cleared. */
+  cleared: number[];
+  pullRequest: number;
+  mergeCommit: string;
+  codeRevision: DeployedRevision;
+}
+
 /**
- * The field of the decision that no longer matches the database or Untappd: logged on a
+ * The field of the decision that no longer matches the database, Untappd or GitHub: logged on a
  * `decision_stale` refusal, never sent to the caller, never with a value.
  */
 export type StaleField =
   | 'beer.id' | 'beer.brewery' | 'beer.name' | 'beer.abv' | 'beer.untappd_id' | 'links' | 'disposition' | 'outcome'
-  | 'target.brewery' | 'target.name';
+  | 'target.brewery' | 'target.name' | RemapStaleField;
 
 /** What the database says about a decision (spec, «Операція `decide`», steps 4–6). */
 type State =
@@ -130,6 +148,10 @@ const matchesOutcome = (pin: PinResult, d: PinDecision): boolean => {
 };
 
 /**
+ * Executes a decision a human consented to by merging it. A remap (`kind: "remap"`) takes the path of
+ * the spec 2026-12-08-agent-decisions-remap-design.md after the shared merge proof and schema (see
+ * `remap` inside, and decide-remap.ts); everything below describes a pin.
+ *
  * Executes a pin decision a human consented to by merging it (spec docs/superpowers/specs/2026-12/
  * 2026-12-05-agent-decisions-pin-design.md, «Операція `decide`»), by its id only: the content comes
  * from GitHub (`prove`), never from the caller. In order, every refusal before any write: the merge
@@ -152,6 +174,8 @@ export function decideSkill(deps: {
   /** Whether the database path still names the file the service's read handle opened at start. */
   sameDatabase: () => boolean;
   prove: (id: string) => Promise<MergeProof>;
+  /** The issue a remap moves rows to, from GitHub (`readIssue`). */
+  readIssue: (n: number) => Promise<IssueRead>;
   gate: UntappdGate;
   codeRevision: DeployedRevision;
   log: pino.Logger;
@@ -177,15 +201,55 @@ export function decideSkill(deps: {
       // host's 60 an hour (docs/data-agent.md §9).
       const proof = await deps.prove(decisionId);
       if (!proof.ok) return refuse(proof.reason);
-      const answer = (result: DecideAnswer['result'], pin: PinResult | null): SkillOutcome => {
-        const value: DecideAnswer = {
-          decisionId, kind: 'pin', result, pin, pullRequest: proof.pullRequest, mergeCommit: proof.mergeCommit,
-          codeRevision: deps.codeRevision,
-        };
-        return {
-          kind: 'completed',
-          parts: [{ content: { $case: 'data', value }, metadata: undefined, filename: '', mediaType: 'application/json' }],
-        };
+      const completed = (value: DecideAnswer | RemapAnswer): SkillOutcome => ({
+        kind: 'completed',
+        parts: [{ content: { $case: 'data', value }, metadata: undefined, filename: '', mediaType: 'application/json' }],
+      });
+      const answer = (result: DecideAnswer['result'], pin: PinResult | null): SkillOutcome => completed({
+        decisionId, kind: 'pin', result, pin, pullRequest: proof.pullRequest, mergeCommit: proof.mergeCommit,
+        codeRevision: deps.codeRevision,
+      });
+
+      // The remap of the spec 2026-12-08-agent-decisions-remap-design.md, steps 4–7: no Untappd call;
+      // one GitHub read of the issue the rows move to, after the database says there is something to do.
+      const remap = async (d: RemapDecision): Promise<SkillOutcome> => {
+        const remapAnswer = (result: RemapAnswer['result'], moved: number[], cleared: number[]): SkillOutcome => completed({
+          decisionId, kind: 'remap', result, from: d.from, to: d.to, moved, cleared,
+          pullRequest: proof.pullRequest, mergeCommit: proof.mergeCommit, codeRevision: deps.codeRevision,
+        });
+        const readDb = deps.readDb;
+        const before = readDb.transaction(() => examineRemap(readDb, d))();
+        if (before.kind === 'stale') return refuse('decision_stale', before.field);
+        if (before.move.length === 0 && before.clear.length === 0) {
+          deps.log.info({ decisionId, pullRequest: proof.pullRequest }, 'data-agent: decide found the remap applied already');
+          return remapAnswer('already_applied', [], []);
+        }
+        const issue = await deps.readIssue(d.to);
+        if (!issue.ok && issue.reason === 'github_unavailable') return refuse('github_unavailable');
+        const target = targetScope(issue as Exclude<IssueRead, { ok: false; reason: 'github_unavailable' }>);
+        if (!target.ok) return refuse('decision_stale', target.field);
+        if (!fitsScope(before.move, target.scope)) return refuse('decision_stale', 'to.scope');
+
+        if (!deps.sameDatabase()) return replaced();
+        let db: DB | undefined;
+        let written: { moved: number[]; cleared: number[] };
+        try {
+          db = deps.openWritable();
+          if (!deps.sameDatabase()) return replaced();
+          const handle = db;
+          written = handle.transaction(() => writeRemap(handle, d, target.scope)).immediate();
+        } catch (err) {
+          if (err instanceof RemapStale) return refuse('decision_stale', err.field);
+          const reason = refusalOf(err);
+          if (reason === null) throw err;
+          return refuse(reason);
+        } finally {
+          try { db?.close(); } catch (err) { deps.log.warn({ err, decisionId }, 'data-agent: decide could not close its handle'); }
+        }
+        const result = written.moved.length === 0 && written.cleared.length === 0 ? 'already_applied' : 'applied';
+        deps.log.info({ decisionId, pullRequest: proof.pullRequest, result, moved: written.moved, cleared: written.cleared },
+          'data-agent: decide executed the remap');
+        return remapAnswer(result, written.moved, written.cleared);
       };
 
       // Step 3: the same strict schema as CI.
@@ -195,8 +259,6 @@ export function decideSkill(deps: {
       } catch {
         return refuse('decision_invalid');
       }
-      if (parsed.kind !== 'pin') return refuse('decision_invalid');
-      const decision: PinDecision = parsed;
 
       // The read handle answers from the inode it opened at start: after a restore that replaced
       // bot.db it would answer `already_applied` or stale from a file that is no longer the database.
@@ -206,6 +268,8 @@ export function decideSkill(deps: {
         return { kind: 'refused', reason: 'db_not_writable' };
       };
       if (!deps.sameDatabase()) return replaced();
+      if (parsed.kind === 'remap') return remap(parsed);
+      const decision: PinDecision = parsed;
 
       // Steps 4–6 on the read handle, in ONE read transaction: the row, its links, its disposition and
       // the owner of the bid from one snapshot. Read in separate statements, a merge pin another

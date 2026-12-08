@@ -126,6 +126,7 @@ function fixture(opts: FixtureOpts = {}) {
     openWritable: () => { calls.opened += 1; return open(path); },
     sameDatabase: databaseIdentity(path),
     prove: async (id) => { calls.prove.push(id); return (opts.proof ?? okProof)(decision); },
+    readIssue: async () => { throw new Error('a pin decision must not read an issue'); },
     gate, codeRevision: REV, log: opts.logStream ? pino({ level: 'info' }, opts.logStream) : silent, now: () => NOW,
   });
   const registry = createSkillRegistry([skill]);

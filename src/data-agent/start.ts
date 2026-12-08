@@ -15,6 +15,7 @@ import { adjudicateSkill } from './skills/adjudicate-skill';
 import { applySkill } from './skills/apply-skill';
 import { closeoutSkill } from './skills/closeout-skill';
 import { decideSkill } from './skills/decide-skill';
+import { readIssue } from './github-issue';
 import { searchSkill } from './skills/search-skill';
 import { snapshotSkill, sweepSnapshotDir } from './skills/snapshot-skill';
 import { createUntappdGate } from './untappd-gate';
@@ -144,7 +145,8 @@ export async function startDataAgent(
     applySkill({ openWritable: () => openWritableDb(env.DATABASE_PATH), sameDatabase, store, codeRevision: revision, log }),
     decideSkill({
       readDb, openWritable: () => openWritableDb(env.DATABASE_PATH), sameDatabase,
-      prove: (id) => proveMerged(id, { fetch: githubFetch(GITHUB_TIMEOUT_MS) }), gate, codeRevision: revision, log,
+      prove: (id) => proveMerged(id, { fetch: githubFetch(GITHUB_TIMEOUT_MS) }),
+      readIssue: (n) => readIssue(n, { fetch: githubFetch(GITHUB_TIMEOUT_MS) }), gate, codeRevision: revision, log,
     }),
   ];
   const app = createDataAgentApp({
