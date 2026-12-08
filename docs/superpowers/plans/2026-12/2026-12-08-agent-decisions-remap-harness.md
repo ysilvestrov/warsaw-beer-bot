@@ -23,9 +23,12 @@
    - REST: `POST repos/…/issues` з JSON-файла (`jq -n --rawfile`), номер — лише з відповіді.
    - Заборона «Інших міток агент не ставить» (розділ 13) отримує виняток: мітки нового дочірнього
      issue при створенні.
-2. **Файл `remap`** — SQL до зліпка (як пін), `json(…)` навколо кожного вкладеного JSON; скрипт
-   перевірки `check-remap.cjs` (як `check-decision.cjs`): `check: ok` чи `check: rows.<beerId>.<поле>`,
-   поля — ті самі, що `RemapStaleField` ядра для рядків.
+2. **Файл `remap`** — SQL до зліпка (як пін), `json(…)` навколо кожного вкладеного JSON. Перевірка —
+   **не** копія логіки в `.cjs`, а `npm run -s decisions:check-remap` (`scripts/decisions/check-remap.ts`):
+   той самий `parseDecisionFile`, `examineRemap`, `readIssue` (зі збереженої відповіді GitHub) і
+   `targetScope`/`fitsScope`, що й `decide`, проти зліпка (у зліпку є всі колонки, які вони читають —
+   `src/data-agent/snapshot-allowlist.ts`). Вивід `check: ok` чи `check: <RemapStaleField>`;
+   `rows.on_to` і `to.unavailable` — власні. Це єдиний код у PR (скрипт + npm-скрипт + тести).
 3. **PR з рішенням** може нести піни й перемапи разом, разом ≤ 5 файлів (ліміт розділу 2 без змін).
    Шаблон шляхів PR з рішенням (Терміни) розширюється на `remap-[1-9][0-9]*-[1-9][0-9]*`. Два кроки
    ланцюга одного рядка в одному PR — заборонено (з наскрізного рев'ю ядра).
