@@ -179,8 +179,12 @@ describe('a remap', () => {
   });
 
   test('a row on `to` with another issue\'s marker: applied with that row in cleared, its marker gone', async () => {
-    const f = fixture({ rows: [{ ...OLD_NATION, issue: TO }] });
-    // The file says what it saw when written: no marker (the row was already on `to` then).
+    // The file says what the agent saw when it wrote it: the row not yet moved, no marker. Someone moved
+    // it and a verdict of issue 334 marked it since; the marker on a row already on `to` is not compared.
+    const f = fixture({
+      rows: [{ ...OLD_NATION, issue: TO }],
+      decision: (ids, rows) => ({ ...fileOf(ids, rows), rows: [{ beerId: ids[0], brewery: 'Old Nation', name: 'B-43', unrescued: null }] }),
+    });
     const outcome = await f.dispatch();
     expect({ outcome, placed: f.placeOf(f.ids[0]), calls: f.calls }).toEqual({
       outcome: answer('applied', [], [f.ids[0]]),
@@ -247,6 +251,37 @@ describe('the issue the rows move to', () => {
     expect(await f.dispatch()).toEqual(answer('applied', f.ids, []));
   });
 
+  test('the scope reads the failure row\'s own brewery, as the bot\'s triage does, not the beer row\'s', async () => {
+    const f = fixture({
+      rows: [MOCZYBRODA],
+      issue: async () => openIssue({ beer_ids: [], where: [{ col: 'brewery', op: 'contains', value: 'Shop Spelling' }] }),
+    });
+    f.write((db) => db.prepare('UPDATE enrich_failures SET brewery = ? WHERE beer_id = ?').run('Moczybroda Shop Spelling', f.ids[0]));
+    expect(await f.dispatch()).toEqual(answer('applied', f.ids, []));
+  });
+
+  test('the scope reads the row\'s own review class: a parser_bug row fits a parser_bug-only scope', async () => {
+    const f = fixture({
+      rows: [MOCZYBRODA],
+      issue: async () => openIssue({ beer_ids: [], where: [{ col: 'candidates_count', op: '>', value: 0 }, { col: 'review_class', op: '=', value: 'parser_bug' }] }),
+    });
+    f.write((db) => db.prepare('UPDATE enrich_failures SET review_class = ? WHERE beer_id = ?').run('parser_bug', f.ids[0]));
+    expect({ outcome: await f.dispatch(), placed: f.placeOf(f.ids[0]) }).toEqual({
+      outcome: answer('applied', f.ids, []),
+      placed: { issue_number: TO, review_class: 'parser_bug', unrescued_issue: null, unrescued_at: null },
+    });
+  });
+
+  test('the scope reads the row\'s own review class: a parser_bug-only scope refuses a matcher_bug row', async () => {
+    const log = capture();
+    const f = fixture({
+      rows: [MOCZYBRODA], logStream: log.logStream,
+      issue: async () => openIssue({ beer_ids: [], where: [{ col: 'candidates_count', op: '>', value: 0 }, { col: 'review_class', op: '=', value: 'parser_bug' }] }),
+    });
+    expect({ outcome: await f.dispatch(), refusals: log.refusals() })
+      .toEqual({ outcome: STALE, refusals: [{ reason: 'decision_stale', decisionId: ID, field: 'to.scope' }] });
+  });
+
   test('GitHub unavailable: github_unavailable, nothing opened, nothing written', async () => {
     const f = fixture({ issue: async () => ({ ok: false, reason: 'github_unavailable' }) });
     const before = f.failures();
@@ -302,6 +337,14 @@ describe('the state moving during the GitHub read: checked again under the write
     holder!.prepare('ROLLBACK').run();
     holder!.close();
     expect({ outcome, unchanged: f.failures() }).toEqual({ outcome: { kind: 'refused', reason: 'busy' }, unchanged: before });
+  });
+
+  test('the database file replaced before the call: db_not_writable before any state answer, no issue read', async () => {
+    const f = fixture();
+    copyFileSync(f.path, `${f.path}.restored`);
+    renameSync(`${f.path}.restored`, f.path);
+    expect({ outcome: await f.dispatch(), calls: f.calls })
+      .toEqual({ outcome: { kind: 'refused', reason: 'db_not_writable' }, calls: { readIssue: [], opened: 0 } });
   });
 
   test('the database file replaced during the read: db_not_writable, nothing opened', async () => {

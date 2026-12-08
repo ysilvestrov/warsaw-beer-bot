@@ -238,6 +238,11 @@ describe('parseDecisionFile: remap', () => {
     expect(() => parseDecisionFile({ ...remap(), ...change }, REMAP_ID)).toThrow(err('from, to: do not match the id'));
   });
 
+  it('an id that writes from with a leading zero is another id than from 511', () => {
+    const id = '2026-12-09-remap-0511-1061';
+    expect(() => parseDecisionFile({ ...remap(), id }, id)).toThrow(err('from, to: do not match the id'));
+  });
+
   it('a row twice is refused, naming the repeat', () => {
     expect(() => parseDecisionFile({ ...remap(), rows: [row(1), row(2), row(1)] }, REMAP_ID))
       .toThrow(err('rows.2: duplicates an earlier row'));

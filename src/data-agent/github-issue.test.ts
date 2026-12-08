@@ -40,8 +40,19 @@ describe('readIssue', () => {
     expect(await readIssue(1061, t)).toEqual({ ok: true, state: 'closed', isPull: false, labels: [], body: '' });
   });
 
-  it.each([404, 410])('%i is a missing issue', async (status) => {
+  it.each([404, 410])('%i with message Not Found is a missing issue', async (status) => {
     expect(await readIssue(1061, answering({ status, body: { message: 'Not Found' } }))).toEqual({ ok: false, reason: 'missing' });
+  });
+
+  it('410 with any body is a missing issue (deleted)', async () => {
+    expect(await readIssue(1061, answering({ status: 410, body: { message: 'This issue was deleted' } }))).toEqual({ ok: false, reason: 'missing' });
+  });
+
+  it.each([
+    ['another message', { status: 404, body: { message: 'No commit found' } }],
+    ['no body', { status: 404, badJson: true }],
+  ] as const)('404 with %s is github_unavailable, not a final missing', async (_name, a) => {
+    expect(await readIssue(1061, answering(a as Answer))).toEqual(UNAVAILABLE);
   });
 
   it.each([403, 429, 500, 301])('%i is github_unavailable', async (status) => {

@@ -6,7 +6,7 @@ import { REPO_API, type GithubFetch } from './merge-proof';
  * step 6): its state, whether it is a pull request (the issues endpoint answers for PRs too), its labels
  * and its body, where the `triage-scope` block lives. No token, the same fetch as the merge proof.
  *
- * `missing`: GitHub answered that there is no such issue (404, or 410 for a deleted one) — an answer
+ * `missing`: GitHub answered that there is no such issue (404 `Not Found`, or 410 for a deleted one) — an answer
  * about the decision, not a failure to answer. Anything else that is not a usable 200 is
  * `github_unavailable`.
  */
@@ -26,14 +26,17 @@ export async function readIssue(n: number, deps: { fetch: GithubFetch }): Promis
   } catch {
     return UNAVAILABLE;
   }
-  if (res.status === 404 || res.status === 410) return { ok: false, reason: 'missing' };
-  if (res.status !== 200) return UNAVAILABLE;
+  if (res.status === 410) return { ok: false, reason: 'missing' };
+  if (res.status !== 200 && res.status !== 404) return UNAVAILABLE;
   let body: unknown;
   try {
     body = await res.json();
   } catch {
     return UNAVAILABLE;
   }
+  // As in the merge proof: only a 404 whose message is exactly `Not Found` says the issue is absent; any
+  // other 404 (a replica lagging, a proxy) is "ask again", never the final answer that burns the approval.
+  if (res.status === 404) return isObject(body) && body.message === 'Not Found' ? { ok: false, reason: 'missing' } : UNAVAILABLE;
   if (!isObject(body) || typeof body.state !== 'string' || !Array.isArray(body.labels)) return UNAVAILABLE;
   if (body.body !== null && body.body !== undefined && typeof body.body !== 'string') return UNAVAILABLE;
   const labels: string[] = [];
