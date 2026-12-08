@@ -818,8 +818,8 @@ test('the decision-PR path pattern is the decision id pattern of the code', () =
 });
 
 test('a child issue is reconciled by its parent\'s decision PR, never by the label-without-PR row', () => {
-  expect(instruction).toContain('**Дочірнє issue** (Терміни) звіряє лише рядок 0, замість рядків 1–5');
-  expect(instruction).toContain("grep -E '^decisions/[0-9]{4}-[0-9]{2}-[0-9]{2}-remap-<P>-<C>\\.json$'");
+  expect(instruction).toContain('**Дочірнє issue в очікуванні** (Терміни) звіряє лише рядок 0, замість рядків 1–5');
+  expect(instruction).toContain(".[] | select(.status != \"removed\") | .filename' | grep -E '^decisions/[0-9]{4}-[0-9]{2}-[0-9]{2}-remap-<P>-<C>\\.json$'");
 });
 
 // Section 10б, step 3, as written: the remap file the SQL builds on a snapshot passes the service's
@@ -954,4 +954,35 @@ test('the project rules say the agent proposes a remap by a decision, not only b
     claude.includes('`decisions/<дата>-remap-<звідки>-<куди>.json`'),
     agents.includes('`decisions/<date>-remap-<from>-<to>.json`'),
   ]).toEqual([false, true, true]);
+});
+
+// The Terms' child-issue filter, as written: it prints the parent only for an agent record whose body
+// starts with exactly the child line; anything an owner or another session could write prints nothing.
+const childJq = /\| jq -r --arg login "\$AGENT_LOGIN" --arg app "\$AGENT_APP" '(select\(\.pull_request == null[^']+)'/.exec(instruction)![1];
+
+test.each([
+  ['the agent\'s child issue', {}, '511\n'],
+  ['a CRLF first line', { body: 'triage-fixer: створено з #511\r\nМеханізм' }, '511\n'],
+  ['an issue the owner wrote by hand', { performed_via_github_app: null }, ''],
+  ['another account', { user: { login: 'someone' } }, ''],
+  ['a pull request', { pull_request: { url: 'x' } }, ''],
+  ['a body that quotes the line after other text', { body: 'див. triage-fixer: створено з #511' }, ''],
+  ['a parent number with a leading zero', { body: 'triage-fixer: створено з #0511' }, ''],
+  ['no body', { body: null }, ''],
+])('the child-issue filter on %s prints %j', (_name, change, out) => {
+  const issue = {
+    user: { login: 'ysilvestrov' }, author_association: 'OWNER', performed_via_github_app: { slug: 'claude' },
+    body: 'triage-fixer: створено з #511\n\nМеханізм: …', ...change,
+  };
+  const r = spawnSync('jq', ['-r', '--arg', 'login', 'ysilvestrov', '--arg', 'app', 'claude', childJq], { input: JSON.stringify(issue), encoding: 'utf8' });
+  expect([r.status, r.stdout]).toEqual([0, out]);
+});
+
+test('the reconciliation of a child issue in waiting has exactly the rows 0а–0є, each once', () => {
+  const rows = instruction.split('\n').filter((line) => /^\| 0[а-яєі] \| /.test(line)).map((line) => line.split('|')[1].trim());
+  expect(rows).toEqual(['0а', '0б', '0в', '0г', '0д', '0е', '0є']);
+});
+
+test('closing an issue outside section 11 is allowed only for an empty child issue in waiting', () => {
+  expect(flat).toContain('не закриваєш issue інакше, ніж за розділом 11 (`closeout` з `ready: true` і непорожнім `rows`) і, друге й останнє, порожнє дочірнє issue в очікуванні (Терміни) за розділом 10б, «Закрити порожнє дочірнє issue»;');
 });
