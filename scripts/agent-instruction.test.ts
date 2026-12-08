@@ -944,3 +944,14 @@ test.each([
   const out = spawnSync('jq', ['-n', '--slurpfile', 'r', rejected, '--argjson', 'ids', JSON.stringify(ids), '--argjson', 'n', String(n), rejectedRemapJq], { encoding: 'utf8' });
   expect([out.status, out.stdout]).toEqual([0, `${count}\n`]);
 });
+
+// The project rules carry the remap the agent now proposes, in both agent files (CLAUDE.md, AGENTS.md).
+test('the project rules say the agent proposes a remap by a decision, not only by a comment', () => {
+  const claude = readFileSync(path.join(root, 'CLAUDE.md'), 'utf8');
+  const agents = readFileSync(path.join(root, 'AGENTS.md'), 'utf8');
+  expect([
+    claude.includes('рядків не перемаплює, а лише пропонує розподіл коментарем'),
+    claude.includes('`decisions/<дата>-remap-<звідки>-<куди>.json`'),
+    agents.includes('`decisions/<date>-remap-<from>-<to>.json`'),
+  ]).toEqual([false, true, true]);
+});

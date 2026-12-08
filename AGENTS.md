@@ -167,6 +167,17 @@ undo the pin and delete the file by a PR of its own. When proposing a new automa
 writes to production, do not say "leave it to a human" — design how it runs against a merged
 approval.
 
+The second kind of decision is a **remap** of `orphan-triage` rows (design:
+`docs/superpowers/specs/2026-12/2026-12-08-agent-decisions-remap-design.md`): a file
+`decisions/<date>-remap-<from>-<to>.json` names the rows (1–20) that move from issue `<from>` to the
+issue whose fix will rescue them. The triage-fixer agent proposes it when it decomposes an issue, and
+creates an empty child issue itself when no issue has the mechanism yet; `decide` moves the rows after
+the merge, all or none, clearing the `unrescued` marker and never touching `review_class` — the same
+rules as the manual recipe in `CLAUDE.md` ("Декомпозиція `orphan-triage` issue"), which stays for moves
+a human makes. `decisions:lint` allows one remap per row and source issue and no cycle of remaps for a
+row: a reverse remap deletes the forward file, which would otherwise move the row back as standing
+consent.
+
 By hand, `npm run pin-match` runs only as the bot's user from the deployed checkout
 (`sudo -n -u warsaw-beer-bot bash -lc "cd /opt/warsaw-beer-bot && npm run pin-match -- …"`): the
 operator cannot read `/etc/warsaw-beer-bot/.env`, so from one's own checkout the command dies in
