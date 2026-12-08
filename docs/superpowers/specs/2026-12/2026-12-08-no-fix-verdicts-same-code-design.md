@@ -1,8 +1,8 @@
 # Вердикти без фіксу: «той самий код» доводить предикат деплою, а не рівність коміту
 
 Дата: 2026-12-08
-Статус: чернетка
-Spec-review: —
+Статус: чекає на затвердження
+Spec-review: codex/gpt-6.1-sol @ 51def3a (author: claude) — 1 findings: 1 fixed, 0 rejected
 
 Уточнює поправку 3 спеки `docs/superpowers/specs/2026-12/2026-12-05-agent-decisions-pin-design.md`
 (зміна 1 і рядок «Рядок не рятує код `main`» її таблиці «Заявка → доказ»). Решту тієї спеки не змінює.
@@ -102,7 +102,10 @@ Spec-review: —
 3. Нехай `R` = `revision`. Якщо `R` = `M` — шляхів немає. Інакше потрібно, щоб одна ревізія була
    предком іншої (`merge-base --is-ancestor R M` або `M R`, статус 0); обидва статуси 1 — 20
    (розійшлися: це не той самий код); будь-який інший статус — 21.
-4. `git -c core.quotePath=false diff --name-only R M`; фільтр і предикат — `git show M:deploy/rsync-filter`
+4. `git -c core.quotePath=false diff --no-renames --name-only R M` — та сама форма, що в
+   `shipping_paths` merge-deploy (`deploy/autodeploy.sh`): з виявленням перейменувань `--name-only`
+   називає лише ціль, і перенесення `src/x.ts` у `docs/` читалося б як `SKIP`, хоча rsync `--delete`
+   прибирає `src/x.ts` з хоста (рев'ю PR #760); фільтр і предикат — `git show M:deploy/rsync-filter`
    і `git show M:deploy/ships.sh`, обидва — у тимчасові файли 0600 у власній теці (`ships.sh` читає
    шляхи зі stdin, тож `bash -s` не годиться); тека прибирається після виклику. Ненульовий вихід предиката чи git, вичерпання часу — 21. Хоч один
    рядок `SHIP` — 20.
@@ -143,9 +146,10 @@ true`), порожній масив при `sameCode: true`, `null` коли н�
 `R` = `M` → 0 з `shipping: []`; `R` предок `M`, дифф лише `docs/…` → 0; дифф із `src/x.ts` → 20 і
 `shipping: ["src/x.ts"]`; `M` предок `R` з `SHIP` → 20; розійшлися (обидва статуси 1) → 20 з
 `shipping: null`; предикат exit 1 → 21; збій `diff` → 21; неглибокий клон → 21; `M` не на `main` → 21;
-settle 1199 → 22, 1200 → 0; 21 рядок `SHIP` → 20 шляхів і `shippingTruncated: true`; обидва прапорці
+settle 1199 → 22, 1200 → 0; виклик git `diff` несе `--no-renames`; 21 рядок `SHIP` → 20 шляхів і `shippingTruncated: true`; обидва прапорці
 разом — код 2. Плюс один тест на справжньому git-репо в тимчасовій теці зі справжнім
-`deploy/ships.sh` і фільтром (коміт документа між `R` і `M` → 0; коміт `src/` → 20), щоб довести
+`deploy/ships.sh` і фільтром (коміт документа між `R` і `M` → 0; коміт `src/` → 20; `git mv src/legacy.ts docs/legacy.ts` без
+зміни вмісту → 20 зі `src/legacy.ts` у `shipping`), щоб довести
 зв'язку з предикатом, а не з заглушкою.
 
 ## Заявка → доказ
@@ -158,3 +162,4 @@ settle 1199 → 22, 1200 → 0; 21 рядок `SHIP` → 20 шляхів і `shi
 
 | № | Перевірка | Рішення | Причина / що змінено |
 |---|---|---|---|
+| 1 | [6] перейменування: `diff --name-only` з виявленням перейменувань бачить лише ціль, тож перенесення `src/legacy.ts` у `docs/` дало б `sameCode: true` | виправлено | крок 4 вимагає `--no-renames` (як `shipping_paths` merge-deploy); тест-заглушка перевіряє прапорець, тест на справжньому git — `git mv src/legacy.ts docs/legacy.ts` → 20 |
