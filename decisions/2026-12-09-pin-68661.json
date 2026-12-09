@@ -1,0 +1,26 @@
+{
+  "kind": "pin",
+  "id": "2026-12-09-pin-68661",
+  "issue": 938,
+  "beer": {
+    "id": 68661,
+    "brewery": "Ziemia Obiecana Brewery",
+    "name": "Józef 16,5°",
+    "abv": 6.7
+  },
+  "links": [
+    {
+      "ontapRef": "Józef 16,5°",
+      "breweryRef": "Ziemia Obiecana Brewery"
+    }
+  ],
+  "target": {
+    "bid": 6914829,
+    "brewery": "Ziemia Obiecana",
+    "name": "10th Anniversary Collab: József"
+  },
+  "outcome": {
+    "kind": "merged",
+    "canonicalId": 38476
+  }
+}

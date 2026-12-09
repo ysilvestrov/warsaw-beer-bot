@@ -1,0 +1,26 @@
+{
+  "kind": "pin",
+  "id": "2026-12-09-pin-68324",
+  "issue": 938,
+  "beer": {
+    "id": 68324,
+    "brewery": "Nepomucen Brewery",
+    "name": "The Fear 1 16,5°",
+    "abv": 6.4
+  },
+  "links": [
+    {
+      "ontapRef": "The Fear 1 16,5°",
+      "breweryRef": "Nepomucen Brewery"
+    }
+  ],
+  "target": {
+    "bid": 7021432,
+    "brewery": "Nepo Brewing",
+    "name": "THE FEAR 2026"
+  },
+  "outcome": {
+    "kind": "merged",
+    "canonicalId": 67860
+  }
+}
