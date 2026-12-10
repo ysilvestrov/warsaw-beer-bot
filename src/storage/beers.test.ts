@@ -2419,3 +2419,37 @@ describe('#664 persistence tiers', () => {
     db.close();
   });
 });
+
+describe('style-family veto on orphans (#1064)', () => {
+  const tap = (name: string) => ({
+    name, brewery: 'Uwaga Piwo Brewery', style: null, abv: null, rating_global: null,
+    normalized_name: normalizeName(name), normalized_brewery: normalizeBrewery('Uwaga Piwo Brewery'),
+  });
+
+  test('ensureOrphan: an APA tap does not reuse the IPA orphan that shares its key', () => {
+    const db = fresh();
+    const ipa = ensureOrphan(db, tap('Uwaga IPA'));
+    const apa = ensureOrphan(db, tap('Uwaga APA'));
+    expect(apa).not.toBe(ipa);
+    expect(db.prepare('SELECT name FROM beers WHERE id = ?').get(apa)).toEqual({ name: 'Uwaga APA' });
+  });
+
+  test('ensureOrphan: the same style written differently reuses the orphan', () => {
+    const db = fresh();
+    const first = ensureOrphan(db, tap('Uwaga IPA'));
+    expect(ensureOrphan(db, tap('UWAGA IPA'))).toBe(first);
+  });
+
+  test('upsertBeerByBid: a Porter card does not take the Pils orphan that shares its key', () => {
+    const db = fresh();
+    const pils = ensureOrphan(db, tap('Uwaga Pils'));
+    const porter = upsertBeerByBid(db, {
+      untappd_id: 777, name: 'Uwaga Porter', brewery: 'Uwaga Piwo Brewery',
+      normalized_name: normalizeName('Uwaga Porter'), normalized_brewery: normalizeBrewery('Uwaga Piwo Brewery'),
+      untappd_id_source: 'bid',
+    });
+    expect(normalizeName('Uwaga Porter')).toBe(normalizeName('Uwaga Pils'));
+    expect(porter).not.toBe(pils);
+    expect(db.prepare('SELECT untappd_id FROM beers WHERE id = ?').get(pils)).toEqual({ untappd_id: null });
+  });
+});

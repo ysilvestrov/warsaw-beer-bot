@@ -8,6 +8,7 @@ import { utcDay } from './utc-day';
 import { normalizeName } from './normalize';
 import { digitIdentity, explicitGradesContradict, readNameDigits } from './digit-identity';
 import { isAleStyle } from './czech-grade';
+import { styleFamiliesContradict } from './style-veto';
 import {
   ABV_TOLERANCE,
   breweryAliases,
@@ -60,7 +61,7 @@ function abvCorroborates(a: number | null, b: number | null): boolean {
   return a != null && b != null && Math.abs(a - b) <= ABV_TOLERANCE;
 }
 
-export type GateStage = 'accept' | 'reject:brewery' | 'reject:digits' | 'reject:name-token' | 'needs-abv';
+export type GateStage = 'accept' | 'reject:brewery' | 'reject:digits' | 'reject:style-family' | 'reject:name-token' | 'needs-abv';
 
 // The stages a rejected candidate can be logged under (accept/needs-abv never
 // reach the log as a stage: accept returns early, needs-abv resolves to either
@@ -84,6 +85,8 @@ export function evaluateCandidate(input: GateInput, cand: GateCandidate): GateSt
     input: { name: input.name, style: input.style, brewery: input.brewery },
     candidate: { name: cand.beer_name, style: cand.style, brewery: cand.brewery_name },
   }) === 'different') return 'reject:digits';
+  // #1064: the name gate reads style-free names too, so `<brand> Pils` passes against `<brand> Baltic Porter`.
+  if (styleFamiliesContradict(input.name, input.brewery, cand.beer_name, cand.brewery_name)) return 'reject:style-family';
   if (nameGatePass(input, cand)) return 'accept';
   if (!sharedLongToken(tokens(input.name), tokens(cand.beer_name))) return 'reject:name-token';
   return 'needs-abv';

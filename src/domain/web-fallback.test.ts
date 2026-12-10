@@ -74,6 +74,16 @@ describe('evaluateCandidate (stage-returning gate core)', () => {
     expect(evaluateCandidate({ brewery: 'Trzech Kumpli', name: 'PanIPAni', abv: null }, cand)).toBe('accept');
   });
 
+  it('returns reject:style-family when the names carry contradicting style families (#1064)', () => {
+    const cand: ResolvedBeer = { bid: 3, beer_name: 'Katowickie Weizen', brewery_name: 'Browar Katowice', abv: 5 };
+    expect(evaluateCandidate({ brewery: 'Browar Katowice', name: 'Katowickie Pils 12°', abv: null }, cand)).toBe('reject:style-family');
+  });
+
+  it('accepts the same family past the style-family stage (#1064)', () => {
+    const cand: ResolvedBeer = { bid: 4, beer_name: 'Katowickie Pils', brewery_name: 'Browar Katowice', abv: 5 };
+    expect(evaluateCandidate({ brewery: 'Browar Katowice', name: 'Katowickie Pils 12°', abv: null }, cand)).toBe('accept');
+  });
+
   it('returns reject:name-token when brewery matches but nothing in the name does', () => {
     const cand: ResolvedBeer = { bid: 2552312, beer_name: 'Te Czasy Się Skończyły', brewery_name: 'Browar Artezan', abv: 11.5 };
     expect(evaluateCandidate({ brewery: 'Artezan', name: 'Święty Spokój', abv: 11.5 }, cand)).toBe('reject:name-token');

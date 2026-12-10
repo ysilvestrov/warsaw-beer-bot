@@ -3,6 +3,7 @@ import type pino from 'pino';
 import type { DB } from '../storage/db';
 import { breweryAliases } from '../domain/matcher';
 import { digitIdentity, readNameDigits } from '../domain/digit-identity';
+import { styleFamiliesContradict } from '../domain/style-veto';
 import { bumpCatalogVersion } from '../storage/catalog-version';
 import { inactiveLegacyOrphanPredicate } from '../storage/beers';
 import { findActiveDispositionForBeer } from '../storage/legacy-orphan-dispositions';
@@ -77,6 +78,8 @@ export function dedupeBreweryAliases(db: DB, log: pino.Logger): DedupeResult {
       candidate: { name: c.canonical_name, style: c.canonical_style, brewery: c.canonical_brewery },
     });
     if (identity !== 'same' && identity !== 'year-fallback') continue;
+    // #1064: the shared normalized_name drops style words; an orphan `<brand> Pils` is not `<brand> Baltic Porter`.
+    if (styleFamiliesContradict(c.orphan_name, c.orphan_brewery, c.canonical_name, c.canonical_brewery)) continue;
     if (!pairsByOrphan.has(c.orphan_id)) pairsByOrphan.set(c.orphan_id, c);
   }
 

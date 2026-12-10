@@ -483,3 +483,20 @@ test('#664 dedupe refuses candidate-only LAB8 and preserves the orphan link', ()
   expect(getMatch(db, null, 'LAB Porter')?.untappd_beer_id).toBe(orphan);
   db.close();
 });
+
+describe('#1064 style families in alias deduplication', () => {
+  test.each([
+    ['Uwaga Stout', { pairsMerged: 0, beersDeleted: 0 }, 2],
+    ['Uwaga Pils', { pairsMerged: 1, beersDeleted: 1 }, 1],
+  ])('canonical %s determines whether the Pils orphan is merged', (canonicalName, expected, count) => {
+    const db = fresh();
+    try {
+      const insert = db.prepare(`INSERT INTO beers
+        (untappd_id, brewery, name, style, normalized_name, normalized_brewery) VALUES (?, ?, ?, ?, ?, ?)`);
+      insert.run(4242, 'Uwaga Piwo / Uwaga Brewery', canonicalName, null, 'uwaga', 'uwaga piwo uwaga');
+      insert.run(null, 'Uwaga Piwo Brewery', 'Uwaga Pils', null, 'uwaga', 'uwaga piwo');
+      expect(dedupeBreweryAliases(db, silentLog)).toEqual(expected);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM beers').get()).toEqual({ n: count });
+    } finally { db.close(); }
+  });
+});

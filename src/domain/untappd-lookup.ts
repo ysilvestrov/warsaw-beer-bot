@@ -28,6 +28,7 @@ import { isMovedLetterName } from './moved-letter';
 import { isColonPrefixTailMatch, extractColonTails } from './colon-prefix';
 import { digitIdentity, readNameDigits, type NameDigits } from './digit-identity';
 import { seriesBannerBrand } from './series-banner';
+import { styleVetoFor } from './style-veto';
 
 const NAME_FUZZY_THRESHOLD = 0.85;
 const NEAR_TOKEN_SIM = 0.75;
@@ -642,6 +643,9 @@ export async function lookupBeer(
   const inputDigits = originalDigits ?? readNameDigits(name);
   const identityName = originalName ?? name;
   const inputContext = { name: identityName, style: args.style, brewery: args.brewery };
+  // #1064: read from the ORIGINAL name, like the digit identity above. A retry that drops the style word (`Brand IPA`
+  // → `Brand`) must not let a sole `Brand Stout` through.
+  const styleVetoes = styleVetoFor(identityName, args.brewery);
   const hasExplicitSeriesMarker = HAS_SERIES_MARKER.test(identityName);
   const parts = brewerySearchParts(brewery);
   const triedUrls: string[] = [];
@@ -805,8 +809,12 @@ export async function lookupBeer(
       betterSeries.some((b) =>
         seriesKey(b.result) === seriesKey(r) &&
         breweryAliasesMatch(breweryAliases(b.result.brewery_name), breweryAliases(r.brewery_name)));
+    // #1064: a candidate whose name carries a style family the input's name contradicts (`Katowickie Pils` →
+    // `Katowickie Weizen`) is another beer; the search would otherwise accept it as a sole candidate and the orphan
+    // merge would make that durable. Same place as the digit filter, same evidence trail.
     const results = judged
       .filter((j) => j.identity !== 'different' && !(j.identity === 'number-fallback' && hasBetterOfSameSeries(j.result)))
+      .filter((j) => !styleVetoes(j.result.beer_name, j.result.brewery_name))
       .map((j) => j.result);
     const isCollabSideBrewery = (side: string, candBrewery: string[]): boolean => {
       const sideNorm = normalizeBrewery(side);

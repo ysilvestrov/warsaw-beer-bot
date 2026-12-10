@@ -1304,6 +1304,40 @@ describe('#427 upstream identity evidence', () => {
     expect(out.result.bid).toBe(1741395);
   });
 
+  test('style-family veto: a sole native-alias candidate of another family is rejected (#1064)', async () => {
+    const porter = { bid: 2, beer_name: 'WRCLW Baltic Porter Nitro', brewery_name: 'WRCLW', style: 'Porter - Baltic', abv: 9,
+      global_rating: 3.9, brewery_alias: ['Browar Stu Mostów', 'Stu Mostów'] };
+    const search = fakeSearch(() => [porter]);
+
+    const out = await lookupBeer({ brewery: 'Stu Mostów Brewery', name: 'WRCLW Pils 12,5°', abv: null, search });
+
+    expect(out.kind).toBe('not_found');
+    assert(out.kind === 'not_found');
+    expect(out.candidates.map((c) => c.bid)).toEqual([2]);
+  });
+
+  test('style-family veto: a sole candidate of another family is rejected (#1064)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3, beer_name: 'Katowickie Weizen', brewery_name: 'Browar Katowice', style: 'Wheat Beer - Hefeweizen', abv: 5, global_rating: 3.5 },
+    ]);
+
+    const out = await lookupBeer({ brewery: 'Browar Katowice', name: 'Katowickie Pils 12°', abv: null, search });
+
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('style-family veto: the same family still matches (#1064)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 4, beer_name: 'Katowickie Pils', brewery_name: 'Browar Katowice', style: 'Pilsner - German', abv: 5, global_rating: 3.5 },
+    ]);
+
+    const out = await lookupBeer({ brewery: 'Browar Katowice', name: 'Katowickie Pils 12°', abv: null, search });
+
+    expect(out.kind).toBe('matched');
+    assert(out.kind === 'matched');
+    expect(out.result.bid).toBe(4);
+  });
+
   test('native brewery alias: a sole candidate with contradictory ABV is rejected', async () => {
     const search = fakeSearch(() => [
       { bid: 1, beer_name: 'Okocim Jasne', brewery_name: 'Browar Okocim', style: 'Lager', abv: 9, global_rating: 3,
@@ -1673,6 +1707,21 @@ describe('lookupBeer — name identity floor (#505)', () => {
 });
 
 describe('#353 zero-hit descriptor and packaging retry with guards', () => {
+  test.each([
+    ['Kraken IPA', 'not_found'],
+    ['Kraken Imperial Stout', 'matched'],
+  ])('style-family veto reads the original name across the retry: %s → %s (#1064)', async (candName, kind) => {
+    const search: BeerSearch = {
+      search: async (query: string) => (query.includes('Stout') ? [] : [{
+        bid: 9100, beer_name: candName, brewery_name: 'Browar Kraken', style: null, abv: 7, global_rating: 3.8,
+      }]),
+    };
+
+    const out = await lookupBeer({ brewery: 'Browar Kraken', name: 'Kraken Stout', search });
+
+    expect(out.kind).toBe(kind);
+  });
+
   test('rescues trailing style descriptors when primary search zeroes (#590 Mazák)', async () => {
     const search: BeerSearch = {
       search: async (query: string) => {

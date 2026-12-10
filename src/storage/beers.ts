@@ -3,6 +3,7 @@ import type { DB } from './db';
 import { bumpCatalogVersion } from './catalog-version';
 import { digitIdentity, digitsCompatibleAsPeers, readNameDigits } from '../domain/digit-identity';
 import { styleNameIdentity } from '../domain/style-identity';
+import { styleFamiliesContradict } from '../domain/style-veto';
 import { cardAbv, cardText } from '../domain/card-text';
 import { ABV_TOLERANCE } from '../domain/matcher';
 
@@ -101,6 +102,8 @@ function resolvableOrphan(db: DB, b: BidBeerInput): { id: number; untappd_id_sou
         : o.name.trim().toLowerCase() === b.name.trim().toLowerCase();
       if (!match) return false;
     }
+    // #1064: the pair key drops style words; an orphan `<brand> Pils` is not the card `<brand> Baltic Porter`.
+    if (styleFamiliesContradict(o.name, o.brewery, b.name, b.brewery)) return false;
     const identity = digitIdentity(readNameDigits(o.name), bidDigits, {
       input: { name: o.name, style: o.style, brewery: o.brewery },
       candidate: { name: b.name, style: b.style, brewery: b.brewery },
@@ -210,6 +213,9 @@ export function ensureOrphan(db: DB, b: OrphanBeerInput): number {
       input: { name: o.name, style: o.style, brewery: o.brewery },
       candidate: { name: b.name, style: b.style, brewery: b.brewery },
     })) return false;
+    // #1064: an orphan `Uwaga IPA` shares the key `uwaga` with the tap `Uwaga APA`; returning it would send the
+    // APA tap to enrichment under the IPA's text. The predicate is symmetric, so peers need no separate form.
+    if (styleFamiliesContradict(o.name, o.brewery, b.name, b.brewery)) return false;
     if (b.normalized_name !== '') return true;
     if (b.abv != null && o.abv != null && Math.abs(b.abv - o.abv) > ABV_TOLERANCE) {
       return false;
