@@ -74,7 +74,7 @@ describe('refreshOntap non-beer filtering', () => {
     `;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return indexHtml;
+        if (url === 'https://ontap.pl/warszawa/') return indexHtml;
         if (url === 'https://mixed.ontap.pl/') return pubHtml;
         throw new Error(`Unexpected URL ${url}`);
       },
@@ -153,7 +153,7 @@ describe('refreshOntap non-beer filtering', () => {
     `;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return indexHtml;
+        if (url === 'https://ontap.pl/warszawa/') return indexHtml;
         if (url === 'https://mixed.ontap.pl/') return pubHtml;
         throw new Error(`Unexpected URL ${url}`);
       },
@@ -187,7 +187,7 @@ describe('refreshOntap non-beer filtering', () => {
     `;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return indexHtml;
+        if (url === 'https://ontap.pl/warszawa/') return indexHtml;
         if (url === 'https://empty-tap.ontap.pl/') return pubHtml;
         throw new Error(`Unexpected URL ${url}`);
       },
@@ -230,7 +230,7 @@ describe('refreshOntap non-beer filtering', () => {
     `;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return indexHtml;
+        if (url === 'https://ontap.pl/warszawa/') return indexHtml;
         if (url === 'https://polluted.ontap.pl/') return pubHtml;
         throw new Error(`Unexpected URL ${url}`);
       },
@@ -285,7 +285,7 @@ describe('refreshOntap non-beer filtering', () => {
     `;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return indexHtml;
+        if (url === 'https://ontap.pl/warszawa/') return indexHtml;
         if (url === 'https://counted.ontap.pl/') return pubHtml;
         throw new Error(`Unexpected URL ${url}`);
       },
@@ -325,7 +325,7 @@ describe('refreshOntap non-beer filtering', () => {
     `;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return indexHtml;
+        if (url === 'https://ontap.pl/warszawa/') return indexHtml;
         if (url === 'https://cider.ontap.pl/') return pubHtml;
         throw new Error(`Unexpected URL ${url}`);
       },
@@ -380,7 +380,7 @@ describe('refreshOntap multi-city', () => {
     let preparedIds: number[] = [];
     const index = `<div onclick="location.assign('https://oldpub.ontap.pl/')"><div class="panel-body">Old Pub 1 taps</div></div>`;
     const http: Http = { async get(url: string) {
-      if (url === 'https://ontap.pl/warszawa') return index;
+      if (url === 'https://ontap.pl/warszawa/') return index;
       if (url === 'https://oldpub.ontap.pl/') return `<html><head><meta property="og:title" content="Old Pub / ontap.pl"></head>
         <body>${panel(1, 'Old Brewery', 'Old Card 7%', 'IPA')}</body></html>`;
       throw new Error(`Unexpected ${url}`);
@@ -410,7 +410,7 @@ describe('refreshOntap multi-city', () => {
     });
     const index = `<div onclick="location.assign('https://oldpub.ontap.pl/')"><div class="panel-body">Old Pub 1 taps</div></div>`;
     const http: Http = { async get(url: string) {
-      if (url === 'https://ontap.pl/warszawa') return index;
+      if (url === 'https://ontap.pl/warszawa/') return index;
       if (url === 'https://oldpub.ontap.pl/') {
         insertLegacyDisposition(db, {
           beerId: old, issueNumber: 677, cardBrewery: 'Old Brewery', cardName: 'Old Card', cardAbv: 6,
@@ -443,9 +443,9 @@ describe('refreshOntap multi-city', () => {
     const http = {
       async get(url: string): Promise<string> {
         calls.push(url);
-        if (throwOn && url === `https://ontap.pl/${throwOn}`) throw new Error('boom');
-        if (url === 'https://ontap.pl/warszawa') return cityIndex('warszawa');
-        if (url === 'https://ontap.pl/krakow') return cityIndex('krakow');
+        if (throwOn && url === `https://ontap.pl/${throwOn}/`) throw new Error('boom');
+        if (url === 'https://ontap.pl/warszawa/') return cityIndex('warszawa');
+        if (url === 'https://ontap.pl/krakow/') return cityIndex('krakow');
         if (url.endsWith('.ontap.pl/')) return pubPage('Some Pub');
         return '';
       },
@@ -477,7 +477,7 @@ describe('refreshOntap multi-city', () => {
     const http = {
       async get(url: string): Promise<string> {
         calls.push(url);
-        if (url === 'https://ontap.pl/warszawa') return cityIndex('warszawa');
+        if (url === 'https://ontap.pl/warszawa/') return cityIndex('warszawa');
         if (url === 'https://warszawapub.ontap.pl/') {
           return `<html><head><meta property="og:title" content="Budget Pub / ontap.pl"></head>
             <body>
@@ -524,7 +524,7 @@ describe('refreshOntap multi-city', () => {
     const http: Http = {
       async get(url: string): Promise<string> {
         calls.push(url);
-        if (url === 'https://ontap.pl/warszawa') return cityIndex('warszawa');
+        if (url === 'https://ontap.pl/warszawa/') return cityIndex('warszawa');
         if (url === 'https://warszawapub.ontap.pl/') {
           return `<html><head><meta property="og:title" content="Budget Pub / ontap.pl"></head>
             <body>
@@ -575,7 +575,7 @@ describe('refreshOntap multi-city', () => {
           throw new Error(`Unexpected untappd call on shop http: ${url}`);
         }
         ontapCalls.push(url);
-        if (url === 'https://ontap.pl/warszawa') return cityIndex('warszawa');
+        if (url === 'https://ontap.pl/warszawa/') return cityIndex('warszawa');
         if (url === 'https://warszawapub.ontap.pl/') {
           return `<html><head><meta property="og:title" content="Warsaw Pub / ontap.pl"></head>
             <body>
@@ -636,7 +636,7 @@ describe('refreshOntap multi-city', () => {
         <body>${panel(1, 'Foo Brewery', 'Foo Hazy 6%', 'IPA')}</body></html>`;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return index;
+        if (url === 'https://ontap.pl/warszawa/') return index;
         if (url === 'https://puba.ontap.pl/') return pubHtml('A');
         if (url === 'https://pubb.ontap.pl/') return pubHtml('B');
         return '';
@@ -659,7 +659,7 @@ describe('refreshOntap multi-city', () => {
     const sharedBody = `<body>${panel(1, 'Foo Brewery', 'Foo Hazy 6%', 'IPA')}</body>`;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return index;
+        if (url === 'https://ontap.pl/warszawa/') return index;
         if (url === 'https://puba.ontap.pl/' || url === 'https://pubb.ontap.pl/')
           return `<html><head><meta property="og:title" content="P / ontap.pl"></head>${sharedBody}</html>`;
         return '';
@@ -690,7 +690,7 @@ describe('refreshOntap multi-city', () => {
     const body = `<body>${panel(1, 'Monsters Brewery', 'O Tiole Mio! 2025 6%', 'Sour')}</body>`;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return index;
+        if (url === 'https://ontap.pl/warszawa/') return index;
         if (url === 'https://puba.ontap.pl/')
           return `<html><head><meta property="og:title" content="P / ontap.pl"></head>${body}</html>`;
         return '';
@@ -725,7 +725,7 @@ describe('refreshOntap multi-city', () => {
     const body = `<body>${panel(1, 'Moon Lark Brewery', 'Deep Sea Diver 6%', 'IPA')}</body>`;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return index;
+        if (url === 'https://ontap.pl/warszawa/') return index;
         if (url === 'https://puba.ontap.pl/' || url === 'https://pubb.ontap.pl/')
           return `<html><head><meta property="og:title" content="P / ontap.pl"></head>${body}</html>`;
         return '';
@@ -765,7 +765,7 @@ describe('refreshOntap multi-city', () => {
     const body = `<body>${panel(1, 'Moon Lark Brewery', 'Deep Sea Diver 6%', 'IPA')}</body>`;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return index;
+        if (url === 'https://ontap.pl/warszawa/') return index;
         if (url === 'https://puba.ontap.pl/')
           return `<html><head><meta property="og:title" content="P / ontap.pl"></head>${body}</html>`;
         return '';
@@ -806,7 +806,7 @@ describe('refreshOntap multi-city', () => {
     const body = `<body>${panel(1, 'Moon Lark Brewery', 'Deep Sea Diver 6%', 'IPA')}</body>`;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return index;
+        if (url === 'https://ontap.pl/warszawa/') return index;
         if (url === 'https://puba.ontap.pl/')
           return `<html><head><meta property="og:title" content="P / ontap.pl"></head>${body}</html>`;
         return '';
@@ -844,7 +844,7 @@ describe('refreshOntap multi-city', () => {
     const body = `<body>${panel(1, 'Moon Lark Brewery', 'Deep Sea Diver 6%', 'IPA')}</body>`;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return index;
+        if (url === 'https://ontap.pl/warszawa/') return index;
         if (url === 'https://puba.ontap.pl/')
           return `<html><head><meta property="og:title" content="P / ontap.pl"></head>${body}</html>`;
         return '';
@@ -891,7 +891,7 @@ describe('refreshOntap multi-city', () => {
       `<html><head><meta property="og:title" content="P / ontap.pl"></head><body>${panel(1, brewery, h4, 'Hefeweizen')}</body></html>`;
     const http: Http = {
       async get(url: string): Promise<string> {
-        if (url === 'https://ontap.pl/warszawa') return index;
+        if (url === 'https://ontap.pl/warszawa/') return index;
         if (url === 'https://puba.ontap.pl/') return page('Friedenfelser Brewery', 'Hefeweizen 5,2%');
         if (url === 'https://pubb.ontap.pl/') return page('Brauerei Rittmayer Hallerndorf Brewery', 'Hefeweizen 5%');
         return '';
@@ -946,7 +946,7 @@ describe('#665 Czech style reaches production tap matching', () => {
       seedBeer(db, { brewery: 'KONRAD Brewery', name: 'Konrad 12°', style, abv: 5.2,
         normalized_brewery: 'konrad', normalized_name: 'konrad' });
       const http: Http = { async get(url) {
-        if (url === 'https://ontap.pl/warszawa') return `<div onclick="location.assign('https://mixed.ontap.pl/')"><div class="panel-body">Mixed Pub 1 taps</div></div>`;
+        if (url === 'https://ontap.pl/warszawa/') return `<div onclick="location.assign('https://mixed.ontap.pl/')"><div class="panel-body">Mixed Pub 1 taps</div></div>`;
         if (url === 'https://mixed.ontap.pl/') return '<html><head><meta property="og:title" content="Mixed Pub / ontap.pl"></head><body>'
           + panel(1, 'KONRAD Brewery', 'KONRAD 10°', tapStyle) + '</body></html>';
         throw new Error(`Unexpected URL ${url}`);
