@@ -3,6 +3,7 @@ import { normalizeName, normalizeBrewery, baseNormalize, BREWERY_COLLAB_SEP, COL
 import { aliasNeighbors, aliasKeys } from './brewery-aliases';
 import { czechGradesContradict, digitIdentity, readNameDigits, type DigitIdentityContext } from './digit-identity';
 import { styleNameIdentity, stripBreweryFromName } from './style-identity';
+import { styleFamiliesContradict } from './style-veto';
 
 export { BREWERY_COLLAB_SEP, COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
 export { stripBreweryFromName };
@@ -351,6 +352,10 @@ export function matchPrepared(
     if (!allowed) gradeVetoed = true;
     return allowed;
   };
+  // #1064: the key drops style words, so "<brand> Pils" and "<brand> Baltic Porter" share a key. A candidate whose
+  // name carries a style family the input's name contradicts is another beer in every stage below.
+  const keepStyle = (candidate: PreparedBeer): boolean =>
+    !styleFamiliesContradict(input.name, input.brewery, candidate.name, candidate.brewery);
   const confirmsGrade = (candidate: PreparedBeer): boolean => {
     const digits = readNameDigits(candidate.name);
     const values = new Set([...digits.grades, ...digits.soft].map(Number));
@@ -379,6 +384,7 @@ export function matchPrepared(
       return true;
     })
     .filter(keepGrade)
+    .filter(keepStyle)
     .sort((a, b) => b.id - a.id);
 
   // Split-invariant second try (#169): only when the boundary-trusting exact path found
@@ -402,7 +408,7 @@ export function matchPrepared(
           const canonName = stripBreweryFromName(cand.nameNorm, cand.breweryNorm);
           return remainder !== '' && sortedTokens(remainder) === sortedTokens(canonName);
         }),
-      ).filter(keepGrade);
+      ).filter(keepGrade).filter(keepStyle);
       if (anchored.length) exacts = anchored.sort((a, b) => b.id - a.id);
     }
   }
@@ -484,7 +490,8 @@ export function matchPrepared(
     }
     searcher = prepared.fullSearcher();
   }
-  const eligible = searcher.search(`${seedBrewery} ${nn}`).filter((result) => keepGrade(result.item));
+  const eligible = searcher.search(`${seedBrewery} ${nn}`)
+    .filter((result) => keepGrade(result.item) && keepStyle(result.item));
   // #665: rejecting a grade is not evidence that a grade-less sibling is the input.
   // Complete the veto pass before requiring positive evidence, even if the rejected
   // result comes after the shortest-key sibling in fuzzy score order.
