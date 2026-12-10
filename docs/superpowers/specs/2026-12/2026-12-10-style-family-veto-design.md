@@ -94,7 +94,8 @@ Spec-review: codex/gpt-6.1-sol @ cc0d8e4 (author: claude) — 3 findings: 3 fixe
 1. для кожного боку: `baseNormalize(stripSearchNoise(name))`, далі `stripBreweryFromName(…, normalizeBrewery(brewery))`,
    щоб слово з назви броварні не стало родиною;
 2. множина родин = кожне правило `FAMILY_RULES`, ключове слово якого є **цілим токеном** назви (Pale Ale — `apa` або
-   пара `pale` + `ale`, як у `canonicalStyleFamily`). На відміну від `canonicalStyleFamily`, береться **множина**, не перша
+   пара `pale` + `ale`, як у `canonicalStyleFamily`; `india` + `pale` + `ale` — IPA, не Pale Ale, інакше
+   `India Pale Ale` ↔ `IPA` дала б хибну суперечність — уточнення під час реалізації). На відміну від `canonicalStyleFamily`, береться **множина**, не перша
    родина: `Black IPA Stout` несе дві. Пріоритет таблиці зберігається: якщо Sour дає лише ключове слово `pastry`, а в
    назві є IPA, Stout чи Porter, Sour до множини не входить (`Pastry Stout` → `{Stout}`, тож `Pastry Stout` ↔
    `Pastry Sour` — суперечність);
@@ -110,7 +111,7 @@ Spec-review: codex/gpt-6.1-sol @ cc0d8e4 (author: claude) — 3 findings: 3 fixe
 | `matchPrepared`, anchored | фільтр `anchored` поряд з `keepGrade` | так само |
 | `matchPrepared`, fuzzy | фільтр результатів Searcher поряд з `keepGrade` | суперечливий результат не може бути переможцем; без інших — `null` |
 | `lookupBeer` | фільтр кандидатів поряд з `identity !== 'different'` (рядок ~809) | бік входу — **початкова** назва (`identityName`, як для інших гардів ідентичності), не скорочена ретраями `#271`/`#353`: інакше `Brand IPA` після ретраю `Brand` прийняв би єдиного `Brand Stout`; нефільтрований список лишається в `not_found.candidates` |
-| веб-фолбек `evaluateCandidate` | після `reject:digits`, до гейту назви | нова стадія `reject:style` |
+| веб-фолбек `evaluateCandidate` | після `reject:digits`, до гейту назви | нова стадія `reject:style-family` (`reject:style` уже зайнята гідрацією стилю для градусу) |
 | `ensureOrphan` | поряд з `digitsCompatibleAsPeers` | сирота іншої родини з тим самим ключем (`Uwaga IPA` для `Uwaga APA`) не повертається; створюється своя сирота з текстом крана |
 | резолвлення сироти за bid (`upsertBeerByBid`) | поряд з фільтром `same`/`year-fallback` | сирота іншої родини не бере bid картки |
 | `dedupeBreweryAliases` | поряд з `digitIdentity` | сирота не зливається з канонічним рядком іншої родини |
@@ -191,7 +192,7 @@ confidence 1.0, `reviewed_by_user = 1`, `merged_at = NULL`) має id із ча�
 - `ensureOrphan`: наявна сирота `Uwaga IPA`, вхід `Uwaga APA` → новий рядок; наявна `Uwaga IPA`, вхід `UWAGA IPA` → той самий;
 - резолвлення за bid і `dedupeBreweryAliases`: суперечлива пара не зливається;
 - предикат: `Pastry Stout` ↔ `Pastry Sour` — суперечність; `Pastry Stout` ↔ `Imperial Stout` — ні;
-- веб-фолбек: `reject:style`;
+- веб-фолбек: `reject:style-family`;
 - регресія: `Uwaga Pils` ↔ `UWAGA PILS`, кандидат без стилю в назві приймається як раніше.
 
 ### Доказ у PR
