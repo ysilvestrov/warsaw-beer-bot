@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { familiesContradict, nameStyleFamilies, styleFamiliesContradict, styleGateFor } from './style-veto';
+import { familiesContradict, nameStyleFamilies, styleCompatibleRows, styleFamiliesContradict, styleGateFor } from './style-veto';
 
 describe('nameStyleFamilies', () => {
   test('a brand plus style word yields that family', () => {
@@ -110,5 +110,22 @@ describe('styleGateFor', () => {
     const gate = styleGateFor('Bałtycki Basior Weizen 12°', 'ALEBROWAR Brewery');
     expect(gate.confirms('Bałtycki Basior Bezalkoholowe', 'AleBrowar')).toBe(false);
     expect(gate.confirms('Bałtycki Basior Hefeweizen', 'AleBrowar')).toBe(true);
+  });
+});
+
+describe('styleCompatibleRows', () => {
+  const rows = ['Uwaga IPA', 'Uwaga', 'UWAGA APA'];
+  const pick = (name: string) => styleCompatibleRows(name, 'X', rows, (r) => r, () => 'X');
+
+  test('without a veto every row stays', () => {
+    expect(pick('Uwaga')).toEqual(rows);
+  });
+
+  test('after a veto only rows confirming the family stay', () => {
+    expect(pick('Uwaga APA')).toEqual(['UWAGA APA']);
+  });
+
+  test('an empty pool stays empty', () => {
+    expect(styleCompatibleRows('Uwaga APA', 'X', [], (r: string) => r, () => 'X')).toEqual([]);
   });
 });

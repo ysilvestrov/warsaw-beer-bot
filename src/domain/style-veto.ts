@@ -68,6 +68,16 @@ export function styleGateFor(inputName: string, inputBrewery: string): StyleGate
   };
 }
 
+// The StyleGate over a whole pool at once, for callers that pick from a list (an orphan, the card's row): drop
+// contradicting rows; if any was dropped, keep only rows that confirm the input's family.
+export function styleCompatibleRows<T>(
+  inputName: string, inputBrewery: string, rows: readonly T[], nameOf: (r: T) => string, breweryOf: (r: T) => string,
+): T[] {
+  const gate = styleGateFor(inputName, inputBrewery);
+  const kept = rows.filter((r) => gate.keep(nameOf(r), breweryOf(r)));
+  return gate.vetoed ? kept.filter((r) => gate.confirms(nameOf(r), breweryOf(r))) : kept;
+}
+
 export function styleFamiliesContradict(
   inputName: string, inputBrewery: string, candName: string, candBrewery: string,
 ): boolean {

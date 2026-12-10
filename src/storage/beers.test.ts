@@ -2453,3 +2453,18 @@ describe('style-family veto on orphans (#1064)', () => {
     expect(db.prepare('SELECT untappd_id FROM beers WHERE id = ?').get(pils)).toEqual({ untappd_id: null });
   });
 });
+
+describe('style-family gate on orphans after a veto (#1064)', () => {
+  const tap = (name: string) => ({
+    name, brewery: 'Uwaga Piwo Brewery', style: null, abv: null, rating_global: null,
+    normalized_name: normalizeName(name), normalized_brewery: normalizeBrewery('Uwaga Piwo Brewery'),
+  });
+
+  test('ensureOrphan: once the IPA orphan is vetoed, the style-less orphan is not reused either', () => {
+    const db = fresh();
+    ensureOrphan(db, tap('Uwaga IPA'));
+    const bare = ensureOrphan(db, tap('Uwaga'));
+    const apa = ensureOrphan(db, tap('Uwaga APA'));
+    expect([apa === bare, db.prepare('SELECT name FROM beers WHERE id = ?').get(apa)]).toEqual([false, { name: 'Uwaga APA' }]);
+  });
+});

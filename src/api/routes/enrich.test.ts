@@ -1474,6 +1474,43 @@ describe('#636 ensureBeerRow picks the row of the pair by the digits of the card
   });
 });
 
+describe('#1064 ensureBeerRow does not pick a row of another style family', () => {
+  const UWAGA = 'Uwaga Piwo Brewery';
+  const row = (db: ReturnType<typeof setup>['db'], untappd_id: number | null, name: string) => Number(db.prepare(
+    `INSERT INTO beers (untappd_id, name, brewery, style, abv, rating_global, normalized_name, normalized_brewery)
+     VALUES (?, ?, ?, NULL, NULL, NULL, ?, ?)`,
+  ).run(untappd_id, name, UWAGA, normalizeName(name), normalizeBrewery(UWAGA)).lastInsertRowid);
+
+  it('an APA card does not take the linked IPA row of its pair: it gets its own orphan and is searched', async () => {
+    const { db, app } = setup();
+    row(db, 4242, 'Uwaga IPA');
+    const res = await post(app, '/enrich/candidates', { beers: [{ brewery: UWAGA, name: 'Uwaga APA' }] });
+    expect((await res.json()).candidates[0].eligible).toBe(true);
+    expect(beerCount(db)).toBe(2);
+  });
+
+  it("an APA card's bid is never written onto the IPA orphan of its pair", async () => {
+    const { db, app } = setup();
+    const ipa = row(db, null, 'Uwaga IPA');
+    const res = await post(app, '/enrich/result', {
+      brewery: UWAGA, name: 'Uwaga APA',
+      algolia: {
+        hits: [{ bid: 111, beer_name: 'Uwaga APA', brewery_name: UWAGA, type_name: 'Pale Ale - American', beer_abv: 5, rating_score: 3.6 }],
+        nbHits: 1,
+      },
+    });
+    expect(await res.json()).toMatchObject({ status: 'matched', untappd_id: 111 });
+    expect(getBeer(db, ipa)!.untappd_id).toBeNull();
+  });
+
+  it('the same family written differently takes the row', async () => {
+    const { db, app } = setup();
+    row(db, 4242, 'Uwaga IPA');
+    const res = await post(app, '/enrich/result', { brewery: UWAGA, name: 'UWAGA IPA', algolia: { hits: [], nbHits: 0 } });
+    expect(await res.json()).toMatchObject({ status: 'matched', untappd_id: 4242 });
+  });
+});
+
 describe('#663 ensureBeerRow isolates style-only cards by styleNameIdentity', () => {
   const ROAD = 'Magic Road Brewery';
   const linked = (db: ReturnType<typeof setup>['db'], untappd_id: number, name: string, brewery: string, abv: number | null = null) => {

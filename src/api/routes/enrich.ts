@@ -20,6 +20,7 @@ import { findActiveDispositionForBeer, findActiveDispositionForCard } from '../.
 import { normalizeBrewery, normalizeName, searchQueryLadder } from '../../domain/normalize';
 import { digitIdentity, readNameDigits } from '../../domain/digit-identity';
 import { styleNameIdentity } from '../../domain/style-identity';
+import { styleCompatibleRows } from '../../domain/style-veto';
 import { ABV_TOLERANCE } from '../../domain/matcher';
 import { isEligible, RECURRING_CLASSES } from '../../domain/lookup-backoff';
 import { buildSearchUrl, htmlSearch, type SearchResult } from '../../sources/untappd/search';
@@ -168,7 +169,10 @@ function findBeerRow(
   const normalized_brewery = normalizeBrewery(brewery);
   const normalized_name = normalizeName(name);
   const cardStyle = normalized_name === '' ? styleNameIdentity(name, normalized_brewery) : '';
-  const candidates = listBeersByNormalized(db, normalized_brewery, normalized_name).filter((r) => {
+  // #1064: the pair key drops style words — the card `Uwaga APA` must not take the row `Uwaga IPA` (nor, once that was
+  // dropped, the style-less `Uwaga`).
+  const pairRows = listBeersByNormalized(db, normalized_brewery, normalized_name);
+  const candidates = styleCompatibleRows(name, brewery, pairRows, (r) => r.name, (r) => r.brewery).filter((r) => {
     if (findActiveDispositionForBeer(db, r.id)) return false;
     if (normalized_name !== '') return true;
     if (facts.abv != null && r.abv != null && Math.abs(facts.abv - r.abv) > ABV_TOLERANCE) {
