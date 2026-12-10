@@ -1,7 +1,7 @@
 # Вето суперечності стильових родин у матчері (issue #1064)
 
 Дата: 2026-12-10
-Статус: затверджено 2026-12-10
+Статус: чекає на затвердження (поправка 2026-12-10 після реплею; первинна версія затверджена 2026-12-10)
 Spec-review: codex/gpt-6.1-sol @ cc0d8e4 (author: claude) — 3 findings: 3 fixed, 0 rejected
 
 ## Для власника
@@ -12,8 +12,9 @@ Spec-review: codex/gpt-6.1-sol @ cc0d8e4 (author: claude) — 3 findings: 3 fixe
 сиротами й шукаються на Untappd заново за власним текстом.
 
 **Що зміниться для тебе.**
-- Після деплою ingest сам переобчислить незапінені лінки: 32 крани з хибним лінком до наступного проходу enrich-крона стануть сиротами
-  (без рейтингу), доки enrich-крон не знайде їм правильне пиво або не лишить сиротою. Втручання не потрібне.
+- Після деплою ingest сам переобчислить незапінені лінки. На реплеї 1775 лінків із кранами в зліпку (П5): 9 хибних
+  стають сиротами (без рейтингу до наступного проходу enrich-крона), 3 хибні переходять на правильне пиво, 1 колишня
+  сирота знаходить своє, 1 хибний лишається в межах родини Lager (#1068). Втручання не потрібне.
 - Запінений кран `WRCLW Pils 12,5°` (link 1572) фікс не чіпає: пін людини не переоцінюється. Його ремонт — окремо, #1067,
   **лише після** деплою цього фіксу.
 - MCP / `/match` на `Stu Mostów / WRCLW Pils` відповідатиме `not_in_catalog` замість портера, доки не змерджено
@@ -50,6 +51,11 @@ Spec-review: codex/gpt-6.1-sol @ cc0d8e4 (author: claude) — 3 findings: 3 fixe
 4. **Родини — наявна таблиця `FAMILY_RULES` (`style-family.ts`), без змін, з її пріоритетом:** `pastry` (Sour) не додає
    родини, коли назва вже несе IPA, Stout чи Porter. Відкинуто: власна таблиця для вето — друге визначення «стилю»
    поряд із фільтрами `/filters`, що розійдеться з першим.
+5. **Поправка після реплею: якщо вето когось відкинуло, переможець мусить мати спільну з входом родину.** Без цього
+   матчер, прибравши `Bałtycki Basior Pils`, брав наступного кандидата без стильового слова — `Bezalkoholowe`;
+   так само `Miłosław Pilsner` → `Białe`, `AMERICAN STOUT` → `Belgian Tripel` (П5). Це правило #665 для градусів:
+   відмова одному сусідові не доводить іншого. Діє в exact, anchored, fuzzy і `lookupBeer`. Відкинуто: лише вето —
+   міняє одне чуже пиво на інше.
 - **Розглянуто стандартне:** пара в `ALIAS_PAIRS` (легкий шлях) — відкинуто як фікс, бо без вето пара сама відкриває
   точне злиття `wrclw` на будь-яке пиво бренду з одним стилем у назві; лишається окремим PR після цього.
 
@@ -176,6 +182,32 @@ confidence 1.0, `reviewed_by_user = 1`, `merged_at = NULL`) має id із ча�
 13614 не позначений `curated`, тож пін не пройшов через `pinMatch` після #384 і не існував на 13614 під час бекфілу v22.
 Найімовірніше: давній лінк confidence 1.0 на сироту-пшеничне від того самого згортання назви, перенесений злиттям
 старішим за #366. Журналу немає — тому `[виведення]`.
+
+**П5. `replay:links`, `main` (ec62143) проти гілки (e99b4dc), той самий зліпок (sha256 0d2dfb9f…), 1775 лінків.**
+Перший прогін (лише вето) змінив 11, з них 6 — з одного чужого пива на інше без стильового слова:
+`Bałtycki Basior Weizen 12°` → `Bezalkoholowe`, `Miłosław Pilsner 12,2°` → `Miłosław Białe`, `Katowickie Pils 12°` →
+`Katowickie`, `Cieszyn Pilsner 11,8°` → `Ciemna Strona Cieszyna`, `AMERICAN STOUT` → `Zwycięski Belgian Tripel…`,
+`Maryensztadt Klasycznie IPA 16°` → `Klasycznie - Rauchbock`. Звідси рішення 5. Другий прогін (вето + підтвердження),
+`changed: 13`:
+
+| link | кран | було | стало |
+|---|---|---|---|
+| 110 | Bałtycki Basior Weizen 12° | Bałtycki Basior Pils | сирота |
+| 142 | Black IPA | Black Curris (RIS) | сирота |
+| 399 | FRUIT SOUR | Fruit's Paradise Hazy IPA | сирота |
+| 1005 | New Zealand Pils 13° | New Zealand NEIPA | New Zeland pils |
+| 47439 | Miłosław Pilsner 12,2° | Miłosław IPA | Miłosław Czeski Lager (родина Lager, #1068) |
+| 49894 | TEY! Session IPA 12° | Tey! Porter Bałtycki | сирота |
+| 91866 | Marzen 13.2° | сирота | Aecht Schlenkerla Rauchbier – Märzen |
+| 154787 | Maryensztadt Klasycznie APA 12° | Klasycznie Dry Stout | Maryensztadt Klasycznie APA |
+| 206182 | Katowickie Pils 12° | Katowickie Weizen | сирота |
+| 206918 | Cieszyn Pilsner 11,8° | Stout Cieszyński | сирота |
+| 207389 | AMERICAN STOUT | American Barleywine Grand Prix | сирота |
+| 208319 | Klasycznie: Gose | Klasycznie Dry Stout | Maryensztadt Klasycznie Gose |
+| 224189 | Maryensztadt Klasycznie IPA 16° | Maryensztadt Klasycznie APA | сирота |
+
+Решта 33 лінків П2 у реплей не потрапили: у зліпку немає рядка крана (`noTapRow`), тож реплей їх не переобчислює;
+ingest переобчислить їх, коли кран з'явиться знову.
 
 ### Зміни в `spec.md`
 
