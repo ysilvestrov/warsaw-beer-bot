@@ -3,7 +3,7 @@ import { normalizeName, normalizeBrewery, baseNormalize, BREWERY_COLLAB_SEP, COL
 import { aliasNeighbors, aliasKeys } from './brewery-aliases';
 import { czechGradesContradict, digitIdentity, readNameDigits, type DigitIdentityContext } from './digit-identity';
 import { styleNameIdentity, stripBreweryFromName } from './style-identity';
-import { styleVetoFor } from './style-veto';
+import { styleGateFor } from './style-veto';
 
 export { BREWERY_COLLAB_SEP, COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
 export { stripBreweryFromName };
@@ -353,9 +353,12 @@ export function matchPrepared(
     return allowed;
   };
   // #1064: the key drops style words, so "<brand> Pils" and "<brand> Baltic Porter" share a key. A candidate whose
-  // name carries a style family the input's name contradicts is another beer in every stage below.
-  const styleVetoes = styleVetoFor(input.name, input.brewery);
-  const keepStyle = (candidate: PreparedBeer): boolean => !styleVetoes(candidate.name, candidate.brewery);
+  // name carries a style family the input's name contradicts is another beer in every stage below; once one was
+  // dropped, a survivor must confirm the input's family (see StyleGate).
+  const styleGate = styleGateFor(input.name, input.brewery);
+  const keepStyle = (candidate: PreparedBeer): boolean => styleGate.keep(candidate.name, candidate.brewery);
+  const confirmsStyleIfVetoed = (candidate: PreparedBeer): boolean =>
+    !styleGate.vetoed || styleGate.confirms(candidate.name, candidate.brewery);
   const confirmsGrade = (candidate: PreparedBeer): boolean => {
     const digits = readNameDigits(candidate.name);
     const values = new Set([...digits.grades, ...digits.soft].map(Number));
@@ -386,6 +389,7 @@ export function matchPrepared(
     .filter(keepGrade)
     .filter(keepStyle)
     .sort((a, b) => b.id - a.id);
+  exacts = exacts.filter(confirmsStyleIfVetoed);
 
   // Split-invariant second try (#169): only when the boundary-trusting exact path found
   // nothing. Re-derive the brewery/name cut from the catalog instead of trusting the
@@ -409,7 +413,8 @@ export function matchPrepared(
           return remainder !== '' && sortedTokens(remainder) === sortedTokens(canonName);
         }),
       ).filter(keepGrade).filter(keepStyle);
-      if (anchored.length) exacts = anchored.sort((a, b) => b.id - a.id);
+      const confirmed = anchored.filter(confirmsStyleIfVetoed);
+      if (confirmed.length) exacts = confirmed.sort((a, b) => b.id - a.id);
     }
   }
 
@@ -495,7 +500,8 @@ export function matchPrepared(
   // #665: rejecting a grade is not evidence that a grade-less sibling is the input.
   // Complete the veto pass before requiring positive evidence, even if the rejected
   // result comes after the shortest-key sibling in fuzzy score order.
-  const results = gradeVetoed ? eligible.filter((result) => confirmsGrade(result.item)) : eligible;
+  const graded = gradeVetoed ? eligible.filter((result) => confirmsGrade(result.item)) : eligible;
+  const results = graded.filter((result) => confirmsStyleIfVetoed(result.item));
   if (!results.length) return null;
   // #636: the fuzzy key has no digits either — rows of one series (same digit-free key) tie at the top score, and
   // the searcher returns them in catalog order. Among THOSE rows, `same`/`year-fallback` beats `number-fallback`;

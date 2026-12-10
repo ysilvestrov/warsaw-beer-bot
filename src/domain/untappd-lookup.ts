@@ -28,7 +28,7 @@ import { isMovedLetterName } from './moved-letter';
 import { isColonPrefixTailMatch, extractColonTails } from './colon-prefix';
 import { digitIdentity, readNameDigits, type NameDigits } from './digit-identity';
 import { seriesBannerBrand } from './series-banner';
-import { styleVetoFor } from './style-veto';
+import { styleGateFor } from './style-veto';
 
 const NAME_FUZZY_THRESHOLD = 0.85;
 const NEAR_TOKEN_SIM = 0.75;
@@ -643,9 +643,6 @@ export async function lookupBeer(
   const inputDigits = originalDigits ?? readNameDigits(name);
   const identityName = originalName ?? name;
   const inputContext = { name: identityName, style: args.style, brewery: args.brewery };
-  // #1064: read from the ORIGINAL name, like the digit identity above. A retry that drops the style word (`Brand IPA`
-  // → `Brand`) must not let a sole `Brand Stout` through.
-  const styleVetoes = styleVetoFor(identityName, args.brewery);
   const hasExplicitSeriesMarker = HAS_SERIES_MARKER.test(identityName);
   const parts = brewerySearchParts(brewery);
   const triedUrls: string[] = [];
@@ -812,9 +809,15 @@ export async function lookupBeer(
     // #1064: a candidate whose name carries a style family the input's name contradicts (`Katowickie Pils` →
     // `Katowickie Weizen`) is another beer; the search would otherwise accept it as a sole candidate and the orphan
     // merge would make that durable. Same place as the digit filter, same evidence trail.
-    const results = judged
+    // The gate reads the ORIGINAL name, like the digit identity: a retry that drops the style word (`Brand IPA` →
+    // `Brand`) must not let a sole `Brand Stout` through. Once it dropped a candidate, survivors must confirm the
+    // input's family (StyleGate), so the brand's style-less beer does not inherit the place.
+    const styleGate = styleGateFor(identityName, args.brewery);
+    const styleKept = judged
       .filter((j) => j.identity !== 'different' && !(j.identity === 'number-fallback' && hasBetterOfSameSeries(j.result)))
-      .filter((j) => !styleVetoes(j.result.beer_name, j.result.brewery_name))
+      .filter((j) => styleGate.keep(j.result.beer_name, j.result.brewery_name));
+    const results = styleKept
+      .filter((j) => !styleGate.vetoed || styleGate.confirms(j.result.beer_name, j.result.brewery_name))
       .map((j) => j.result);
     const isCollabSideBrewery = (side: string, candBrewery: string[]): boolean => {
       const sideNorm = normalizeBrewery(side);

@@ -1326,6 +1326,20 @@ describe('#427 upstream identity evidence', () => {
     expect(out.kind).toBe('not_found');
   });
 
+  test.each([
+    ['Katowickie', 'not_found', null],
+    ['Katowickie Pils', 'matched', 5],
+  ])('style-family veto: beside a vetoed Weizen, %s → %s (#1064)', async (otherName, kind, bid) => {
+    const search = fakeSearch(() => [
+      { bid: 3, beer_name: 'Katowickie Weizen', brewery_name: 'Browar Katowice', style: 'Wheat Beer - Hefeweizen', abv: 5, global_rating: 3.5 },
+      { bid: 5, beer_name: otherName, brewery_name: 'Browar Katowice', style: 'Lager', abv: 5, global_rating: 3.4 },
+    ]);
+
+    const out = await lookupBeer({ brewery: 'Browar Katowice', name: 'Katowickie Pils 12°', abv: null, search });
+
+    expect({ kind: out.kind, bid: out.kind === 'matched' ? out.result.bid : null }).toEqual({ kind, bid });
+  });
+
   test('style-family veto: the same family still matches (#1064)', async () => {
     const search = fakeSearch(() => [
       { bid: 4, beer_name: 'Katowickie Pils', brewery_name: 'Browar Katowice', style: 'Pilsner - German', abv: 5, global_rating: 3.5 },

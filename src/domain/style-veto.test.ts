@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { familiesContradict, nameStyleFamilies, styleFamiliesContradict } from './style-veto';
+import { familiesContradict, nameStyleFamilies, styleFamiliesContradict, styleGateFor } from './style-veto';
 
 describe('nameStyleFamilies', () => {
   test('a brand plus style word yields that family', () => {
@@ -89,5 +89,26 @@ describe('familiesContradict', () => {
   test('an empty side never contradicts', () => {
     expect(familiesContradict(new Set(), new Set(['Porter']))).toBe(false);
     expect(familiesContradict(new Set(['Lager']), new Set())).toBe(false);
+  });
+});
+
+describe('styleGateFor', () => {
+  test('keeps everything and never vetoes for an input without a style word', () => {
+    const gate = styleGateFor('WRCLW Schöps', 'WRCLW');
+    expect(gate.keep('WRCLW Baltic Porter Nitro', 'WRCLW')).toBe(true);
+    expect(gate.vetoed).toBe(false);
+  });
+
+  test('drops a contradicting candidate and remembers it', () => {
+    const gate = styleGateFor('Bałtycki Basior Weizen 12°', 'ALEBROWAR Brewery');
+    expect(gate.vetoed).toBe(false);
+    expect(gate.keep('Bałtycki Basior Pils', 'AleBrowar')).toBe(false);
+    expect(gate.vetoed).toBe(true);
+  });
+
+  test('a style-less candidate does not confirm, a same-family one does', () => {
+    const gate = styleGateFor('Bałtycki Basior Weizen 12°', 'ALEBROWAR Brewery');
+    expect(gate.confirms('Bałtycki Basior Bezalkoholowe', 'AleBrowar')).toBe(false);
+    expect(gate.confirms('Bałtycki Basior Hefeweizen', 'AleBrowar')).toBe(true);
   });
 });

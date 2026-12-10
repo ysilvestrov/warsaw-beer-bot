@@ -38,16 +38,38 @@ export function familiesContradict(a: ReadonlySet<string>, b: ReadonlySet<string
   return true;
 }
 
-// A candidate filter for one input: the input's families are read once, and a family-less input vetoes nothing
-// without reading any candidate.
-export function styleVetoFor(inputName: string, inputBrewery: string): (candName: string, candBrewery: string) => boolean {
+// One input's style gate over a candidate pool. `keep` drops a candidate whose families contradict the input's and
+// remembers that it did. Once anything was dropped, the input's style word is known to separate beers in this pool,
+// so a candidate that merely lacks a style word is no longer acceptable on its brand alone: the survivor must
+// `confirm` a family of the input (the #665 rule for grades — rejecting one sibling is not evidence for another;
+// measured on the 2026-12-08 snapshot, where `Bałtycki Basior Weizen` fell from the vetoed Pils onto `Bezalkoholowe`).
+export interface StyleGate {
+  keep(candName: string, candBrewery: string): boolean;
+  confirms(candName: string, candBrewery: string): boolean;
+  readonly vetoed: boolean;
+}
+
+export function styleGateFor(inputName: string, inputBrewery: string): StyleGate {
   const input = nameStyleFamilies(inputName, inputBrewery);
-  if (input.size === 0) return () => false;
-  return (candName, candBrewery) => familiesContradict(input, nameStyleFamilies(candName, candBrewery));
+  let vetoed = false;
+  return {
+    keep(candName, candBrewery) {
+      if (input.size === 0) return true;
+      if (!familiesContradict(input, nameStyleFamilies(candName, candBrewery))) return true;
+      vetoed = true;
+      return false;
+    },
+    confirms(candName, candBrewery) {
+      const cand = nameStyleFamilies(candName, candBrewery);
+      for (const f of input) if (cand.has(f)) return true;
+      return false;
+    },
+    get vetoed() { return vetoed; },
+  };
 }
 
 export function styleFamiliesContradict(
   inputName: string, inputBrewery: string, candName: string, candBrewery: string,
 ): boolean {
-  return styleVetoFor(inputName, inputBrewery)(candName, candBrewery);
+  return familiesContradict(nameStyleFamilies(inputName, inputBrewery), nameStyleFamilies(candName, candBrewery));
 }

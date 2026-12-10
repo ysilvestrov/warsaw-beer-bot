@@ -1720,6 +1720,22 @@ describe('style-family veto (#1064)', () => {
     expect(matchBeer({ brewery: 'WRCLW', name: 'WRCLW Pils' }, wrclw)).toEqual({ id: 18042, confidence: 1, source: 'exact' });
   });
 
+  test('after a veto, the brand beer without a style word does not take the place (exact → fuzzy)', () => {
+    const catalog: CatalogBeer[] = [
+      { id: 61042, brewery: 'AleBrowar', name: 'Bałtycki Basior Pils', abv: 5, style: 'Pilsner - Other' },
+      { id: 10718, brewery: 'AleBrowar', name: 'Bałtycki Basior Bezalkoholowe', abv: 0.5, style: 'Non-Alcoholic' },
+    ];
+    expect(matchBeer({ brewery: 'ALEBROWAR Brewery', name: 'Bałtycki Basior Weizen 12°' }, catalog)).toBeNull();
+  });
+
+  test('after a veto, a same-family candidate still wins', () => {
+    const catalog: CatalogBeer[] = [
+      { id: 47615, brewery: 'ReCraft', name: 'New Zealand NEIPA', abv: 6, style: 'IPA - New Zealand' },
+      { id: 292, brewery: 'RECRAFT Brewery', name: 'New Zeland pils', abv: 5, style: 'Pilsner' },
+    ];
+    expect(matchBeer({ brewery: 'RECRAFT Brewery', name: 'New Zealand Pils 13°' }, catalog)?.id).toBe(292);
+  });
+
   test('a tap without a style word is not vetoed', () => {
     const catalog: CatalogBeer[] = [{ id: 7, brewery: 'Uwaga Piwo Brewery', name: 'UWAGA PILS', abv: 5, style: 'Pilsner' }];
     expect(matchBeer({ brewery: 'Uwaga Piwo Brewery', name: 'Uwaga' }, catalog)).toEqual({ id: 7, confidence: 1, source: 'exact' });
