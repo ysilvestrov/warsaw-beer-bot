@@ -18,17 +18,17 @@
   },
   "devDependencies": {
     "@crxjs/vite-plugin": "^3.0.0",
-    "@types/chrome": "^0.3.7",
+    "@types/chrome": "^0.3.9",
     "@types/jsdom": "^30.0.0",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "cheerio": "^1.2.0",
     "fake-indexeddb": "^6.2.8",
     "jsdom": "^31.0.1",
-    "playwright": "^1.65.1",
+    "playwright": "^1.65.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8",
-    "vitest": "^5.1.1"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "css-what": "^8.1.0"
