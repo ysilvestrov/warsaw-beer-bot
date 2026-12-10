@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import {
   assertSafeCwd,
+  buildDeployedArgs,
   createAppJwt,
   isAllowedAgentBranch,
   isAllowedGitHubRequest,
@@ -146,3 +147,17 @@ describe('createAppJwt', () => {
   });
 });
 
+
+describe('buildDeployedArgs', () => {
+  const sha = 'a'.repeat(40);
+
+  test('selects --contains or --same-code when exactly one is provided', () => {
+    expect(buildDeployedArgs(sha, undefined)).toEqual(['deployed', '--contains', sha]);
+    expect(buildDeployedArgs(undefined, sha)).toEqual(['deployed', '--same-code', sha]);
+  });
+
+  test('throws when neither or both are provided', () => {
+    expect(() => buildDeployedArgs(undefined, undefined)).toThrow();
+    expect(() => buildDeployedArgs(sha, sha)).toThrow();
+  });
+});

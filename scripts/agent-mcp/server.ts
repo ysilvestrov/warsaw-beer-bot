@@ -5,8 +5,10 @@ import { promisify } from 'node:util';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { DECISION_ID_RE } from '../../src/domain/decision-file';
 import {
   assertSafeCwd,
+  buildDeployedArgs,
   createAppJwt,
   isAllowedAgentBranch,
   isAllowedGitHubRequest,
@@ -222,14 +224,47 @@ server.tool(
 );
 
 server.tool(
-  'data_agent_deployed',
-  'Check whether wbb-data-agent is running a settled revision containing commit sha',
+  'data_agent_apply',
+  'Apply stored adjudication verdicts on wbb-data-agent via A2A',
   {
-    contains: z.string().regex(/^[0-9a-f]{40}$/),
+    verdictId: z.string().min(1),
     cwd: z.string().optional(),
   },
-  async ({ contains, cwd }) => {
-    const res = await runDataAgent(['deployed', '--contains', contains], cwd);
+  async ({ verdictId, cwd }) => {
+    const res = await runDataAgent(['apply', '--verdict', verdictId], cwd);
+    return textResult(res, res.exitCode !== 0);
+  },
+);
+
+server.tool(
+  'data_agent_decide',
+  'Execute a merged decision file on wbb-data-agent via A2A',
+  {
+    id: z.string().regex(DECISION_ID_RE),
+    cwd: z.string().optional(),
+  },
+  async ({ id, cwd }) => {
+    const res = await runDataAgent(['decide', '--id', id], cwd);
+    return textResult(res, res.exitCode !== 0);
+  },
+);
+
+server.tool(
+  'data_agent_deployed',
+  'Check whether wbb-data-agent is running a settled revision containing or matching commit sha',
+  {
+    contains: z.string().regex(/^[0-9a-f]{40}$/).optional(),
+    sameCode: z.string().regex(/^[0-9a-f]{40}$/).optional(),
+    cwd: z.string().optional(),
+  },
+  async ({ contains, sameCode, cwd }) => {
+    let args: string[];
+    try {
+      args = buildDeployedArgs(contains, sameCode);
+    } catch (err: unknown) {
+      return textResult(err instanceof Error ? err.message : String(err), true);
+    }
+    const res = await runDataAgent(args, cwd);
     return textResult(res, res.exitCode !== 0);
   },
 );

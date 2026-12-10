@@ -156,3 +156,11 @@ export function createAppJwt(
   return `${data}.${signature}`;
 }
 
+
+/** Builds CLI arguments for `data-agent deployed`, requiring exactly one of `contains` or `sameCode`. */
+export function buildDeployedArgs(contains?: string, sameCode?: string): string[] {
+  if ((contains === undefined) === (sameCode === undefined)) {
+    throw new Error('Provide exactly one of contains or sameCode');
+  }
+  return contains !== undefined ? ['deployed', '--contains', contains] : ['deployed', '--same-code', sameCode!];
+}
