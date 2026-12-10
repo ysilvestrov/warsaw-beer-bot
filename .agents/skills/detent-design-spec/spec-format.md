@@ -11,7 +11,7 @@ stands at the top.
 
 Write the spec in the `language` from `detent.json`: prose, section and field names, status
 values, premise tags. The names in this file are English originals; translate them. Keep literal
-only the `Spec-review:` line: the CLI prints it.
+only the `Spec-review:` marker returned by the review.
 
 For `uk`, use these names:
 
@@ -34,8 +34,8 @@ For `uk`, use these names:
 
 ## Location
 
-`<specsDir>/<YYYY-MM>/<file>.md`, the month of the spec's date. `detent cross-review --spec`
-refuses a spec outside `<specsDir>/<YYYY-MM>/`.
+`<specsDir>/<YYYY-MM>/<file>.md`, the month of the spec's date. Spec review refuses a spec
+outside `<specsDir>/<YYYY-MM>/`.
 
 ## Header
 
@@ -47,8 +47,16 @@ Status: draft | awaiting approval | approved YYYY-MM-DD
 Spec-review: <reviewer>/<model> @ <sha7> (author: <author>) — <n> findings: <f> fixed, <r> rejected
 ```
 
-The `Spec-review:` line is printed by `npx -y @ysilvestrov/detent cross-review --spec <file>`;
-fill in `<f>` and `<r>`. A failure prints `Spec-review: failed (…)`; copy it as is.
+<!-- detent:run spec-marker begin -->
+In Codex, take the `Spec-review:` marker and report from the completed response of server
+`detent` tool `cross_review` with `{author:"codex",kind:"spec",path,revision:"HEAD"}`.
+Use requested refs unchanged in Codex MCP arguments: a requested spec commit goes in `revision`, and requested code refs go in `base` and `head`. Only unspecified revision/head default to `HEAD`; unspecified base defaults to `baseBranch` from `detent.json`. These examples are defaults, not fixed refs.
+In Antigravity, the marker is printed by
+`npx -y @ysilvestrov/detent cross-review --author <id> --spec <file>` (--author agy on Gemini,
+--author claude on Claude). Fill in `<f>` and `<r>`. Copy a CLI failure marker as is;
+an MCP failed/needs-action response is not a successful marker. Follow `detent-cross-review`
+for setup and failures; Codex has no shell fallback or automatic paid retry.
+<!-- detent:run spec-marker end -->
 
 ## Owner section
 
@@ -112,17 +120,33 @@ is weak: probe it live before the plan, or do not make the claim at all.
 
 ## Spec review
 
-After the probes and before the owner reads the spec, run the review by a model of another family:
-`npx -y @ysilvestrov/detent cross-review --spec <file>`, per the `detent-cross-review` skill
-(author flag, background run, failures).
+<!-- detent:run spec-review begin -->
+After the probes and before the owner reads the spec, obtain a review by another model family
+per `detent-cross-review`. In Codex, use server `detent` tool `cross_review` with
+`{author:"codex",kind:"spec",path,revision:"HEAD"}`; take the marker and report from the
+completed response.
+Use requested refs unchanged in Codex MCP arguments: a requested spec commit goes in `revision`, and requested code refs go in `base` and `head`. Only unspecified revision/head default to `HEAD`; unspecified base defaults to `baseBranch` from `detent.json`. These examples are defaults, not fixed refs.
+In Antigravity, run
+`npx -y @ysilvestrov/detent cross-review --author <id> --spec <file>` (--author agy on Gemini,
+--author claude on Claude); its background/exit-code protocol applies only to CLI.
+Codex CLI, Desktop, and IDE use the shared project MCP grant. Call the tool when available.
+If the tool is missing, pause the review. Have the operator run setup in this checkout with
+`detent install --agents --hosts codex-cli` for CLI or
+`detent install --agents --hosts codex-desktop` for Desktop. For IDE, use one of those supported
+setup routes for the shared project grant. The readiness target covers the selected CLI or Desktop
+context. IDE readiness remains unverified. After successful setup, refresh the requesting client:
+start a new Codex session in the same checkout. If the tool is still missing, report that it is
+unavailable. If access is denied, respect the host decision and report the reason to the operator.
+In both cases, leave the review pending. No shell fallback (including Node or npx) and no automatic
+paid retry.
 
 The spec must be committed: the review is bound to the SHA. Once per spec; amendments after
 approval do not rerun it.
 
-Handle each finding as a review comment: fix it or reject it with a reason, never apply it
-blindly. A reinvention finding (check 5): accepted, it changes the design; rejected, it gives a
-"Considered the standard" line in the owner section. A reviewer failure (exit 5) does not block
-the spec; tell the owner in your message.
+Handle every finding: fix or reject it with a reason. An accepted reinvention finding changes
+the design; a rejected one gives a "Considered the standard" line in the owner section.
+A reviewer failure does not block the spec; explicitly tell the owner why it failed.
+<!-- detent:run spec-review end -->
 
 The trace: the `Spec-review:` line in the header and the last section of the spec:
 

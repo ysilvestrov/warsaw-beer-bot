@@ -31,11 +31,28 @@ and premise tags included (`spec-format.md` → "Language"). Save it under
    is already answered or minor yourself; put what only the owner can answer into "Questions for
    the owner". More than three such questions means the spec is not ready: ask the owner before
    the cross-review, in one message.
-7. **Commit, then cross-review.** Run `npx -y @ysilvestrov/detent cross-review --spec <file>`
-   per the `detent-cross-review` skill. Fix or reject each finding with a reason. Put the printed
-   `Spec-review:` line in the header (fill in fixed / rejected) and the decision table in the
-   last section. Set the status to "awaiting approval", commit, and hand the spec to the owner.
-   If the review failed, say so to the owner in your message.
+<!-- detent:run spec begin -->
+7. **Commit, then cross-review.** In Codex, call `cross_review` on server `detent` with
+   `{author:"codex",kind:"spec",path,revision:"HEAD"}`, where path is the committed spec's
+   repository-relative path. Take the marker and report from the completed response.
+   Use requested refs unchanged in Codex MCP arguments: a requested spec commit goes in `revision`, and requested code refs go in `base` and `head`. Only unspecified revision/head default to `HEAD`; unspecified base defaults to `baseBranch` from `detent.json`. These examples are defaults, not fixed refs.
+   Codex CLI, Desktop, and IDE use the shared project MCP grant. Call the tool when available.
+   If the tool is missing, pause the review. Have the operator run setup in this checkout with
+   `detent install --agents --hosts codex-cli` for CLI or
+   `detent install --agents --hosts codex-desktop` for Desktop. For IDE, use one of those supported
+   setup routes for the shared project grant. The readiness target covers the selected CLI or Desktop
+   context. IDE readiness remains unverified. After successful setup, refresh the requesting client:
+   start a new Codex session in the same checkout. If the tool is still missing, report that it is
+   unavailable. If access is denied, respect the host decision and report the reason to the operator.
+   In both cases, leave the review pending. No shell fallback (including Node or npx) and no automatic
+   paid retry.
+   Follow `detent-cross-review` for failures.
+   In Antigravity, run `npx -y @ysilvestrov/detent cross-review --author <id> --spec <file>`
+   per `detent-cross-review` (--author agy on Gemini, --author claude on Claude).
+   Fix or reject each finding with a reason. Put the returned `Spec-review:` line in the header
+   (fill in fixed / rejected) and the decision table in the last section. Set the status to
+   "awaiting approval", commit, and hand the spec to the owner. If review failed, tell the owner.
+<!-- detent:run spec end -->
 8. **Amendments** after approval follow `spec-format.md` → "Amendments"; they do not rerun the
    review.
 9. **After the last PR of the change is merged**, add "Actual: <size>, <n> PRs, <m> tasks" to

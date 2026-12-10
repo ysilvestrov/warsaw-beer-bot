@@ -1,55 +1,55 @@
 {
-  "detentVersion": "0.5.2",
+  "detentVersion": "0.6.2",
   "files": {
     ".agents/skills/detent-cross-review/SKILL.md": {
-      "sha256": "7f813f324ec06f5f429b20ec3b04421fa5e5761fd668caf0700e9d984a8e37ce",
-      "version": "0.5.2"
+      "sha256": "acd163cd00c5b52d8b2b540d848381163cf7b19ea86674212b2fc787d8fdc099",
+      "version": "0.6.2"
     },
     ".agents/skills/detent-design-spec/SKILL.md": {
-      "sha256": "a66e1873c601ab5e64670e1a07743d0d1d75490b4e1f41e0800c26415e259692",
-      "version": "0.5.2"
+      "sha256": "f9cd8abbced680e42c81dc11452c31abc93d9ccdd8f27a6762e12fa162a9811c",
+      "version": "0.6.2"
     },
     ".agents/skills/detent-design-spec/spec-format.md": {
-      "sha256": "6f7b5655feffa34545d88480d6639863e968416fe487ef389dca91dd795d066d",
-      "version": "0.5.2"
+      "sha256": "016143770d771d36b4f31b485ebc32900a4186a082ac87e4ca321ff330b01785",
+      "version": "0.6.2"
     },
     ".agents/skills/detent-dev-cycle/SKILL.md": {
-      "sha256": "95ca1a70e6091c9a164f1d12f86d88cb9eb27be4adebecdf7a0355e910864b77",
-      "version": "0.5.2"
+      "sha256": "4cd5353af471b1ae6a2bb4f40596cc5dbbefd02be75c95f1303330ef71000826",
+      "version": "0.6.2"
     },
     ".agents/skills/detent-pr-slicing/SKILL.md": {
       "sha256": "4d3878c788fed56fa4b689e3f00c4fad00fe4ea2740c6cac6c3ea7fd046ef9cb",
-      "version": "0.5.2"
+      "version": "0.6.2"
     },
     ".claude/skills/detent-cross-review/SKILL.md": {
-      "sha256": "2adc09e2f72c8cb290286ad8444253a6076aa5dde75d7004172f8feb57321873",
-      "version": "0.5.2"
+      "sha256": "df3fc717e179e5f7f2b38e118cf47e2b6e654e6bd9e209ab9e91f2437288c91c",
+      "version": "0.6.2"
     },
     ".claude/skills/detent-design-spec/SKILL.md": {
-      "sha256": "a66e1873c601ab5e64670e1a07743d0d1d75490b4e1f41e0800c26415e259692",
-      "version": "0.5.2"
+      "sha256": "16cce23c7fc9f3bbd8b818668b0771d767e5d44477169c548bc95384a90ec983",
+      "version": "0.6.2"
     },
     ".claude/skills/detent-design-spec/spec-format.md": {
-      "sha256": "6f7b5655feffa34545d88480d6639863e968416fe487ef389dca91dd795d066d",
-      "version": "0.5.2"
+      "sha256": "e091b276d8030ec46a63e6f666275259596c8f974f19cc95f45870ab92fa76f9",
+      "version": "0.6.2"
     },
     ".claude/skills/detent-dev-cycle/SKILL.md": {
-      "sha256": "95ca1a70e6091c9a164f1d12f86d88cb9eb27be4adebecdf7a0355e910864b77",
-      "version": "0.5.2"
+      "sha256": "4cd5353af471b1ae6a2bb4f40596cc5dbbefd02be75c95f1303330ef71000826",
+      "version": "0.6.2"
     },
     ".claude/skills/detent-pr-slicing/SKILL.md": {
       "sha256": "4d3878c788fed56fa4b689e3f00c4fad00fe4ea2740c6cac6c3ea7fd046ef9cb",
-      "version": "0.5.2"
+      "version": "0.6.2"
     }
   },
   "blocks": {
     "AGENTS.md": {
-      "sha256": "b30422f166c6a19fab6c01447cee606e9568e4b22091b4016e7ccdf0a95a0605",
-      "version": "0.5.2"
+      "sha256": "4543f4a0986c0d9af267dc315f08cb49e6ef74a0f7dad502452381181b772e16",
+      "version": "0.6.2"
     },
     "CLAUDE.md": {
-      "sha256": "b30422f166c6a19fab6c01447cee606e9568e4b22091b4016e7ccdf0a95a0605",
-      "version": "0.5.2"
+      "sha256": "e74b15c0ed7887da8ee4fddb02daa6111aca76a54b77b674ac3dc2ceafab178a",
+      "version": "0.6.2"
     }
   }
 }

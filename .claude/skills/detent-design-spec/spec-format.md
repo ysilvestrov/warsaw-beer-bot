@@ -11,7 +11,7 @@ stands at the top.
 
 Write the spec in the `language` from `detent.json`: prose, section and field names, status
 values, premise tags. The names in this file are English originals; translate them. Keep literal
-only the `Spec-review:` line: the CLI prints it.
+only the `Spec-review:` marker returned by the review.
 
 For `uk`, use these names:
 
@@ -34,8 +34,8 @@ For `uk`, use these names:
 
 ## Location
 
-`<specsDir>/<YYYY-MM>/<file>.md`, the month of the spec's date. `detent cross-review --spec`
-refuses a spec outside `<specsDir>/<YYYY-MM>/`.
+`<specsDir>/<YYYY-MM>/<file>.md`, the month of the spec's date. Spec review refuses a spec
+outside `<specsDir>/<YYYY-MM>/`.
 
 ## Header
 
@@ -47,8 +47,10 @@ Status: draft | awaiting approval | approved YYYY-MM-DD
 Spec-review: <reviewer>/<model> @ <sha7> (author: <author>) — <n> findings: <f> fixed, <r> rejected
 ```
 
-The `Spec-review:` line is printed by `npx -y @ysilvestrov/detent cross-review --spec <file>`;
+<!-- detent:run spec-marker begin -->
+The `Spec-review:` line is printed by `npx -y @ysilvestrov/detent cross-review --author claude --spec <file>`;
 fill in `<f>` and `<r>`. A failure prints `Spec-review: failed (…)`; copy it as is.
+<!-- detent:run spec-marker end -->
 
 ## Owner section
 
@@ -112,8 +114,9 @@ is weak: probe it live before the plan, or do not make the claim at all.
 
 ## Spec review
 
+<!-- detent:run spec-review begin -->
 After the probes and before the owner reads the spec, run the review by a model of another family:
-`npx -y @ysilvestrov/detent cross-review --spec <file>`, per the `detent-cross-review` skill
+`npx -y @ysilvestrov/detent cross-review --author claude --spec <file>`, per the `detent-cross-review` skill
 (author flag, background run, failures).
 
 The spec must be committed: the review is bound to the SHA. Once per spec; amendments after
@@ -123,6 +126,7 @@ Handle each finding as a review comment: fix it or reject it with a reason, neve
 blindly. A reinvention finding (check 5): accepted, it changes the design; rejected, it gives a
 "Considered the standard" line in the owner section. A reviewer failure (exit 5) does not block
 the spec; tell the owner in your message.
+<!-- detent:run spec-review end -->
 
 The trace: the `Spec-review:` line in the header and the last section of the spec:
 

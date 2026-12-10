@@ -31,11 +31,13 @@ and premise tags included (`spec-format.md` → "Language"). Save it under
    is already answered or minor yourself; put what only the owner can answer into "Questions for
    the owner". More than three such questions means the spec is not ready: ask the owner before
    the cross-review, in one message.
-7. **Commit, then cross-review.** Run `npx -y @ysilvestrov/detent cross-review --spec <file>`
+<!-- detent:run spec begin -->
+7. **Commit, then cross-review.** Run `npx -y @ysilvestrov/detent cross-review --author claude --spec <file>`
    per the `detent-cross-review` skill. Fix or reject each finding with a reason. Put the printed
    `Spec-review:` line in the header (fill in fixed / rejected) and the decision table in the
    last section. Set the status to "awaiting approval", commit, and hand the spec to the owner.
    If the review failed, say so to the owner in your message.
+<!-- detent:run spec end -->
 8. **Amendments** after approval follow `spec-format.md` → "Amendments"; they do not rerun the
    review.
 9. **After the last PR of the change is merged**, add "Actual: <size>, <n> PRs, <m> tasks" to

@@ -1,18 +1,22 @@
 ---
 name: detent-cross-review
-description: Use when a design spec is committed and about to go to the owner, or when the gate is green, the branch is rebased and a PR is about to be opened. Runs `npx -y @ysilvestrov/detent cross-review` by a model of another family and covers the author flag, the background run, the marker, triage of findings and reviewer failures.
+description: Use when a design spec is committed and about to go to the owner, or when the gate is green, the branch is rebased and a PR is about to be opened.
 ---
 
 # Cross-review: the reviewer is not the author
 
-A model of another family reviews the work before the owner sees it. The CLI picks the reviewer
+A model of another family reviews the work before the owner sees it. Detent picks the reviewer
 and checks that its model family differs from yours; you tell it who you are.
 
 ## Who you are
 
+<!-- detent:run author begin -->
 <!-- detent:author begin -->
-You are Codex or Antigravity: pass --author codex in Codex and --author agy in Antigravity on a Gemini model; if Antigravity runs you on a Claude model, pass --author claude, because the rule is about the model family that wrote the work.
+In Codex, declare author:"codex" in the MCP arguments below.
+In Antigravity on a Gemini model, pass --author agy; on a Claude model, pass --author claude.
+The author identifies the model family that wrote the work, not the host application.
 <!-- detent:author end -->
+<!-- detent:run author end -->
 
 ## When
 
@@ -29,18 +33,43 @@ its description.
 
 ## Run
 
+<!-- detent:run review begin -->
+### Codex (CLI, Desktop, and IDE)
+
+Call the single tool `cross_review` on server `detent`. Default examples when no refs are requested:
+
+- Spec: `{author:"codex",kind:"spec",path,revision:"HEAD"}`, with the committed spec's repository-relative path.
+- Code: `{author:"codex",kind:"code",base,head:"HEAD"}`, with base defaulting to `baseBranch` in `detent.json`.
+
+Use requested refs unchanged in Codex MCP arguments: a requested spec commit goes in `revision`, and requested code refs go in `base` and `head`. Only unspecified revision/head default to `HEAD`; unspecified base defaults to `baseBranch` from `detent.json`. These examples are defaults, not fixed refs.
+
+Codex CLI, Desktop, and IDE use the shared project MCP grant. Call the tool when available.
+If the tool is missing, pause the review. Have the operator run setup in this checkout with
+`detent install --agents --hosts codex-cli` for CLI or
+`detent install --agents --hosts codex-desktop` for Desktop. For IDE, use one of those supported
+setup routes for the shared project grant. The readiness target covers the selected CLI or Desktop
+context. IDE readiness remains unverified. After successful setup, refresh the requesting client:
+start a new Codex session in the same checkout. If the tool is still missing, report that it is
+unavailable. If access is denied, respect the host decision and report the reason to the operator.
+In both cases, leave the review pending. No shell fallback (including Node or npx) and no automatic
+paid retry.
+
+### Antigravity (CLI only)
+
 ```
-npx -y @ysilvestrov/detent cross-review --author <id>                # the branch against baseBranch
-npx -y @ysilvestrov/detent cross-review --author <id> --spec <file>  # a committed spec
+npx -y @ysilvestrov/detent cross-review --author <id>
+npx -y @ysilvestrov/detent cross-review --author <id> --spec <file>
 ```
 
-- Run it **in the background** and wait for it to finish. A review takes up to 15 minutes, and
-  agents cut foreground commands off earlier (Claude Code at 10 minutes).
-- Pass only `--author`. Never pass `--reviewer`: with it there is no fallback, and without it the
-  CLI itself moves on to the next reviewer of another family when one fails.
-- Progress, errors and the path of the reviewer's report (`Report: <path>`, inside `tmpDir`) go to
-  stderr. The marker is the single stdout line: take the text after `PR marker: ` or
-  `Spec marker: `.
+Use --author agy on Gemini or --author claude on Claude. Run in the background and wait for
+completion (up to 15 minutes). For reviewer selection, pass --author and omit --reviewer. The CLI
+chooses an eligible reviewer of another family and falls back when one fails. Progress, errors and `Report: <path>`
+go to stderr. Take the marker after `PR marker: ` or `Spec marker: ` from stdout.
+These background, stderr and exit-code instructions apply only to Antigravity's CLI.
+<!-- detent:run review end -->
+
+If `agy` fails with `unknown model "<m>"`, its pinned model is gone: set `models.agy` in
+`detent.json` (`agy models` lists the ids it takes) and run again, still with `--author` only.
 
 ## Triage
 
@@ -56,17 +85,27 @@ in the `language` from `detent.json`:
 
 The report is not committed, so the table is the only trace of the review.
 
-## Exit codes
+<!-- detent:run protocol begin -->
+## Results by host
 
-- **0**: reviewed. Triage as above.
-- **5**: every eligible reviewer failed, or one timed out (a timeout stops the chain). The marker
-  `failed (…)` is still printed: put it in the PR description or the spec header as is. It does
-  not block the PR or the spec; the ordinary review stays the gate. **Tell the human explicitly in
-  your message** that the cross-review failed and why, not only in the marker: in a project
-  without review on GitHub there will be no other pair of eyes.
-- **2**: a usage or configuration error (dirty tree, empty diff, a spec not in `HEAD` or outside
-  `specsDir`, no eligible reviewer in `reviewers`, unreadable `detent.json`, wrong flags). No
-  review was attempted and no marker is printed. Fix the cause and run again; this is not a
-  reviewer failure.
-- **3**: a nested run: you are inside a review yourself (`CROSS_REVIEW_ACTIVE=1`). Do not run the
-  review from there; this is not a reviewer failure either.
+### Codex MCP
+
+For status=completed, take the marker and report from the completed response, then triage as
+above. Completed means a valid report was received; findings still need decisions.
+Coverage status diff-only means a changed file's full text did not fit the 1 MiB payload: the
+reviewer saw only its diff hunks, so checks needing the whole file are not-verified. The marker
+then ends with (diff-only: N); tell the human the review was partial for those files.
+For failed or needs-action, report the reason to the human without inventing a successful marker.
+No automatic paid retry: after timeout, abort, cancellation, disconnect or uncertain transport,
+the provider outcome may be indeterminate and billing may continue. Ask the human for an explicit
+retry before starting another paid review. No shell fallback after any MCP result.
+
+### Antigravity CLI exit codes
+
+- **0**: reviewed; triage as above.
+- **5**: all eligible reviewers failed or one timed out (timeout stops the chain). Copy the
+  printed failed marker as is and explicitly tell the human why the review failed. It does not
+  block the PR or spec; the ordinary review remains the gate.
+- **2**: usage/configuration error; no review or marker. Fix the cause and run again.
+- **3**: nested review (`CROSS_REVIEW_ACTIVE=1`); do not run a review from inside a review.
+<!-- detent:run protocol end -->

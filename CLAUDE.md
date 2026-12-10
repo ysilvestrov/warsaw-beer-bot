@@ -13,7 +13,7 @@
 - **Змерджено = задеплоєно, крім `[deploy:hold]`** (дизайн: `docs/superpowers/specs/2026-09/2026-09-30-merge-deploy-design.md`): хост сам деплоїть `main` після мерджу (merge-deploy), тож мердж — це деплой без людини. Якщо зміна потребує кроку на хості — root (sudoers, юніти, litestream, `install-*.sh`, `rsync-filter`, встановлені копії деплоєра), нового ключа в `.env`, preflight міграції з незворотним переписуванням даних (як #611) — PR **обов'язково** несе маркер `[deploy:hold]` на початку заголовка **і** мітку `deploy:hold`, а в описі перелічує кроки для людини. CI-перевірка `deploy-hold` ловить шляхи й розбіжність маркера з міткою, але не `.env` і не preflight — їх називає автор. Hold знімається тим, що людина виконує кроки й запускає `bash deploy/deploy.sh`.
 - **Відкат лише коду: двокрокові міграції** (дизайн: `docs/superpowers/specs/2026-10/2026-10-11-wbb-image-deployment-design.md` §6): попередній реліз мусить стартувати й працювати на БД, яку лишив новий, — інакше відкат коду без відкату даних ламає бота. **Expand** (нова таблиця, колонка nullable чи з `DEFAULT`, індекс) іде в будь-якому релізі; **contract** (`DROP`, `RENAME`, перебудова таблиці, `UPDATE`/`DELETE` наявних рядків) — лише після того, як реліз, що перестав читати стару форму, став settled; перейменування — щонайменше два релізи (додати → писати в обидва → прибрати). Contract буває **й без SQL**: новий формат чи сенс того, що код пише (значення enum/класу, JSON у колонці, семантика поля), — тоді PR несе цільовий тест сумісності (новий код пише те, що приймає старий читач, і сам приймає старе) або мітку `rollback:unsafe`. Мітка `migration:contract` чи `rollback:unsafe` вимагає `[deploy:hold]` у заголовку й мітки `deploy:hold`: такий реліз деплоїть людина. Лінтер `scripts/migrations/contract-lint.ts` у workflow `deploy-hold` ловить contract-слова в SQL нових міграцій — і **лише їх**: зміну даних у TypeScript він не бачить, тож зелений лінтер нічого не доводить про сумісність, це сигнал для рев'ю.
 - **Перед відкриттям PR — підтягнути `main` і зробити рібейс, якщо він зрушив**: `git fetch origin main`, далі `git rebase origin/main`. Причина суто практична: інакше рібейс доводиться робити вже під час мерджу, а тоді всі перевірки (CI, обидва білди, AI-рев'ю) біжать удруге, і мердж стоїть та чекає на них. Worktree створюється від `origin/main`, тож на старті гілка свіжа — розходження накопичується поки триває робота, і перевіряти його треба саме перед PR, а не на початку. Після рібейсу **прогнати повний гейт наново** (`npm test && npm run typecheck`): рібейс ламає гілку й тоді, коли обидві сторони були зелені окремо. Пушити через `git push --force-with-lease`. Якщо `git fetch` падає з `GitHub is temporarily limiting some unauthenticated downloads` — це #583, а не мережа: репо публічне, тож GitHub ніколи не віддає 401, і git через це не пропонує креденшли взагалі; робоча форма — `git -c http.extraHeader="Authorization: Basic $(printf 'x-access-token:%s' "$(gh auth token)" | base64 -w0)" fetch origin main`. На `git push` це не поширюється: пуш автентифікується завжди.
-- **Перехресне рев'ю в цьому репо** (протокол: п. 6 блоку detent і скіл `detent-cross-review`; дизайн: `docs/superpowers/specs/2026-09/2026-09-29-cross-review-design.md`, перехід на detent: `docs/superpowers/specs/2026-11/2026-11-02-detent-cross-review-migration-design.md`): команда — `npm run cross-review -- --author claude` у WSL-копії, **у фоні** (`run_in_background`), бо рев'ю триває до 15 хв, а Bash-тул вбиває foreground-команду максимум за 10 хв. Це псевдонім `detent cross-review`: дозвіл Codex на мережу виданий саме на нього. Модель рецензента задає `models` у `detent.json` — Sol, зараз `gpt-6.1-sol`: дефолт CLI рухається з апдейтами, а Astra рев'юїть не краще й палить у рази більше токенів; новий Sol — правка там. Мета — менше раундів «пуш → коментар → фікс» на GH, де кожен раунд платний, а локальні агенти — на підписці.
+- **Перехресне рев'ю в цьому репо** (протокол: п. 6 блоку detent і скіл `detent-cross-review`; дизайн: `docs/superpowers/specs/2026-09/2026-09-29-cross-review-design.md`, перехід на detent: `docs/superpowers/specs/2026-11/2026-11-02-detent-cross-review-migration-design.md`): команда — `npm run cross-review -- --author claude` у WSL-копії, **у фоні** (`run_in_background`), бо рев'ю триває до 15 хв, а Bash-тул вбиває foreground-команду максимум за 10 хв. Це псевдонім `detent cross-review`: дозвіл Codex на мережу виданий саме на нього. Моделі рецензентів беруться з дефолтів detent (`models` у `detent.json` навмисно немає): дефолти рухаються з релізами detent і несуть поточну рекомендовану модель, а закріплена назва застаріває — `gemini-4-argon` перестав існувати й зламав запасного рецензента 2026-12-10. Нова модель — це оновлення detent, не правка конфігу. Мета — менше раундів «пуш → коментар → фікс» на GH, де кожен раунд платний, а локальні агенти — на підписці.
 - **Design/plan-документи**: теки задає `detent.json`, місячні підтеки — п. 1 блоку detent і скіл `detent-pr-slicing` (напр. `specs/2026-07/2026-07-12-<topic>-design.md`, `plans/2026-07/2026-07-12-<topic>.md`). Найновіший документ — це останній файл у найновішій місячній теці. Верхній рівень `specs/`/`plans/` містить лише місячні теки (щоб не гортати пласку теку на 100+ файлів).
 - **Test invocation**: Root та extension тести запускай через `npm test -- <arguments>` із каталогу пакета або встановлену на операторському хості `wbb-test <arguments>`. Прямий Vitest із repository config відхиляється без supervisor context. Не задавай `WBB_TEST_TMPDIR` вручну: створення temp-root, очікування descendants та cleanup належать supervisor.
 - **Testing**: Кожен новий модуль логіки має бути покритий якісними тестами (Vitest) перед злиттям гілки. Стандарти якості — п. 5 блоку detent. Приклад асерта, що фіксує власний факт тесту: тест міграції v20 перевіряє, що записано v20 (`WHERE version = 20`), а не `MAX(version) = 34`. Причина правила про глобальне значення — #701/#708: `>= 20` замінили на `toBe(34)`, паралельна гілка з міграцією v35 розійшлась із цим рядком лише після мерджу обох, і фікс видалив асерт замість того, щоб його виправити. Глобальні значення тут — голова схеми, розмір реєстру, кількість підтримуваних крамниць.
@@ -67,11 +67,13 @@ at the repository root; read their values there.
    - Cover boundaries, empty inputs and errors, not only the happy path.
    - Do not compute the expected value by repeating production logic in the test.
 
+<!-- detent:run constitution begin -->
 6. **The reviewer is not the author.** Before a PR, and before a spec goes to the owner, a model
    of another family reviews it through `npx -y @ysilvestrov/detent cross-review`. The protocol is
    in the `detent-cross-review` skill. The review in CI (`detent pr-review`) complements
    `cross-review` and does not replace it; the rule of another family applies only to
    `cross-review`.
+<!-- detent:run constitution end -->
 
 7. **Superpowers overrides** (apply only when Superpowers is installed). They name behaviour, not
    branch names inside those skills, because branch names change between releases. These
@@ -86,7 +88,7 @@ at the repository root; read their values there.
      - Sizing is the estimate game of `detent-design-spec`, not the author naming a size: the
        question that ends your first message is the owner's size (XS–XL), and yours comes only
        after an approach is picked.
-     - Before the owner sees a spec: builder check, then `cross-review --spec`. The builder is of
+     - Before the owner sees a spec: builder check, then spec review per `detent-cross-review`. The builder is of
        your family and is not the reviewer of rule 6; its questions only the owner can answer go
        into the spec's questions for the owner, not a separate round. More than three such
        questions means the spec is not ready: ask them in one message before the cross-review.
@@ -102,7 +104,7 @@ at the repository root; read their values there.
      the run: it is an amendment that returns the spec for approval. Never delete the plan's
      workspace; rule 8 applies.
    - `superpowers:finishing-a-development-branch`: do not ask for the base branch: rebase on
-     `baseBranch`, run the gate, run `cross-review`, then open the PR by default, without asking,
+     `baseBranch`, run the gate, run the PR review per `detent-cross-review`, then open the PR by default, without asking,
      against the branch `baseBranch` names (without the remote). Only a human merges.
 
 8. **Deletion.** Never type a recursive delete as a command (`rm -r…`, `Remove-Item -Recurse`,
@@ -111,4 +113,6 @@ at the repository root; read their values there.
    show the owner a dry run listing exactly what will go, and run it only after the owner says
    yes. Never in the background. Reason: an inline cleanup whose path variable expanded to empty
    once deleted far outside its folder.
+
+Without Superpowers, start any behaviour change with `detent-dev-cycle`
 <!-- detent:constitution end -->

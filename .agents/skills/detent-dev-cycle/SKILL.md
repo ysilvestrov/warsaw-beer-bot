@@ -24,10 +24,10 @@ Write every artifact (spec, plan, messages to the owner) in the `language` from 
 3. **Classify** per the constitution, after the probe and never before it: `spike` (commits
    nothing), the light path (all four conditions hold), or the full cycle.
 4. **Full cycle:**
-   spec (`detent-design-spec`) → `cross-review --spec` (`detent-cross-review`) → the owner's
+   spec (`detent-design-spec`) → spec review (`detent-cross-review`) → the owner's
    approval → plan (`detent-pr-slicing`) → implementation task by task, each with the gate →
-   end-to-end review of the core → plan for the harness → rebase, gate → `cross-review`
+   end-to-end review of the core → plan for the harness → rebase, gate → PR review
    (`detent-cross-review`) → PR.
-5. **Light path:** fix → gate → `cross-review` (`detent-cross-review`) → PR. The ratchet holds at
+5. **Light path:** fix → gate → PR review (`detent-cross-review`) → PR. The ratchet holds at
    every step: the moment a light-path condition fails, stop, record what you have as input, and
    start over through the full cycle.
