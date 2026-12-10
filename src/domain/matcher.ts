@@ -3,7 +3,7 @@ import { normalizeName, normalizeBrewery, baseNormalize, BREWERY_COLLAB_SEP, COL
 import { aliasNeighbors, aliasKeys } from './brewery-aliases';
 import { czechGradesContradict, digitIdentity, readNameDigits, type DigitIdentityContext } from './digit-identity';
 import { styleNameIdentity, stripBreweryFromName } from './style-identity';
-import { styleFamiliesContradict } from './style-veto';
+import { styleVetoFor } from './style-veto';
 
 export { BREWERY_COLLAB_SEP, COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
 export { stripBreweryFromName };
@@ -354,8 +354,8 @@ export function matchPrepared(
   };
   // #1064: the key drops style words, so "<brand> Pils" and "<brand> Baltic Porter" share a key. A candidate whose
   // name carries a style family the input's name contradicts is another beer in every stage below.
-  const keepStyle = (candidate: PreparedBeer): boolean =>
-    !styleFamiliesContradict(input.name, input.brewery, candidate.name, candidate.brewery);
+  const styleVetoes = styleVetoFor(input.name, input.brewery);
+  const keepStyle = (candidate: PreparedBeer): boolean => !styleVetoes(candidate.name, candidate.brewery);
   const confirmsGrade = (candidate: PreparedBeer): boolean => {
     const digits = readNameDigits(candidate.name);
     const values = new Set([...digits.grades, ...digits.soft].map(Number));

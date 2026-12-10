@@ -31,13 +31,23 @@ export function nameStyleFamilies(name: string, brewery: string): Set<string> {
   return families;
 }
 
+// Both sides carry a family and they share none. An empty side is no evidence.
+export function familiesContradict(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size === 0 || b.size === 0) return false;
+  for (const f of a) if (b.has(f)) return false;
+  return true;
+}
+
+// A candidate filter for one input: the input's families are read once, and a family-less input vetoes nothing
+// without reading any candidate.
+export function styleVetoFor(inputName: string, inputBrewery: string): (candName: string, candBrewery: string) => boolean {
+  const input = nameStyleFamilies(inputName, inputBrewery);
+  if (input.size === 0) return () => false;
+  return (candName, candBrewery) => familiesContradict(input, nameStyleFamilies(candName, candBrewery));
+}
+
 export function styleFamiliesContradict(
   inputName: string, inputBrewery: string, candName: string, candBrewery: string,
 ): boolean {
-  const a = nameStyleFamilies(inputName, inputBrewery);
-  if (a.size === 0) return false;
-  const b = nameStyleFamilies(candName, candBrewery);
-  if (b.size === 0) return false;
-  for (const f of a) if (b.has(f)) return false;
-  return true;
+  return styleVetoFor(inputName, inputBrewery)(candName, candBrewery);
 }

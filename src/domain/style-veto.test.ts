@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { nameStyleFamilies, styleFamiliesContradict } from './style-veto';
+import { familiesContradict, nameStyleFamilies, styleFamiliesContradict } from './style-veto';
 
 describe('nameStyleFamilies', () => {
   test('a brand plus style word yields that family', () => {
@@ -79,5 +79,15 @@ describe('styleFamiliesContradict', () => {
 
   test('a style-only name contradicts another style-only name', () => {
     expect(styleFamiliesContradict('Stout', 'X', 'Pils 12°', 'X')).toBe(true);
+  });
+});
+
+describe('familiesContradict', () => {
+  test('disjoint non-empty sets contradict', () => {
+    expect(familiesContradict(new Set(['Lager']), new Set(['Porter']))).toBe(true);
+  });
+  test('an empty side never contradicts', () => {
+    expect(familiesContradict(new Set(), new Set(['Porter']))).toBe(false);
+    expect(familiesContradict(new Set(['Lager']), new Set())).toBe(false);
   });
 });
