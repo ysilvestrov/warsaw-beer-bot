@@ -1,0 +1,83 @@
+import { describe, expect, test } from 'vitest';
+import { nameStyleFamilies, styleFamiliesContradict } from './style-veto';
+
+describe('nameStyleFamilies', () => {
+  test('a brand plus style word yields that family', () => {
+    expect([...nameStyleFamilies('WRCLW Pils 12,5°', 'Stu Mostów Brewery')]).toEqual(['Lager']);
+  });
+
+  test('every family present is collected, not only the first', () => {
+    expect([...nameStyleFamilies('Black IPA Stout', 'X')].sort()).toEqual(['IPA', 'Stout']);
+  });
+
+  test('a name without a style word yields the empty set', () => {
+    expect([...nameStyleFamilies('WRCLW Schöps', 'WRCLW')]).toEqual([]);
+  });
+
+  test('a family word that belongs to the brewery is not a style of the beer', () => {
+    expect([...nameStyleFamilies('Porter Brewing Hazy Thing', 'Porter Brewing')]).toEqual([]);
+  });
+
+  test('pale + ale is Pale Ale', () => {
+    expect([...nameStyleFamilies('Brand Pale Ale', 'X')]).toEqual(['Pale Ale']);
+  });
+
+  test('india + pale + ale is IPA, not Pale Ale', () => {
+    expect([...nameStyleFamilies('Chmieleniec India Pale Ale', 'X')]).toEqual(['IPA']);
+  });
+
+  test('pastry does not add Sour next to a loud family', () => {
+    expect([...nameStyleFamilies('Brand Pastry Stout', 'X')]).toEqual(['Stout']);
+  });
+
+  test('pastry alone still means Sour', () => {
+    expect([...nameStyleFamilies('Brand Pastry Mango', 'X')]).toEqual(['Sour']);
+  });
+
+  test('pastry next to an explicit sour keeps Sour', () => {
+    expect([...nameStyleFamilies('Brand Pastry Sour Stout', 'X')].sort()).toEqual(['Sour', 'Stout']);
+  });
+
+  test('empty name yields the empty set', () => {
+    expect([...nameStyleFamilies('', 'X')]).toEqual([]);
+  });
+});
+
+describe('styleFamiliesContradict', () => {
+  test('Pils against Baltic Porter contradicts', () => {
+    expect(styleFamiliesContradict('WRCLW Pils 12,5°', 'Stu Mostów Brewery', 'WRCLW Baltic Porter Nitro', 'Stu Mostów Brewery')).toBe(true);
+  });
+
+  test('a shared family does not contradict', () => {
+    expect(styleFamiliesContradict('Black IPA Stout', 'X', 'Imperial Stout', 'X')).toBe(false);
+  });
+
+  test('a side without a style word is no evidence', () => {
+    expect(styleFamiliesContradict('WRCLW Pils', 'WRCLW', 'WRCLW Schöps', 'WRCLW')).toBe(false);
+    expect(styleFamiliesContradict('WRCLW Schöps', 'WRCLW', 'WRCLW Pils', 'WRCLW')).toBe(false);
+  });
+
+  test('India Pale Ale against IPA does not contradict', () => {
+    expect(styleFamiliesContradict('Chmieleniec India Pale Ale', 'X', 'Chmieleniec IPA', 'X')).toBe(false);
+  });
+
+  test('APA against IPA contradicts', () => {
+    expect(styleFamiliesContradict('Uwaga APA', 'Uwaga Piwo Brewery', 'Uwaga IPA', 'UWAGA PIWO Brewery')).toBe(true);
+  });
+
+  test('Pastry Stout against Pastry Sour contradicts', () => {
+    expect(styleFamiliesContradict('Brand Pastry Stout', 'X', 'Brand Pastry Sour', 'X')).toBe(true);
+  });
+
+  test('Pastry Stout against Imperial Stout does not contradict', () => {
+    expect(styleFamiliesContradict('Brand Pastry Stout', 'X', 'Brand Imperial Stout', 'X')).toBe(false);
+  });
+
+  test('Pils against Lager is one family and does not contradict (#1068)', () => {
+    expect(styleFamiliesContradict('Uwaga Pils', 'X', 'Uwaga Lager', 'X')).toBe(false);
+  });
+
+  test('a style-only name contradicts another style-only name', () => {
+    expect(styleFamiliesContradict('Stout', 'X', 'Pils 12°', 'X')).toBe(true);
+  });
+});
