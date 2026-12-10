@@ -1,0 +1,26 @@
+{
+  "kind": "pin",
+  "id": "2026-12-10-pin-68380",
+  "issue": 942,
+  "beer": {
+    "id": 68380,
+    "brewery": "Kumburak Brewery",
+    "name": "Jasny",
+    "abv": 5.3
+  },
+  "links": [
+    {
+      "ontapRef": "Jasny",
+      "breweryRef": "Kumburak Brewery"
+    }
+  ],
+  "target": {
+    "bid": 76021,
+    "brewery": "Pivovar Nová Paka",
+    "name": "Novopacké pivo 12° Kumburák"
+  },
+  "outcome": {
+    "kind": "merged",
+    "canonicalId": 34324
+  }
+}
