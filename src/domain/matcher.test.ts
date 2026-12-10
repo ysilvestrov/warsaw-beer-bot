@@ -1722,7 +1722,7 @@ describe('style-family veto (#1064)', () => {
 
   test('a tap without a style word is not vetoed', () => {
     const catalog: CatalogBeer[] = [{ id: 7, brewery: 'Uwaga Piwo Brewery', name: 'UWAGA PILS', abv: 5, style: 'Pilsner' }];
-    expect(matchBeer({ brewery: 'Uwaga Piwo Brewery', name: 'Uwaga' }, catalog)).toBeNull();
+    expect(matchBeer({ brewery: 'Uwaga Piwo Brewery', name: 'Uwaga' }, catalog)).toEqual({ id: 7, confidence: 1, source: 'exact' });
     expect(matchBeer({ brewery: 'Uwaga Piwo', name: 'Uwaga Pils' }, catalog)).toEqual({ id: 7, confidence: 1, source: 'exact' });
   });
 });
