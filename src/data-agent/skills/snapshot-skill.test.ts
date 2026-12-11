@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { chmodSync, createWriteStream, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, createWriteStream, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -413,22 +413,52 @@ describe('directory scans skip entries that are not regular files', () => {
     expect(findReusableSnapshot(stateDir, Date.now(), 60_000)?.id).toBe(made.id);
   });
 
-  // #1077: mtimeMs carries sub-millisecond digits while the clock gives whole milliseconds, so a
-  // snapshot written in the same millisecond as the reuse check looked dated in the future.
+  // #1077: the file's mtime carries sub-millisecond digits while the clock gives whole
+  // milliseconds, so a snapshot written in the same millisecond as the reuse check looked dated in
+  // the future. Each test pins the timestamp utimes really wrote, in exact nanoseconds.
+  const onDisk = (path: string) => {
+    const ns = statSync(path, { bigint: true }).mtimeNs;
+    return { ms: Number(ns / 1_000_000n), subMsNs: Number(ns % 1_000_000n) };
+  };
+
   test('reuse answers with a snapshot written later within the same millisecond as now', async () => {
     const { openSource, stateDir } = setup();
     const made = await createSnapshotFile(openSource, stateDir);
     utimesSync(made.path, (NOW + 0.5) / 1000, (NOW + 0.5) / 1000);
-    const mtimeMs = statSync(made.path).mtimeMs;
-    expect({ sameMs: Math.floor(mtimeMs) === NOW, fractional: mtimeMs !== NOW, id: findReusableSnapshot(stateDir, NOW, 60_000)?.id })
-      .toEqual({ sameMs: true, fractional: true, id: made.id });
+    expect({ onDisk: onDisk(made.path), id: findReusableSnapshot(stateDir, NOW, 60_000)?.id })
+      .toEqual({ onDisk: { ms: NOW, subMsNs: 499_963 }, id: made.id });
   });
 
-  test('reuse still refuses a snapshot dated a whole millisecond after now', async () => {
+  test('reuse answers with a snapshot in the last nanoseconds of now, which float mtimeMs rounds up to the next millisecond', async () => {
     const { openSource, stateDir } = setup();
     const made = await createSnapshotFile(openSource, stateDir);
     utimesSync(made.path, (NOW + 1) / 1000, (NOW + 1) / 1000);
-    expect(findReusableSnapshot(stateDir, NOW, 60_000)).toBeNull();
+    expect({ onDisk: onDisk(made.path), floatMs: statSync(made.path).mtimeMs, id: findReusableSnapshot(stateDir, NOW, 60_000)?.id })
+      .toEqual({ onDisk: { ms: NOW, subMsNs: 999_927 }, floatMs: NOW + 1, id: made.id });
+  });
+
+  test('reuse still refuses a snapshot dated in the millisecond after now', async () => {
+    const { openSource, stateDir } = setup();
+    const made = await createSnapshotFile(openSource, stateDir);
+    utimesSync(made.path, (NOW + 1.5) / 1000, (NOW + 1.5) / 1000);
+    expect({ onDisk: onDisk(made.path).ms, reused: findReusableSnapshot(stateDir, NOW, 60_000) })
+      .toEqual({ onDisk: NOW + 1, reused: null });
+  });
+
+  // Whole-millisecond age makes two files of one millisecond equally old; the newest is still the
+  // later mtime, never directory order. Both name orders run, so a pick by readdir order fails one.
+  test.each([['a', 'b'], ['b', 'a']])('within one millisecond the later file without metadata (%s) wins over the earlier valid one: a build, no fallback', async (later, earlier) => {
+    const { openSource, stateDir } = setup();
+    const made = await createSnapshotFile(openSource, stateDir);
+    const dir = join(stateDir, 'snapshots');
+    copyFileSync(made.path, join(dir, `${earlier}.db.gz`));
+    copyFileSync(join(dir, `${made.id}.json`), join(dir, `${earlier}.json`));
+    writeFileSync(join(dir, `${later}.db.gz`), 'no metadata');
+    unlinkSync(made.path);
+    utimesSync(join(dir, `${earlier}.db.gz`), (NOW - 10 + 0.1) / 1000, (NOW - 10 + 0.1) / 1000);
+    utimesSync(join(dir, `${later}.db.gz`), (NOW - 10 + 0.8) / 1000, (NOW - 10 + 0.8) / 1000);
+    expect({ earlier: onDisk(join(dir, `${earlier}.db.gz`)).ms, later: onDisk(join(dir, `${later}.db.gz`)).ms, reused: findReusableSnapshot(stateDir, NOW, 60_000) })
+      .toEqual({ earlier: NOW - 10, later: NOW - 10, reused: null });
   });
 
   test('reuse refuses a gzip whose size differs from the stored metadata', async () => {

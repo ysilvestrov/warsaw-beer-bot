@@ -60,18 +60,19 @@ export const SNAPSHOT_DOWNLOAD_WINDOW_MS = 15 * 60 * 1000;
 export const SNAPSHOT_YOUNG_EXTRA = 7;
 
 /** Finished-gzip candidates: only regular files (lstat); a link or directory is skipped, and so is an entry that vanished between readdir and lstat (ENOENT). Any other lstat error propagates. */
-function gzipEntries(dir: string): { name: string; mtimeMs: number; size: number }[] {
-  const out: { name: string; mtimeMs: number; size: number }[] = [];
+function gzipEntries(dir: string): { name: string; mtimeMs: number; mtimeNs: bigint; size: number }[] {
+  const out: { name: string; mtimeMs: number; mtimeNs: bigint; size: number }[] = [];
   for (const name of readdirSync(dir)) {
     if (!name.endsWith(GZ_SUFFIX)) continue;
     let st;
     try {
-      st = lstatSync(join(dir, name));
+      st = lstatSync(join(dir, name), { bigint: true });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
       throw err;
     }
-    if (st.isFile()) out.push({ name, mtimeMs: st.mtimeMs, size: st.size });
+    // mtimeNs is exact; mtimeMs keeps microseconds, enough for retention's ordering and windows.
+    if (st.isFile()) out.push({ name, mtimeMs: Number(st.mtimeNs / 1000n) / 1000, mtimeNs: st.mtimeNs, size: Number(st.size) });
   }
   return out;
 }
@@ -138,21 +139,30 @@ function readMetadata(dir: string, id: string): SnapshotMetadata | null {
   }
 }
 
+/** Whole milliseconds of a nanosecond timestamp, rounded down (also before 1970). */
+function wholeMs(ns: bigint): number {
+  const ms = ns / 1_000_000n;
+  return Number(ns % 1_000_000n < 0n ? ms - 1n : ms);
+}
+
 /**
  * The newest finished snapshot (by mtime, as retention orders them) when it is younger than
  * `windowMs` and has valid metadata, or null. Age exactly equal to the window is too old; a file dated in the
  * future (a clock step) is not trusted either. Nothing is touched: the mtime a reuse leaves alone
  * is what stops polling from keeping a snapshot alive forever. Age is measured at the clock's
- * precision: mtimeMs carries sub-millisecond digits that `nowMs` (whole milliseconds) lacks, so a
- * file written within the same millisecond would otherwise look dated in the future (#1077).
+ * precision, in whole milliseconds of the exact mtimeNs: the file's sub-millisecond digits, which
+ * `nowMs` lacks, would otherwise date a file written within the same millisecond in the future,
+ * and so would float64 `mtimeMs`, which rounds the last ~122 ns of a millisecond up to the next
+ * one (#1077). The newest is still picked by the full mtimeNs, equal ones by name.
  */
 export function findReusableSnapshot(stateDir: string, nowMs: number, windowMs: number): (SnapshotMetadata & { id: string }) | null {
   const dir = dirOf(stateDir);
   if (windowMs <= 0 || !existsSync(dir)) return null;
   const [newest] = gzipEntries(dir)
-    .map(({ name, mtimeMs, size }) => ({ name, size, age: nowMs - Math.floor(mtimeMs) }))
+    .map(({ name, mtimeNs, size }) => ({ name, size, mtimeNs, age: nowMs - wholeMs(mtimeNs) }))
     .filter((f) => f.age >= 0)
-    .sort((a, b) => a.age - b.age);
+    .sort((a, b) => (b.mtimeNs > a.mtimeNs ? 1 : b.mtimeNs < a.mtimeNs ? -1
+      : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   // Only the newest is considered: one that is too old, or has no valid metadata, means a build,
   // never a fallback to an older file.
   if (newest === undefined || newest.age >= windowMs) return null;
