@@ -300,7 +300,7 @@ test.each([
   'Один PR з рішеннями на прогін, не більше п\'яти рішень у PR',
   'Пункт діє й тоді, коли на issue стоїть `agent:needs-human`',
   // #1078: after decisions the issue is closed by the agent itself, but never next to a stopped decision.
-  'жодне рішення цього PR не скінчилося зупинкою (гілка (в) кроку 5 у цьому прогоні не настає)',
+  'жодне рішення цього PR не скінчилося зупинкою — ні в цьому прогоні, ні в звіті цього PR (крок 6)',
   'issue, яке ти вже закривав і хтось відкрив знову, вдруге не закриваєш, навіть шляхом рішень',
   'Мердж дозволяє цей пін щоразу, коли стан збігається з файлом; щоб відкликати — видали файл окремим PR.',
   'не закриваєш PR — PR закриває лише власник',
@@ -994,7 +994,28 @@ test('closing an issue is allowed only in sections 11, 10а step 7, 4 step 7 and
 test('a closing without an own fix keeps the closing header, and a reopened issue stops in section 4', () => {
   expect([
     flat.includes('**Коментар закриття, варіант «без власного фіксу»** (в issue; розділ 10а, крок 7, і розділ 4, крок 7): той самий заголовок `**triage-fixer: закриття**`'),
-    flat.includes('Серед них є власний коментар `**triage-fixer: закриття**` (розділ 9: лише записи агента), а issue відкрите — зупинка «issue відкрито знову після закриття агентом»'),
+    flat.includes('**Перед кроком 1 — чи не закривав ти це issue.**'),
     flat.includes('пункт 3 теж проходить ці кроки, але з `agent:in-progress` і, можливо, гілкою фіксу — для нього завжди зупинка'),
   ]).toEqual([true, true, true]);
+});
+
+// #1078: the reopen check before section 4 step 1 counts only the agent's own records, and tells a
+// reopen already reported from a new one, so an owner who removed agent:needs-human gets no second stop.
+const reopenJq = /jq -rs --arg login "\$AGENT_LOGIN" --arg app "\$AGENT_APP" '(add \/\/ \[\] \| [^']+)'/.exec(instruction)![1];
+const own = { user: { login: 'ysilvestrov' }, author_association: 'OWNER', performed_via_github_app: { slug: 'claude' } };
+const closing = { ...own, body: '**triage-fixer: закриття**\n\nЧим вирішено: рішеннями PR #1062' };
+const reopenStop = { ...own, body: '**triage-fixer: зупинка**\r\n\nЧому зупинка: issue відкрито знову після закриття агентом.' };
+
+test.each([
+  ['no comments', [[]], 'none\n'],
+  ['an own closing comment', [[closing]], 'reopened\n'],
+  ['an own closing comment on the second page', [[], [closing]], 'reopened\n'],
+  ['a closing and the reopen stop already written', [[closing], [reopenStop]], 'reported\n'],
+  ['the owner quoting the closing header by hand', [[{ ...closing, performed_via_github_app: null }]], 'none\n'],
+  ['another account with the header', [[{ ...closing, user: { login: 'someone' } }]], 'none\n'],
+  ['a header quoted after other text', [[{ ...own, body: 'див. **triage-fixer: закриття**' }]], 'none\n'],
+  ['the reopen stop with no closing comment', [[reopenStop]], 'none\n'],
+])('the reopen check on %s prints its state', (_name, pages, out) => {
+  const r = spawnSync('jq', ['-rs', '--arg', 'login', 'ysilvestrov', '--arg', 'app', 'claude', reopenJq], { input: pages.map((p) => JSON.stringify(p)).join('\n'), encoding: 'utf8' });
+  expect([r.status, r.stdout]).toEqual([0, out]);
 });
