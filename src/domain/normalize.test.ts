@@ -713,6 +713,14 @@ describe('<N>Y anniversary token expansion (#953)', () => {
     expect(normalizeName('1.5y')).toBe('5y');
     expect(normalizeName('10y.5')).toBe('10y');
     expect(normalizeName('10yo')).toBe('10yo');
+    expect(normalizeName('Café10Y')).toBe('cafe10y');
+    expect(normalizeName('Cafe\u030110Y')).toBe('cafe10y');
+  });
+
+  test('expands <N>Y after non-decimal comma/period separators', () => {
+    expect(normalizeName('Recovery,10Y')).toBe('recovery years');
+    expect(normalizeName('Recovery,10 Years')).toBe('recovery years');
+    expect(normalizeName('Recovery.10Y')).toBe('recovery years');
   });
 
   test('leaves cleanSearchQuery unchanged for <N>Y inputs', () => {

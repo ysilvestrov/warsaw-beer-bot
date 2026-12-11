@@ -60,7 +60,7 @@ const MARKER_BEFORE = /(?:#|\b(?:no|nr|vol|batch|edition|part)\.?)\s*$/i;
 const HASH_MARKER_BEFORE = /(?:#|\b(?:no|nr)\.?)\s*$/i;
 const YEAR = /^(?:19|20)\d{2}$/;
 const VERSION = /^\d+\.0$/;
-const ANNIVERSARY_YEAR = /(?<![\p{L}\p{N}.,])([1-9]\d?)\s*(?:years?|y)(?![\p{L}\p{N}]|[.,]\p{N})/giu;
+const ANNIVERSARY_YEAR = /(?<![\p{L}\p{N}\p{M}]|\p{N}[.,])([1-9]\d?)\s*(?:years?|y)(?![\p{L}\p{N}\p{M}]|[.,]\p{N})/giu;
 // Measured range for an unmarked grade-like integer. Deliberately NOT czech-grade.ts GRADE_MIN/MAX (7–20):
 // that range reads a grade once a name is known to be Czech; here any unmarked integer qualifies, and
 // 15–20 are mostly series numbers (`Juicy Trap 19`).

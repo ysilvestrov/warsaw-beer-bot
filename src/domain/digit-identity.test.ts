@@ -669,6 +669,8 @@ describe('#953 anniversary <N>Y tokens', () => {
     ['10Y Recovery 40°', '12 Years: Recovery', 'different'],
     ['3Y Anniversary', '5 Years: Anniversary', 'different'],
     ['3Y Recovery 5°', '5 Years: Recovery 3°', 'different'],
+    ['Recovery,3 Years 5°', 'Recovery,5 Years 3°', 'different'],
+    ['Recovery,10Y', 'Recovery,10 Years', 'same'],
     ['10Y Recovery', 'Recovery 12°', 'different'],
     ['10Y Recovery', 'Recovery 10°', 'same'],
     ['10Y Recovery', 'Recovery', 'same'],
@@ -683,6 +685,7 @@ describe('#953 anniversary <N>Y tokens', () => {
     ['2024y', [], [], []],
     ['0Y', [], [], []],
     ['10yo', [], [], []],
+    ['Cafe\u030110Y', [], [], []],
   ])('boundary %s does not set anniversaryYears', (name, numbers, soft, versions) => {
     const read = readNameDigits(name);
     expect(read.anniversaryYears).toBeUndefined();
