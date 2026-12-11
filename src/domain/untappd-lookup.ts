@@ -104,10 +104,11 @@ function numberedSeriesHead(name: string, brewery: string): string | null {
 // non-alcoholic descriptor or ABV <= 0.7 must never match an alcoholic candidate (>= 2.0%)
 // and vice versa. Lookbehind (?<![\d.,]) prevents decimal strengths like "5.0%" matching "0%".
 const NON_ALCOHOLIC_REGEX =
-  /(?:\b(?:bezalkoholow\w*|non[- ]?alcoholic|alkofrei|alkoholfrei|nealko|0[,.]0|zero)\b|(?<![\d.,])0(?:[,.]0+)?%)/i;
-// Candidate names with unknown ABV must not treat bare "zero" (e.g. "Zero Gravity Conehead", #484) as non-alcoholic.
+  /(?:\b(?:bezalkoholow\w*|non[- ]?alcoholic|alkofrei|alkoholfrei|nealko|zero)\b|(?<![\d.,])0(?:[,.]0+)?\s*%|(?<![\d.,])0[,.]0(?![\d.,]))/i;
+// Candidate names with unknown ABV must not treat bare "zero" (e.g. "Zero Gravity Conehead", #484)
+// as non-alcoholic, while still matching "0 %"/"0.0".
 const NON_ALCOHOLIC_CANDIDATE_NAME_REGEX =
-  /(?:\b(?:bezalkoholow\w*|non[- ]?alcoholic|alkofrei|alkoholfrei|nealko)\b|(?<![\d.,])0(?:[,.]0+)?%)/i;
+  /(?:\b(?:bezalkoholow\w*|non[- ]?alcoholic|alkofrei|alkoholfrei|nealko)\b|(?<![\d.,])0(?:[,.]0+)?\s*%|(?<![\d.,])0[,.]0(?![\d.,]))/i;
 
 function isAlcoholClassMismatch(inputAbv: number | null | undefined, rawName: string, cand: SearchResult): boolean {
   const isInputNonAlco = (inputAbv != null && Number.isFinite(inputAbv) && inputAbv <= 0.7) || NON_ALCOHOLIC_REGEX.test(rawName);
@@ -462,6 +463,16 @@ export function hasLongSharedToken(a: string[], b: string[]): boolean {
 }
 
 const CIDER_CATEGORY_TOKENS = new Set(['cydr', 'cider']);
+const CIDER_STYLE_REGEX = /\bcider\b|\bcydr\b/i;
+const CIDER_PRODUCER_REGEX = /\b(?:cider|cydr|cydrownia)\b/i;
+
+function isCiderCandidate(cand: SearchResult, inputStyle?: string | null, inputBrewery?: string): boolean {
+  if (cand.style && cand.style.trim() !== '') {
+    return CIDER_STYLE_REGEX.test(cand.style);
+  }
+  if (inputStyle && CIDER_STYLE_REGEX.test(inputStyle)) return true;
+  return CIDER_PRODUCER_REGEX.test(cand.brewery_name) || (inputBrewery != null && CIDER_PRODUCER_REGEX.test(inputBrewery));
+}
 
 function stripCiderCategory(norm: string): string | null {
   const tokens = norm.split(' ').filter(Boolean);
@@ -851,7 +862,18 @@ export async function lookupBeer(
     // `different` never; `number-fallback` (a number only Untappd writes) only when no better tier of its series —
     // otherwise the search could pick `Juicy Trap #20` where the matcher takes `Juicy Trap`, and merge memory
     // would keep the search's choice. The unfiltered list stays in seenCandidates as triage evidence.
-    const judged = unfiltered.map((result) => ({
+    const alcoholSafe: SearchResult[] = [];
+    let strictHadAlcoholMismatch = false;
+    for (const result of unfiltered) {
+      if (isAlcoholClassMismatch(abv, identityName, result)) {
+        if (breweryAliasesMatch(breweryAliases(result.brewery_name), inputBreweryAliases)) {
+          strictHadAlcoholMismatch = true;
+        }
+        continue;
+      }
+      alcoholSafe.push(result);
+    }
+    const judged = alcoholSafe.map((result) => ({
       result, identity: digitIdentity(inputDigits, readNameDigits(result.beer_name), {
         input: inputContext,
         candidate: { name: result.beer_name, style: result.style, brewery: result.brewery_name },
@@ -882,7 +904,6 @@ export async function lookupBeer(
       .filter((j) => styleGate.keep(j.result.beer_name, j.result.brewery_name));
     const results = styleKept
       .filter((j) => !styleGate.vetoed || styleGate.confirms(j.result.beer_name, j.result.brewery_name))
-      .filter((j) => !isAlcoholClassMismatch(abv, identityName, j.result))
       .map((j) => j.result);
     const isCollabSideBrewery = (side: string, candBrewery: string[]): boolean => {
       const sideNorm = normalizeBrewery(side);
@@ -1070,7 +1091,13 @@ export async function lookupBeer(
             if (targetName.exactOnly) return [];
             const score =
               (identityAllowsApprox(targetName, candIdent(result), abv, result.abv)
-                ? nearNameScore(targetName.value, result, strictPool.length === 1, confirmedAliases, true)
+                ? nearNameScore(
+                    targetName.value,
+                    result,
+                    strictPool.length === 1 && !strictHadAlcoholMismatch,
+                    confirmedAliases,
+                    isCiderCandidate(result, args.style, brewery),
+                  )
                 : null) ??
               (!isDescriptorAbvMismatch(abv, result.abv)
                 ? swappedBrandNameScore(targetName.value, inputBreweryAliases, result)
