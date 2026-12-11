@@ -311,6 +311,8 @@ function minus(xs: readonly string[], ys: readonly string[]): string[] {
 // A soft number on one side against a grade on the other, when the soft side is the only one carrying a
 // number and it disagrees with the grade: `KONRAD 12°` vs `Konrad Svetlé Výčepní 10`.
 function softContradictsGrade(x: NameDigits, y: NameDigits): boolean {
+  // #896: a soft number the other side spells as a roman numeral is that side's number, not a contradiction.
+  if (minus(x.soft, y.romans ?? []).length === 0) return false;
   return (
     x.soft.length > 0 &&
     y.soft.length === 0 &&
@@ -393,7 +395,10 @@ export function digitIdentity(
   ];
   if (hasCandidateOnly && inputOwnUnmatched.length > 0) return 'different';
   // 2. Grades and soft numbers never split on their own — except where they are the only number carrier.
-  if (input.soft.length > 0 && candidate.soft.length > 0 && input.soft.join(' ') !== candidate.soft.join(' ')) {
+  //    #896: a soft number the other side spells as a roman numeral is paired off before the comparison.
+  const inputSoftLeft = minus(input.soft, candidateRomans);
+  const candidateSoftLeft = minus(candidate.soft, inputRomans);
+  if (inputSoftLeft.length > 0 && candidateSoftLeft.length > 0 && inputSoftLeft.join(' ') !== candidateSoftLeft.join(' ')) {
     return 'different';
   }
   if (softContradictsGrade(input, candidate) || softContradictsGrade(candidate, input)) return 'different';

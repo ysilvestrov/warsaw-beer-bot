@@ -618,6 +618,18 @@ describe('#896 roman series numerals', () => {
     expect(identity('Beer 9', 'Beer #3')).toBe('different');
   });
 
+  test('a soft number covered by the other side\'s roman does not split by the soft-number rule', () => {
+    expect(identity('Saga 8 IX', 'Saga VIII 9')).toBe('same');
+    expect(identity('Beer 9 10', 'Beer IX 10')).toBe('same');
+    expect(identity('Saga 8 11', 'Saga VIII 10')).toBe('different');
+  });
+
+  test('a soft number covered by the other side\'s roman does not contradict its grade', () => {
+    expect(identity('Saga 9 12°', 'Saga IX 12°')).toBe('same');
+    expect(identity('Saga IX 12°', 'Saga 9 12°')).toBe('same');
+    expect(identity('Saga 9 12°', 'Saga III 12°')).toBe('different');
+  });
+
   test('orphan peers: Turbo%2 and TURBO% II are one orphan, Turbo%2 and Turbo% are not', () => {
     expect(digitsCompatibleAsPeers('Turbo%2', 'TURBO% II')).toBe(true);
     expect(digitsCompatibleAsPeers('Turbo%2', 'Turbo%')).toBe(false);
