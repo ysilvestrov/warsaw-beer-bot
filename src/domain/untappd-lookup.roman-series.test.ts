@@ -33,8 +33,10 @@ describe('#896 Turbo%2 → TURBO% II', () => {
   });
 
   test('without the second series in the pool the first is not taken', async () => {
+    // The fixed query reaches the pool; the digit filter still refuses `Turbo%` (no number) for `Turbo%2`.
     const search = scriptedSearch({ 'BIRBANT Turbo%': TURBO_POOL.filter((c) => c.bid !== 6289402) });
     const out = await lookupBeer({ brewery: 'BIRBANT Brewery', name: 'Turbo%2', abv: 0.5, search });
     expect(out.kind).toBe('not_found');
+    expect(search.queries).toEqual(['BIRBANT Turbo%']);
   });
 });
