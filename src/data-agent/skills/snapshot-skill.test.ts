@@ -445,6 +445,22 @@ describe('directory scans skip entries that are not regular files', () => {
       .toEqual({ onDisk: NOW + 1, reused: null });
   });
 
+  // Reading the exact mtimeNs must not coarsen what retention sees: two files a few hundred
+  // nanoseconds apart within one microsecond are still ordered by time, not by name.
+  test('retention keeps the later of two files within one microsecond, whatever their names', () => {
+    const { stateDir } = setup();
+    const dir = join(stateDir, 'snapshots');
+    mkdirSync(dir, { recursive: true });
+    const base = NOW - 2 * HOUR;
+    writeFileSync(join(dir, 'a.db.gz'), 'x');
+    writeFileSync(join(dir, 'z.db.gz'), 'x');
+    utimesSync(join(dir, 'a.db.gz'), (base + 0.0002) / 1000, (base + 0.0002) / 1000);
+    utimesSync(join(dir, 'z.db.gz'), (base + 0.0007) / 1000, (base + 0.0007) / 1000);
+    const ns = (name: string) => Number(statSync(join(dir, name), { bigint: true }).mtimeNs - BigInt(base) * 1_000_000n);
+    expect({ a: ns('a.db.gz'), z: ns('z.db.gz'), removed: retainSnapshots(stateDir, NOW, 1) })
+      .toEqual({ a: 238, z: 715, removed: ['a.db.gz'] });
+  });
+
   // Whole-millisecond age makes two files of one millisecond equally old; the newest is still the
   // later mtime, never directory order. Both name orders run, so a pick by readdir order fails one.
   test.each([['a', 'b'], ['b', 'a']])('within one millisecond the later file without metadata (%s) wins over the earlier valid one: a build, no fallback', async (later, earlier) => {

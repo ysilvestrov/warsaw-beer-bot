@@ -59,6 +59,13 @@ export const SNAPSHOT_DOWNLOAD_WINDOW_MS = 15 * 60 * 1000;
 /** How many young files may be kept beyond the count; a caller building in a loop meets this bound. */
 export const SNAPSHOT_YOUNG_EXTRA = 7;
 
+/** A plain (non-bigint) lstat's mtimeMs from the exact nanoseconds: whole seconds and the rest. */
+function plainMtimeMs(ns: bigint): number {
+  const sec = ns / 1_000_000_000n;
+  const rest = ns % 1_000_000_000n;
+  return rest < 0n ? Number(sec - 1n) * 1e3 + Number(rest + 1_000_000_000n) / 1e6 : Number(sec) * 1e3 + Number(rest) / 1e6;
+}
+
 /** Finished-gzip candidates: only regular files (lstat); a link or directory is skipped, and so is an entry that vanished between readdir and lstat (ENOENT). Any other lstat error propagates. */
 function gzipEntries(dir: string): { name: string; mtimeMs: number; mtimeNs: bigint; size: number }[] {
   const out: { name: string; mtimeMs: number; mtimeNs: bigint; size: number }[] = [];
@@ -71,8 +78,9 @@ function gzipEntries(dir: string): { name: string; mtimeMs: number; mtimeNs: big
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
       throw err;
     }
-    // mtimeNs is exact; mtimeMs keeps microseconds, enough for retention's ordering and windows.
-    if (st.isFile()) out.push({ name, mtimeMs: Number(st.mtimeNs / 1000n) / 1000, mtimeNs: st.mtimeNs, size: Number(st.size) });
+    // mtimeNs is exact, for reuse. mtimeMs is computed the way Node computes a plain lstat's
+    // mtimeMs (seconds * 1e3 + nanoseconds / 1e6), so retention orders and windows exactly as before.
+    if (st.isFile()) out.push({ name, mtimeMs: plainMtimeMs(st.mtimeNs), mtimeNs: st.mtimeNs, size: Number(st.size) });
   }
   return out;
 }
