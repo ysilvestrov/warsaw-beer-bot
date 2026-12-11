@@ -1742,3 +1742,27 @@ describe('style-family veto (#1064)', () => {
     expect(matchBeer({ brewery: 'Uwaga Piwo', name: 'Uwaga Pils' }, catalog)).toEqual({ id: 7, confidence: 1, source: 'exact' });
   });
 });
+
+describe('#953 abbreviated <N>Y anniversary tokens in matchPrepared', () => {
+  test('matches 10Y Recovery 40° to 10 Years: Recovery and rejects 12 Years: Recovery', () => {
+    const catalog10: CatalogBeer[] = [
+      { id: 6728577, brewery: 'Moersleutel Craft Brewery', name: '10 Years: Recovery', abv: 14.0, style: 'Stout - Imperial / Double' },
+    ];
+    expect(matchBeer({ brewery: 'Moersleutel Brewery', name: '10Y Recovery 40°', abv: 14.0 }, catalog10))
+      .toEqual({ id: 6728577, confidence: 1, source: 'exact' });
+
+    const catalog12: CatalogBeer[] = [
+      { id: 9999999, brewery: 'Moersleutel Craft Brewery', name: '12 Years: Recovery', abv: 14.0, style: 'Stout - Imperial / Double' },
+    ];
+    expect(matchBeer({ brewery: 'Moersleutel Brewery', name: '10Y Recovery 40°', abv: 14.0 }, catalog12))
+      .toBeNull();
+  });
+
+  test('rejects cross-grade year overlap (3Y Recovery 5° vs 5 Years: Recovery 3°)', () => {
+    const catalog: CatalogBeer[] = [
+      { id: 8888888, brewery: 'Moersleutel Craft Brewery', name: '5 Years: Recovery 3°', abv: 10.0 },
+    ];
+    expect(matchBeer({ brewery: 'Moersleutel Brewery', name: '3Y Recovery 5°', abv: 10.0 }, catalog))
+      .toBeNull();
+  });
+});

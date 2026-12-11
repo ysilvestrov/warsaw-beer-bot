@@ -4954,3 +4954,47 @@ describe('#927 trailing Ale/Fruit Ale suffix rescue', () => {
     expect(out.kind).toBe('not_found');
   });
 });
+
+describe('#953 abbreviated <N>Y anniversary tokens', () => {
+  test('matches 10Y Recovery 40° to 10 Years: Recovery (bid 6728577)', async () => {
+    const search = fakeSearch(() => [
+      {
+        bid: 6728577,
+        beer_name: '10 Years: Recovery',
+        brewery_name: 'Moersleutel Craft Brewery',
+        style: 'Stout - Imperial / Double',
+        abv: 14,
+        global_rating: 4.15,
+        rating_count: 3403,
+      },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Moersleutel Brewery',
+      name: '10Y Recovery 40°',
+      abv: 14.0,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 6728577 } });
+  });
+
+  test('rejects mismatched anniversary year (10Y vs 12 Years) at matching ABV', async () => {
+    const search = fakeSearch(() => [
+      {
+        bid: 6728577,
+        beer_name: '12 Years: Recovery',
+        brewery_name: 'Moersleutel Craft Brewery',
+        style: 'Stout - Imperial / Double',
+        abv: 14,
+        global_rating: 4.15,
+        rating_count: 3403,
+      },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Moersleutel Brewery',
+      name: '10Y Recovery 40°',
+      abv: 14.0,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+});
