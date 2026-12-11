@@ -311,14 +311,25 @@ function minus(xs: readonly string[], ys: readonly string[]): string[] {
 // A soft number on one side against a grade on the other, when the soft side is the only one carrying a
 // number and it disagrees with the grade: `KONRAD 12°` vs `Konrad Svetlé Výčepní 10`.
 function softContradictsGrade(x: NameDigits, y: NameDigits): boolean {
-  // #896: a soft number the other side spells as a roman numeral is that side's number, not a contradiction.
-  if (minus(x.soft, y.romans ?? []).length === 0) return false;
+  // #896: both sides are read after the romans pair off, so a paired soft number neither contradicts nor
+  // satisfies the grade (`Saga VIII 9` vs `Saga 8 12°`).
+  const xSoft = softLeftAfterRomans(x, y);
+  const ySoft = softLeftAfterRomans(y, x);
   return (
-    x.soft.length > 0 &&
-    y.soft.length === 0 &&
+    xSoft.length > 0 &&
+    ySoft.length === 0 &&
     y.grades.length > 0 &&
-    !x.soft.some((n) => y.grades.includes(n))
+    !xSoft.some((n) => y.grades.includes(n))
   );
+}
+
+// #896: the soft numbers of `x` left once `y`'s romans pair off. A soft number already paired with `y`'s own
+// arabic soft number stays with it, so a roman covers only the rest (`Saga 8 10` ↔ `Saga VIII 8 10`). Without
+// romans this is `x.soft` unchanged.
+function softLeftAfterRomans(x: NameDigits, y: NameDigits): string[] {
+  const unpaired = minus(x.soft, y.soft);
+  const covered = minus(unpaired, minus(unpaired, y.romans ?? []));
+  return minus(x.soft, covered);
 }
 
 function hasCzechLagerStyle(style: string | null | undefined): boolean {
@@ -396,8 +407,8 @@ export function digitIdentity(
   if (hasCandidateOnly && inputOwnUnmatched.length > 0) return 'different';
   // 2. Grades and soft numbers never split on their own — except where they are the only number carrier.
   //    #896: a soft number the other side spells as a roman numeral is paired off before the comparison.
-  const inputSoftLeft = minus(input.soft, candidateRomans);
-  const candidateSoftLeft = minus(candidate.soft, inputRomans);
+  const inputSoftLeft = softLeftAfterRomans(input, candidate);
+  const candidateSoftLeft = softLeftAfterRomans(candidate, input);
   if (inputSoftLeft.length > 0 && candidateSoftLeft.length > 0 && inputSoftLeft.join(' ') !== candidateSoftLeft.join(' ')) {
     return 'different';
   }

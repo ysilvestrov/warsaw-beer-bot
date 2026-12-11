@@ -624,6 +624,18 @@ describe('#896 roman series numerals', () => {
     expect(identity('Saga 8 11', 'Saga VIII 10')).toBe('different');
   });
 
+  test('a soft number already paired with the other side\'s arabic soft number is not paired again by its roman', () => {
+    expect(identity('Saga 8 10', 'Saga VIII 8 10')).toBe('same');
+    expect(identity('Saga VIII 8 10', 'Saga 8 10')).toBe('same');
+  });
+
+  test('the grade rule sees only the soft numbers the other side\'s roman leaves unpaired', () => {
+    expect(identity('Saga VIII 9', 'Saga 8 12°')).toBe('different');
+    expect(identity('Saga 8 12°', 'Saga VIII 9')).toBe('different');
+    expect(identity('Saga IX 8 10', 'Saga VIII 9 8°')).toBe('different');
+    expect(identity('Saga VIII 9 8°', 'Saga IX 8 10')).toBe('different');
+  });
+
   test('a soft number covered by the other side\'s roman does not contradict its grade', () => {
     expect(identity('Saga 9 12°', 'Saga IX 12°')).toBe('same');
     expect(identity('Saga IX 12°', 'Saga 9 12°')).toBe('same');
