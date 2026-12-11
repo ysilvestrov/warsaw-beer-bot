@@ -693,3 +693,29 @@ describe('#896 glued %<digit> in the query', () => {
     expect(normalizeName('Turbo%2')).toBe('turbo');
   });
 });
+
+describe('<N>Y anniversary token expansion (#953)', () => {
+  test('expands 1..99 Y tokens identically to Years in normalizeName', () => {
+    expect(normalizeName('10Y Recovery 40°')).toBe('years recovery');
+    expect(normalizeName('10 Years: Recovery')).toBe('years recovery');
+    expect(normalizeName('(10Y) Recovery')).toBe('years recovery');
+    expect(normalizeName('3Y Anniversary Beer')).toBe('years anniversary beer');
+    expect(normalizeName('1Y')).toBe('years');
+    expect(normalizeName('99Y')).toBe('years');
+  });
+
+  test('leaves boundary tokens untouched in normalizeName', () => {
+    expect(normalizeName('0Y')).toBe('0y');
+    expect(normalizeName('05Y')).toBe('05y');
+    expect(normalizeName('100Y')).toBe('100y');
+    expect(normalizeName('2024Y')).toBe('2024y');
+    expect(normalizeName('WFP10Y')).toBe('wfp10y');
+    expect(normalizeName('1.5y')).toBe('5y');
+    expect(normalizeName('10y.5')).toBe('10y');
+    expect(normalizeName('10yo')).toBe('10yo');
+  });
+
+  test('leaves cleanSearchQuery unchanged for <N>Y inputs', () => {
+    expect(cleanSearchQuery('Moersleutel Brewery', '10Y Recovery 40°')).toBe('Moersleutel 10Y Recovery');
+  });
+});

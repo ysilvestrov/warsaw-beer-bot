@@ -173,8 +173,17 @@ export function stripLegalForm(s: string): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
+// #953: Expand abbreviated anniversary year token `<N>Y` (1..99) to `<N> years` so
+// shop labels like `10Y Recovery 40°` match Untappd's `10 Years: Recovery` in both
+// `normalizeName` and `digitIdentity` without altering `cleanSearchQuery`.
+const ANNIVERSARY_YEAR_ABBREV = /(?<![\p{L}\p{N}.,])([1-9]\d?)y(?![\p{L}\p{N}]|[.,]\p{N})/giu;
+
+export function expandAnniversaryYearAbbrev(s: string): string {
+  return s.replace(ANNIVERSARY_YEAR_ABBREV, ' $1 years ');
+}
+
 export function normalizeName(s: string): string {
-  const tokens = baseNormalize(preserveDecimalIdentifiers(stripSearchNoise(s)))
+  const tokens = baseNormalize(expandAnniversaryYearAbbrev(preserveDecimalIdentifiers(stripSearchNoise(s))))
     .split(' ')
     .filter((t) => t && !STYLE_WORDS.has(t) && !SPEC_LABEL_WORDS.has(t) && !isNumericNoise(t));
   return tokens.join(' ');
