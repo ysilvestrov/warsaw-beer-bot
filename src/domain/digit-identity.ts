@@ -33,6 +33,8 @@ export interface NameDigits {
   hops?: string[];
   tapCodes?: string[];
   hardCodes?: string[];
+  /** #896: Roman series numerals II–IX (`TURBO% II` → `2`). They only cover a number of the other side. */
+  romans?: string[];
 }
 
 // `same` > `year-fallback` > `number-fallback` > `different`. The two fallbacks are "acceptable when nothing better
@@ -61,6 +63,10 @@ const VERSION = /^\d+\.0$/;
 // 15–20 are mostly series numbers (`Juicy Trap 19`).
 const SOFT_MIN = 8;
 const SOFT_MAX = 14;
+// #896: a standalone roman series numeral, canonical II–IX only. One-letter I, V, X already mean something else
+// (a pronoun, a version marker, a collab separator), and XI–XX are brand words in the catalog (`XX Bitter`).
+const ROMAN = /(?<![\p{L}\p{N}])(ii|iii|iv|vi|vii|viii|ix)(?![\p{L}\p{N}])/giu;
+const ROMAN_VALUES: Record<string, string> = { ii: '2', iii: '3', iv: '4', vi: '6', vii: '7', viii: '8', ix: '9' };
 
 function canon(raw: string): string {
   const [int, frac] = raw.replace(',', '.').split('.');
@@ -266,8 +272,10 @@ function findSeriesCodeSpans(name: string, context?: DigitIdentityContext): Code
 function readProfile(name: string, context?: DigitIdentityContext, side?: Side): NameDigits {
   const branded = maskSpans(name, findBrandNumberSpans(name, context));
   const spans = [...findHopSpans(branded, context, side), ...findSeriesCodeSpans(branded, context)];
-  const ordinary = readOrdinaryNameDigits(maskSpans(branded, spans));
+  const masked = maskSpans(branded, spans);
+  const ordinary = readOrdinaryNameDigits(masked);
   ordinary.hasLetters = readOrdinaryNameDigits(name).hasLetters;
+  const romans = [...masked.matchAll(ROMAN)].map((m) => ROMAN_VALUES[m[1].toLowerCase()]).sort();
   const hops = [...new Set(spans.filter((span) => span.kind === 'hop').map((span) => span.id))].sort();
   const tapCodes = [...new Set(spans.filter((span) => span.kind === 'tap').map((span) => span.id))].sort();
   const hardCodes = spans.filter((span) => span.kind === 'hard').map((span) => span.id).sort();
@@ -275,6 +283,7 @@ function readProfile(name: string, context?: DigitIdentityContext, side?: Side):
     ...(hops.length > 0 ? { hops } : {}),
     ...(tapCodes.length > 0 ? { tapCodes } : {}),
     ...(hardCodes.length > 0 ? { hardCodes } : {}),
+    ...(romans.length > 0 ? { romans } : {}),
   };
 }
 
@@ -366,18 +375,20 @@ export function digitIdentity(
   if (minus(input.hardCodes ?? [], candidate.hardCodes ?? []).length > 0) return 'different';
   const candidateCodeOnly = minus(candidate.hardCodes ?? [], input.hardCodes ?? []);
   if (czechGradesContradict(input, candidate, context)) return 'different';
-  // 1. Every hard number of the input must pair off with the candidate's numbers, or be covered by its grade or
-  //    soft number.
-  if (minus(minus(input.numbers, candidate.numbers), [...candidate.grades, ...candidate.soft]).length > 0) {
+  // 1. Every hard number of the input must pair off with the candidate's numbers, or be covered by its grade, soft
+  //    number or roman numeral (#896: `Turbo%2` ↔ `TURBO% II`). A roman only covers; it is never a number itself.
+  const inputRomans = input.romans ?? [];
+  const candidateRomans = candidate.romans ?? [];
+  if (minus(minus(input.numbers, candidate.numbers), [...candidate.grades, ...candidate.soft, ...candidateRomans]).length > 0) {
     return 'different';
   }
-  const candidateOnly = minus(minus(candidate.numbers, input.numbers), [...input.grades, ...input.soft]);
+  const candidateOnly = minus(minus(candidate.numbers, input.numbers), [...input.grades, ...input.soft, ...inputRomans]);
   const hasCandidateOnly = candidateOnly.length > 0 || candidateCodeOnly.length > 0;
   // A candidate-only number is a fallback only while the input carries no number of its own that the candidate
   // lacks — a soft number (`Trappistes Rochefort 10` is not `Trappistes Rochefort 6`) or a version (`Potion #2.0`
   // is not `Potion #18`). Grades are extract, not a number.
   const inputOwnUnmatched = [
-    ...minus(input.soft, [...candidate.numbers, ...candidate.soft, ...candidate.grades]),
+    ...minus(input.soft, [...candidate.numbers, ...candidate.soft, ...candidate.grades, ...candidateRomans]),
     ...minus(input.versions, candidate.versions),
   ];
   if (hasCandidateOnly && inputOwnUnmatched.length > 0) return 'different';

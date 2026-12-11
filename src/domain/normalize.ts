@@ -240,7 +240,7 @@ export function stripSearchNoise(s: string): string {
 }
 
 // Query-only token cleanup. NOT used by normalizeName, so matching normalization is unchanged
-// (keeping it out of stripSearchNoise is deliberate — see the #295 design doc). Two rules:
+// (keeping it out of stripSearchNoise is deliberate — see the #295 design doc). Three rules:
 //  1. Delete a period unless it sits between two digits: "Vol." -> "Vol", "V.S.O.J." -> "VSOJ",
 //     while "3.0" is preserved. Deleting (not spacing) is required — Algolia zeroes "V S O J"
 //     but matches "VSOJ"; and a glued Untappd record like "Vol.30" only matches once the query
@@ -248,10 +248,14 @@ export function stripSearchNoise(s: string): string {
 //  2. Strip a standalone calendar-year token (19xx/20xx). Algolia ANDs terms and Untappd stores
 //     vintages parenthetically, so a bare year over-constrains the search to zero. Mirrors
 //     extractYear's year definition; the matcher already treats years as non-identity.
+//  3. #896: split a digit glued to a letter-prefixed `%` (`Turbo%2` -> `Turbo% 2`). `%` is part of a brand
+//     (Birbant's non-alcoholic `Turbo%`, `HERO%`) and Algolia returns nothing for the glued token; a lone digit
+//     then leaves the query (#350) and the digit filter tells the series apart.
 export function stripQueryTokenNoise(s: string): string {
   return s
     .replace(/(?<!\d)\.|\.(?!\d)/g, '')
     .replace(/(?<!#)\b(?:19|20)\d{2}\b/g, ' ')
+    .replace(/(\p{L})%(?=\d)/gu, '$1% ')
     .replace(/\s+/g, ' ')
     .trim();
 }

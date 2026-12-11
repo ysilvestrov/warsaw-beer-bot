@@ -552,3 +552,74 @@ test.each<[string, string, string, DigitIdentity, DigitIdentity]>([
   })).toBe(reverse);
 });
 });
+
+// #896: Birbant's second series is `Turbo%2` on the tap and `TURBO% II` on Untappd. A roman numeral II–IX is
+// read only to EQUAL a number on the other side; it is never a number of its own side, so it cannot split a
+// pair that matches today (spec 2026-12-05-roman-numeral-series-pairing-design.md).
+describe('#896 roman series numerals', () => {
+  test('a standalone II–IX token is read as a roman value, kept apart from numbers', () => {
+    expect(readNameDigits('TURBO% II')).toEqual({
+      numbers: [], soft: [], grades: [], versions: [], years: [], hasLetters: true, romans: ['2'],
+    });
+  });
+
+  test('every canonical value II–IX, in any case', () => {
+    expect(readNameDigits('a ii b III c Iv d VI e vii f VIII g IX').romans).toEqual(['2', '3', '4', '6', '7', '8', '9']);
+  });
+
+  test('a roman inside brackets is read', () => {
+    expect(readNameDigits('Hazy (II)').romans).toEqual(['2']);
+  });
+
+  test.each([
+    ['North X Duration'],
+    ['Mango&Peach V.2'],
+    ['I Love Hops'],
+    ['Gentlemalt XII'],
+    ['XX Bitter'],
+    ['Vivid IIPA'],
+    ['XIV'],
+  ])('%s carries no roman value', (name) => {
+    expect(readNameDigits(name).romans).toBeUndefined();
+  });
+
+  test('a name without a roman has no romans field', () => {
+    expect(readNameDigits('Turbo%2')).toEqual({
+      numbers: ['2'], soft: [], grades: [], versions: [], years: [], hasLetters: true,
+    });
+  });
+
+  test.each<[string, string, DigitIdentity]>([
+    ['Turbo%2', 'TURBO% II', 'same'],
+    ['TURBO% II', 'Turbo%2', 'same'],
+    ['Turbo%2', 'Turbo%', 'different'],
+    ['X 2', 'X III', 'different'],
+    ['X III', 'X 2', 'number-fallback'],
+    ['X II', 'X', 'same'],
+    ['X', 'X II', 'same'],
+    ['X II', 'X III', 'same'],
+    ['Beer II', 'Beer 2', 'same'],
+    ['Beer 9', 'Beer IX', 'same'],
+    ['Beer IX', 'Beer 9', 'same'],
+    ['Beer 9', 'Beer 10', 'different'],
+    ['Turbo 2 II', 'Turbo II', 'same'],
+    ['Turbo II', 'Turbo 2 II', 'same'],
+    ['Saga 2 3', 'Saga II III', 'same'],
+    ['Saga 2 4', 'Saga II III', 'different'],
+    ['II', '2', 'same'],
+    ['2', 'II', 'same'],
+  ])('%s → %s is %s', (input, candidate, expected) => {
+    expect(identity(input, candidate)).toBe(expected);
+  });
+
+  test('a roman covers a soft number that otherwise makes a candidate-only number different', () => {
+    // Input soft 9 is covered by the candidate's IX, so the candidate-only `#3` stays a fallback.
+    expect(identity('Beer 9', 'Beer IX #3')).toBe('number-fallback');
+    expect(identity('Beer 9', 'Beer #3')).toBe('different');
+  });
+
+  test('orphan peers: Turbo%2 and TURBO% II are one orphan, Turbo%2 and Turbo% are not', () => {
+    expect(digitsCompatibleAsPeers('Turbo%2', 'TURBO% II')).toBe(true);
+    expect(digitsCompatibleAsPeers('Turbo%2', 'Turbo%')).toBe(false);
+  });
+});

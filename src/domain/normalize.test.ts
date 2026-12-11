@@ -666,3 +666,30 @@ describe('#664 search series markers', () => {
     expect(cleanSearchQuery(brewery, name)).toBe(expected);
   });
 });
+
+// #896: `%` is part of Birbant's non-alcoholic brand (`Turbo%`, `HERO%`); a series digit glued to it zeroes the
+// Untappd query (`BIRBANT Turbo%2` → 0 hits, `BIRBANT Turbo%` → `TURBO% II`). Query only.
+describe('#896 glued %<digit> in the query', () => {
+  test('a digit glued to a letter-prefixed % is split off', () => {
+    expect(stripQueryTokenNoise('Turbo%2')).toBe('Turbo% 2');
+    expect(stripQueryTokenNoise('Turbo%12')).toBe('Turbo% 12');
+  });
+  test('the split-off single digit then leaves the query (#350)', () => {
+    expect(searchQueryLadder('BIRBANT Brewery', 'Turbo%2')).toEqual(['BIRBANT Turbo%']);
+    expect(searchQueryLadder('BIRBANT Brewery', 'Kolo%3 IPA')).toEqual(['BIRBANT Kolo% IPA']);
+  });
+  test('a two-digit series number stays in the query', () => {
+    expect(searchQueryLadder('BIRBANT Brewery', 'Turbo%12')).toEqual(['BIRBANT Turbo% 12']);
+  });
+  test('% without a following digit, and a bare %<digit>, are unchanged', () => {
+    expect(stripQueryTokenNoise('HERO% Hazy IPA')).toBe('HERO% Hazy IPA');
+    expect(stripQueryTokenNoise('Mix %5')).toBe('Mix %5');
+  });
+  test('ABV is still removed before the query rule sees it', () => {
+    expect(searchQueryLadder('BIRBANT Brewery', 'Turbo 4.5%')).toEqual(['BIRBANT Turbo']);
+    expect(searchQueryLadder('BIRBANT Brewery', 'Turbo <0,5%')).toEqual(['BIRBANT Turbo']);
+  });
+  test('the matching normalizer is untouched', () => {
+    expect(normalizeName('Turbo%2')).toBe('turbo');
+  });
+});
