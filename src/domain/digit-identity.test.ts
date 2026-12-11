@@ -647,3 +647,47 @@ describe('#896 roman series numerals', () => {
     expect(digitsCompatibleAsPeers('Turbo%2', 'Turbo%')).toBe(false);
   });
 });
+
+describe('#953 anniversary <N>Y tokens', () => {
+  test('extracts anniversaryYears and expands <N>Y for digit reading', () => {
+    expect(readNameDigits('10Y Recovery 40°')).toEqual({
+      numbers: [], soft: ['10'], grades: ['40'], versions: [], years: [], hasLetters: true, anniversaryYears: ['10'],
+    });
+    expect(readNameDigits('3Y Anniversary')).toEqual({
+      numbers: ['3'], soft: [], grades: [], versions: [], years: [], hasLetters: true, anniversaryYears: ['3'],
+    });
+    expect(readNameDigits('10Y')).toEqual({
+      numbers: [], soft: ['10'], grades: [], versions: [], years: [], hasLetters: true, anniversaryYears: ['10'],
+    });
+    expect(readNameDigits('10° Years')).toEqual({
+      numbers: [], soft: [], grades: ['10'], versions: [], years: [], hasLetters: true,
+    });
+  });
+
+  test.each<[string, string, DigitIdentity]>([
+    ['10Y Recovery 40°', '10 Years: Recovery', 'same'],
+    ['10Y Recovery 40°', '12 Years: Recovery', 'different'],
+    ['3Y Anniversary', '5 Years: Anniversary', 'different'],
+    ['3Y Recovery 5°', '5 Years: Recovery 3°', 'different'],
+    ['10Y Recovery', 'Recovery 12°', 'different'],
+    ['10Y Recovery', 'Recovery 10°', 'same'],
+    ['10Y Recovery', 'Recovery', 'same'],
+  ])('%s / %s → %s', (a, b, expected) => {
+    expect(digitIdentity(readNameDigits(a), readNameDigits(b))).toBe(expected);
+  });
+
+  test.each<[string, string[], string[], string[]]>([
+    ['WFP10Y', [], [], []],
+    ['1.5y', [], [], []],
+    ['10y.5', ['5'], [], []],
+    ['2024y', [], [], []],
+    ['0Y', [], [], []],
+    ['10yo', [], [], []],
+  ])('boundary %s does not set anniversaryYears', (name, numbers, soft, versions) => {
+    const read = readNameDigits(name);
+    expect(read.anniversaryYears).toBeUndefined();
+    expect(read.numbers).toEqual(numbers);
+    expect(read.soft).toEqual(soft);
+    expect(read.versions).toEqual(versions);
+  });
+});

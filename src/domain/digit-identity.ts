@@ -8,7 +8,7 @@
 // The rules below are measured, not guessed (spec 2026-09-16-636-digit-identity-design.md, prototype over
 // 1 658 known-different pairs, 55 known-same pairs and 1 494 live tap links).
 
-import { baseNormalize, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, BREWERY_COLLAB_SEP } from './normalize';
+import { baseNormalize, stripLegalForm, canonicalizeBreweryBrand, expandAnniversaryYearAbbrev, BREWERY_NOISE, BREWERY_COLLAB_SEP } from './normalize';
 import { isAleStyle } from './czech-grade';
 
 export interface DigitIdentityContext {
@@ -35,6 +35,8 @@ export interface NameDigits {
   hardCodes?: string[];
   /** #896: Roman series numerals II–IX (`TURBO% II` → `2`). They only cover a number of the other side. */
   romans?: string[];
+  /** #953: Anniversary year count (`10Y` / `10 Years` -> `10`), omitted when empty. */
+  anniversaryYears?: string[];
 }
 
 // `same` > `year-fallback` > `number-fallback` > `different`. The two fallbacks are "acceptable when nothing better
@@ -58,6 +60,7 @@ const MARKER_BEFORE = /(?:#|\b(?:no|nr|vol|batch|edition|part)\.?)\s*$/i;
 const HASH_MARKER_BEFORE = /(?:#|\b(?:no|nr)\.?)\s*$/i;
 const YEAR = /^(?:19|20)\d{2}$/;
 const VERSION = /^\d+\.0$/;
+const ANNIVERSARY_YEAR = /(?<![\p{L}\p{N}.,])([1-9]\d?)\s*(?:years?|y)(?![\p{L}\p{N}]|[.,]\p{N})/giu;
 // Measured range for an unmarked grade-like integer. Deliberately NOT czech-grade.ts GRADE_MIN/MAX (7–20):
 // that range reads a grade once a name is known to be Czech; here any unmarked integer qualifies, and
 // 15–20 are mostly series numbers (`Juicy Trap 19`).
@@ -77,10 +80,13 @@ function canon(raw: string): string {
 function readOrdinaryNameDigits(name: string): NameDigits {
   let s = name.replace(ABV, ' ').replace(ABV_LABELLED, ' ');
   const grades = [...s.matchAll(GRADE)].map((m) => canon(m[1]));
-  s = s
-    .replace(GRADE, ' ')
-    .replace(YEAR_APOSTROPHE_BEFORE, '$1 20$2 ')
-    .replace(YEAR_APOSTROPHE_AFTER, ' 20$1 ');
+  s = expandAnniversaryYearAbbrev(
+    s
+      .replace(GRADE, ' ')
+      .replace(YEAR_APOSTROPHE_BEFORE, '$1 20$2 ')
+      .replace(YEAR_APOSTROPHE_AFTER, ' 20$1 '),
+  );
+  const anniversaryYears = [...new Set([...s.matchAll(ANNIVERSARY_YEAR)].map((m) => m[1]))].sort();
 
   const numbers: string[] = [];
   const soft: string[] = [];
@@ -105,6 +111,7 @@ function readOrdinaryNameDigits(name: string): NameDigits {
     versions: versions.sort(),
     years: [...years].sort(),
     hasLetters: /\p{L}/u.test(s),
+    ...(anniversaryYears.length > 0 ? { anniversaryYears } : {}),
   };
 }
 
@@ -388,6 +395,7 @@ export function digitIdentity(
   if (minus(input.hardCodes ?? [], candidate.hardCodes ?? []).length > 0) return 'different';
   const candidateCodeOnly = minus(candidate.hardCodes ?? [], input.hardCodes ?? []);
   if (czechGradesContradict(input, candidate, context)) return 'different';
+  if (differentNonEmptySets(input.anniversaryYears ?? [], candidate.anniversaryYears ?? [])) return 'different';
   // 1. Every hard number of the input must pair off with the candidate's numbers, or be covered by its grade, soft
   //    number or roman numeral (#896: `Turbo%2` ↔ `TURBO% II`). A roman only covers; it is never a number itself.
   const inputRomans = input.romans ?? [];
