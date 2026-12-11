@@ -1442,13 +1442,13 @@ fuzzy (2b); fuzzy-стадія пробує не лише повну норма�
 `TropiCool Wave Oaza Garden`, `Cydr jabłkowy` ↔ `Jabłkowy cydr z Mazowsza`). Для одного
 strict-кандидата дозволений останній шанс за спільним довгим токеном (`Lagerbier ...` ↔
 `... Lagerbier`). Ця стадія **не застосовується до relaxed brewery pool**, тож relaxed-збіги
-досі вимагають exact name. У `lookupBeer` (Stage 2a.5 `strictPool`, #485) для сидрових кандидатів (стиль містить `cider`/`cydr` або за відсутності стилю виробник/вхідний стиль вказує на сидр) назви з токеном `cydr`/`cider`
+досі вимагають exact name. У `lookupBeer` (Stage 2a.5 `strictPool`, #485) для сидрових кандидатів (стиль починається з `cider`/`cydr`, або коли стиль порожній/`Other` — вхідний стиль починається з `cider`/`cydr` чи виробник вказує на сидр) назви з токеном `cydr`/`cider`
 додатково оцінюються із симетрично зрізаною категорією `cydr`/`cider` з обох боків, лише якщо після зрізання
-лишається щонайменше 1 токен (несидрові стилі на кшталт `Cider Donut Stout` не зрізаються); якщо strict-гейт пивоварні пройшов через аліас (`normalizeBrewery(cand.brewery_name) !== normalizeBrewery(input.brewery)`),
+лишається щонайменше 1 токен (несидрові стилі на кшталт `Stout - Cider Barrel-Aged` не зрізаються); якщо strict-гейт пивоварні пройшов через аліас (`normalizeBrewery(cand.brewery_name) !== normalizeBrewery(input.brewery)`),
 до варіантів кандидата також додаються версії зі зрізаним через `stripBreweryFromName` підтвердженим бренд-аліасом
 (чиї токени є підмножиною токенів вхідної пивоварні/аліасів) зі збереженням штрафу `0.03` за кожен зрізаний токен аліаса.
-Фільтр класу алкоголю (`isAlcoholClassMismatch`, #353/#485) застосовується на вході `matchAgainst` до `digitIdentity` і всіх стадій (включно зі Stage 2a), не вмикає singleton `hasLongSharedToken` після відхилення strict-кандидата,
-а при відсутності числового ABV кандидата (`abv == null` або `<= 0`) додатково перевіряє його `beer_name` на `(?<![\d.,])0(?:[,.]0+)?\s*%`, `0[,.]0`
+Фільтр класу алкоголю (`isAlcoholClassMismatch`, #353/#485) застосовується до `betterSeries` і всіх стадій (після оцінки суперечності `styleGate`, не вмикає singleton `hasLongSharedToken` після відхилення сумісного за цифрами strict-кандидата і не пропускає `number-fallback` із суперечливим ABV, якщо `same`-серію відхилено класом алкоголю),
+а при відсутності числового ABV кандидата (`abv == null` або `<= 0`) додатково перевіряє його `beer_name` на `(?<![\p{L}\d.,])0(?:[,.]0+)?\s*%`, `(?<![\p{L}\d.,])0[,.]0+(?![\p{L}\d]|[.,]\d)`
 та явні безалкогольні маркери (без голого `zero`). У `strictPool` `swappedBrandNameScore` перевіряє `!isDescriptorAbvMismatch(abv, result.abv)`
 без вимоги `abv != null`.
 У strict-only near-name стадії та fuzzy Stage 2b однаково оцінені кандидати більше не

@@ -102,13 +102,14 @@ function numberedSeriesHead(name: string, brewery: string): string | null {
 
 // #353 / #485: Guards across matchAgainst and descriptor-retry paths. An input with a
 // non-alcoholic descriptor or ABV <= 0.7 must never match an alcoholic candidate (>= 2.0%)
-// and vice versa. Lookbehind (?<![\d.,]) prevents decimal strengths like "5.0%" matching "0%".
+// and vice versa. Lookaround prevents decimal strengths ("5.0%") and alphanumeric tokens ("v0.0beta")
+// from matching zero-strength markers while allowing "0 %", "0.00", and sentence punctuation ("0.0.").
 const NON_ALCOHOLIC_REGEX =
-  /(?:\b(?:bezalkoholow\w*|non[- ]?alcoholic|alkofrei|alkoholfrei|nealko|zero)\b|(?<![\d.,])0(?:[,.]0+)?\s*%|(?<![\d.,])0[,.]0(?![\d.,]))/i;
+  /(?:\b(?:bezalkoholow\w*|non[- ]?alcoholic|alkofrei|alkoholfrei|nealko|zero)\b|(?<![\p{L}\d.,])0(?:[,.]0+)?\s*%|(?<![\p{L}\d.,])0[,.]0+(?![\p{L}\d]|[.,]\d))/iu;
 // Candidate names with unknown ABV must not treat bare "zero" (e.g. "Zero Gravity Conehead", #484)
-// as non-alcoholic, while still matching "0 %"/"0.0".
+// as non-alcoholic, while still matching "0 %"/"0.0"/"0.00".
 const NON_ALCOHOLIC_CANDIDATE_NAME_REGEX =
-  /(?:\b(?:bezalkoholow\w*|non[- ]?alcoholic|alkofrei|alkoholfrei|nealko)\b|(?<![\d.,])0(?:[,.]0+)?\s*%|(?<![\d.,])0[,.]0(?![\d.,]))/i;
+  /(?:\b(?:bezalkoholow\w*|non[- ]?alcoholic|alkofrei|alkoholfrei|nealko)\b|(?<![\p{L}\d.,])0(?:[,.]0+)?\s*%|(?<![\p{L}\d.,])0[,.]0+(?![\p{L}\d]|[.,]\d))/iu;
 
 function isAlcoholClassMismatch(inputAbv: number | null | undefined, rawName: string, cand: SearchResult): boolean {
   const isInputNonAlco = (inputAbv != null && Number.isFinite(inputAbv) && inputAbv <= 0.7) || NON_ALCOHOLIC_REGEX.test(rawName);
@@ -463,14 +464,15 @@ export function hasLongSharedToken(a: string[], b: string[]): boolean {
 }
 
 const CIDER_CATEGORY_TOKENS = new Set(['cydr', 'cider']);
-const CIDER_STYLE_REGEX = /\bcider\b|\bcydr\b/i;
+const CIDER_STYLE_REGEX = /^(?:cider|cydr)\b/i;
 const CIDER_PRODUCER_REGEX = /\b(?:cider|cydr|cydrownia)\b/i;
 
 function isCiderCandidate(cand: SearchResult, inputStyle?: string | null, inputBrewery?: string): boolean {
-  if (cand.style && cand.style.trim() !== '') {
-    return CIDER_STYLE_REGEX.test(cand.style);
+  const candStyle = cand.style?.trim() ?? '';
+  if (candStyle !== '' && candStyle.toLowerCase() !== 'other') {
+    return CIDER_STYLE_REGEX.test(candStyle);
   }
-  if (inputStyle && CIDER_STYLE_REGEX.test(inputStyle)) return true;
+  if (inputStyle && CIDER_STYLE_REGEX.test(inputStyle.trim())) return true;
   return CIDER_PRODUCER_REGEX.test(cand.brewery_name) || (inputBrewery != null && CIDER_PRODUCER_REGEX.test(inputBrewery));
 }
 
@@ -862,47 +864,60 @@ export async function lookupBeer(
     // `different` never; `number-fallback` (a number only Untappd writes) only when no better tier of its series —
     // otherwise the search could pick `Juicy Trap #20` where the matcher takes `Juicy Trap`, and merge memory
     // would keep the search's choice. The unfiltered list stays in seenCandidates as triage evidence.
-    const alcoholSafe: SearchResult[] = [];
-    let strictHadAlcoholMismatch = false;
-    for (const result of unfiltered) {
-      if (isAlcoholClassMismatch(abv, identityName, result)) {
-        if (breweryAliasesMatch(breweryAliases(result.brewery_name), inputBreweryAliases)) {
-          strictHadAlcoholMismatch = true;
-        }
-        continue;
-      }
-      alcoholSafe.push(result);
-    }
-    const judged = alcoholSafe.map((result) => ({
-      result, identity: digitIdentity(inputDigits, readNameDigits(result.beer_name), {
+    // #1064: evaluate styleGate BEFORE the alcohol-class filter so an incompatible-style
+    // 0.5% candidate still records style contradiction and requires surviving style-less hits to confirm.
+    const styleGate = styleGateFor(identityName, args.brewery);
+    const seriesKey = (r: SearchResult) =>
+      stripBreweryFromName(normalizeName(r.beer_name), normalizeBrewery(r.brewery_name));
+    const judgedAll = unfiltered.map((result) => ({
+      result,
+      identity: digitIdentity(inputDigits, readNameDigits(result.beer_name), {
         input: inputContext,
         candidate: { name: result.beer_name, style: result.style, brewery: result.brewery_name },
       }),
+      styleOk: styleGate.keep(result.beer_name, result.brewery_name),
+      alcoholMismatch: isAlcoholClassMismatch(abv, identityName, result),
     }));
+    const strictHadAlcoholMismatch = judgedAll.some(
+      (j) =>
+        j.alcoholMismatch &&
+        j.styleOk &&
+        j.identity !== 'different' &&
+        breweryAliasesMatch(breweryAliases(j.result.brewery_name), inputBreweryAliases),
+    );
+    const alcoholRejectedBetterSeries = judgedAll.filter(
+      (j) => j.alcoholMismatch && (j.identity === 'same' || j.identity === 'year-fallback'),
+    );
+    const hasAlcoholRejectedSameSeries = (r: SearchResult) =>
+      alcoholRejectedBetterSeries.some(
+        (b) =>
+          seriesKey(b.result) === seriesKey(r) &&
+          breweryAliasesMatch(breweryAliases(b.result.brewery_name), breweryAliases(r.brewery_name)),
+      );
+    const judged = judgedAll.filter((j) => !j.alcoholMismatch);
     // A `number-fallback` hit is dropped only when a better-tier hit of the SAME SERIES is present — the same
     // digit-free name at a matching candidate brewery (`Juicy Trap` beside `Juicy Trap #20`). Another brewery's
     // beer of the same name, or an unrelated unnumbered beer, is not a better version of this one and must not push
     // it out (PR #662 AI review, rounds 1–3).
     // The candidate's own brewery is stripped from its name first: Untappd sometimes writes it into the beer name
     // (`TankBusters.Co Few More Beer`), and the later stages strip it too (PR #662 AI review, round 4).
-    const seriesKey = (r: SearchResult) =>
-      stripBreweryFromName(normalizeName(r.beer_name), normalizeBrewery(r.brewery_name));
     const betterSeries = judged.filter((j) => j.identity === 'same' || j.identity === 'year-fallback');
     const hasBetterOfSameSeries = (r: SearchResult) =>
       betterSeries.some((b) =>
         seriesKey(b.result) === seriesKey(r) &&
         breweryAliasesMatch(breweryAliases(b.result.brewery_name), breweryAliases(r.brewery_name)));
-    // #1064: a candidate whose name carries a style family the input's name contradicts (`Katowickie Pils` →
-    // `Katowickie Weizen`) is another beer; the search would otherwise accept it as a sole candidate and the orphan
-    // merge would make that durable. Same place as the digit filter, same evidence trail.
-    // The gate reads the ORIGINAL name, like the digit identity: a retry that drops the style word (`Brand IPA` →
-    // `Brand`) must not let a sole `Brand Stout` through. Once it dropped a candidate, survivors must confirm the
-    // input's family (StyleGate), so the brand's style-less beer does not inherit the place.
-    const styleGate = styleGateFor(identityName, args.brewery);
-    const styleKept = judged
-      .filter((j) => j.identity !== 'different' && !(j.identity === 'number-fallback' && hasBetterOfSameSeries(j.result)))
-      .filter((j) => styleGate.keep(j.result.beer_name, j.result.brewery_name));
-    const results = styleKept
+    const results = judged
+      .filter(
+        (j) =>
+          j.identity !== 'different' &&
+          !(j.identity === 'number-fallback' && hasBetterOfSameSeries(j.result)) &&
+          !(
+            j.identity === 'number-fallback' &&
+            hasAlcoholRejectedSameSeries(j.result) &&
+            isDescriptorAbvMismatch(abv, j.result.abv)
+          ) &&
+          j.styleOk,
+      )
       .filter((j) => !styleGate.vetoed || styleGate.confirms(j.result.beer_name, j.result.brewery_name))
       .map((j) => j.result);
     const isCollabSideBrewery = (side: string, candBrewery: string[]): boolean => {

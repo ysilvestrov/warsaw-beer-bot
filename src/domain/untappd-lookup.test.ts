@@ -2653,6 +2653,102 @@ describe('#665 Czech grade lookup context', () => {
       expect(out.kind).toBe('not_found');
     });
 
+    test('does not match bare 0.0 inside alphanumeric tokens like v0.0beta, but catches 0.0. and 0.00 (#485 review r2)', async () => {
+      const outBeta = await lookupBeer({
+        brewery: 'Example Brewery',
+        name: 'Prototype v0.0beta',
+        abv: 5.0,
+        search: fakeSearch(() => [
+          { bid: 9999020, beer_name: 'Prototype v0.0beta', brewery_name: 'Example Brewery', style: 'IPA', abv: 5.0, global_rating: 3.7, rating_count: 50 },
+        ]),
+      });
+      expect(outBeta.kind).toBe('matched');
+      assert(outBeta.kind === 'matched');
+      expect(outBeta.result.bid).toBe(9999020);
+
+      const outDot = await lookupBeer({
+        brewery: 'Example Brewery',
+        name: 'Orchard 0.0.',
+        abv: null,
+        search: fakeSearch(() => [
+          { bid: 9999021, beer_name: 'Orchard', brewery_name: 'Example Brewery', style: 'IPA', abv: 5.0, global_rating: 3.7, rating_count: 50 },
+        ]),
+      });
+      expect(outDot.kind).toBe('not_found');
+
+      const outTwoZeros = await lookupBeer({
+        brewery: 'Cydrownia',
+        name: 'Dzik Jabłko',
+        abv: 4.5,
+        search: fakeSearch(() => [
+          { bid: 9999022, beer_name: 'Dzik Jabłko 0.00', brewery_name: 'Cydrownia', style: 'Cider - Other', abv: null, global_rating: 3.1, rating_count: 40 },
+        ]),
+      });
+      expect(outTwoZeros.kind).toBe('not_found');
+    });
+
+    test('styleGate still sees contradictory 0.5% candidate and number-fallback rejects contradicting ABV (#485 review r2)', async () => {
+      const outStyle = await lookupBeer({
+        brewery: 'Example Brewery',
+        name: 'Orchard IPA',
+        abv: 5.0,
+        search: fakeSearch(() => [
+          { bid: 9999023, beer_name: 'Orchard Stout', brewery_name: 'Example Brewery', style: 'Stout', abv: 0.5, global_rating: 3.1, rating_count: 30 },
+          { bid: 9999024, beer_name: 'Orchard', brewery_name: 'Example Brewery', style: 'IPA', abv: 5.0, global_rating: 3.6, rating_count: 40 },
+        ]),
+      });
+      expect(outStyle.kind).toBe('not_found');
+
+      const outAbvFallback = await lookupBeer({
+        brewery: 'Example Brewery',
+        name: 'Amber Lager',
+        abv: 5.0,
+        search: fakeSearch(() => [
+          { bid: 9999025, beer_name: 'Amber Lager', brewery_name: 'Example Brewery', style: 'Lager', abv: 0.5, global_rating: 3.0, rating_count: 50 },
+          { bid: 9999026, beer_name: 'Amber Lager #2', brewery_name: 'Example Brewery', style: 'Lager', abv: 9.0, global_rating: 3.6, rating_count: 60 },
+        ]),
+      });
+      expect(outAbvFallback.kind).toBe('not_found');
+    });
+
+    test('cider detection rejects Stout - Cider Barrel-Aged, accepts inputStyle Cider on Other, and ignores digit-excluded 0.5% for singleton (#485 review r2)', async () => {
+      const outBarrel = await lookupBeer({
+        brewery: 'Example Brewery',
+        name: 'Donute',
+        abv: 8.0,
+        search: fakeSearch(() => [
+          { bid: 9999027, beer_name: 'Cider Donut', brewery_name: 'Example Brewery', style: 'Stout - Cider Barrel-Aged', abv: 8.0, global_rating: 3.9, rating_count: 100 },
+        ]),
+      });
+      expect(outBarrel.kind).toBe('not_found');
+
+      const outInputStyle = await lookupBeer({
+        brewery: 'Example Brewery',
+        name: 'Peare',
+        style: 'Cider',
+        abv: 5.0,
+        search: fakeSearch(() => [
+          { bid: 9999028, beer_name: 'Cider Pear', brewery_name: 'Example Brewery', style: 'Other', abv: 5.0, global_rating: 3.5, rating_count: 60 },
+        ]),
+      });
+      expect(outInputStyle.kind).toBe('matched');
+      assert(outInputStyle.kind === 'matched');
+      expect(outInputStyle.result.bid).toBe(9999028);
+
+      const outDigitExcluded = await lookupBeer({
+        brewery: 'Example Brewery',
+        name: 'Blackberry Nebuchadnezzar 2025',
+        abv: 5.0,
+        search: fakeSearch(() => [
+          { bid: 9999029, beer_name: 'Blackberry Trombone 2025', brewery_name: 'Example Brewery', style: 'Sour', abv: 5.0, global_rating: 3.5, rating_count: 40 },
+          { bid: 9999030, beer_name: 'Lime 2024', brewery_name: 'Example Brewery', style: 'Non-Alcoholic', abv: 0.5, global_rating: 3.1, rating_count: 20 },
+        ]),
+      });
+      expect(outDigitExcluded.kind).toBe('matched');
+      assert(outDigitExcluded.kind === 'matched');
+      expect(outDigitExcluded.result.bid).toBe(9999029);
+    });
+
     test('matches Magick road Brewery / Cherry & dark grapes to Magic Road Fufty / Fifty - Cherry & Dark Grapes via curated alias (#814)', async () => {
       const search = fakeSearch(() => [
         { bid: 6919376, beer_name: 'Fufty / Fifty - Cherry & Dark Grapes', brewery_name: 'Magic Road', style: 'Sour - Smoothie / Pastry', abv: 4.2, global_rating: 3.9, rating_count: 100 },
