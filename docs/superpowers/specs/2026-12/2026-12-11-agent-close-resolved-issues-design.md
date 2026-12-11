@@ -1,7 +1,7 @@
 # Агент закриває issue, рядки якого вирішено без його фіксу (піни, перемапи, `main` уже рятує)
 
 Дата: 2026-12-11
-Статус: чекає на затвердження
+Статус: затверджено 2026-12-11
 Spec-review: agy/gemini-4-neon @ 99332d7 (author: claude) — 7 findings: 7 fixed, 0 rejected (fallback: codex — not installed)
 
 Issue: #1078. Змінює виняток спеки `docs/superpowers/specs/2026-12/2026-12-05-agent-decisions-pin-design.md`
