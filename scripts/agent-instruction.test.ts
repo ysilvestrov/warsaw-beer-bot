@@ -995,8 +995,10 @@ test('a closing without an own fix keeps the closing header, and a reopened issu
   expect([
     flat.includes('**Коментар закриття, варіант «без власного фіксу»** (в issue; розділ 10а, крок 7, і розділ 4, крок 7): той самий заголовок `**triage-fixer: закриття**`'),
     flat.includes('**Перед кроком 1 — чи не закривав ти це issue.**'),
+    flat.includes('- `reopened` — зупинка «issue відкрито знову після закриття агентом» (з `agent:needs-human`) і більше нічого'),
+    flat.includes('- `reported` — про це вже доповідав: нічого не пишеш і міток не ставиш; issue не береш і переходиш до наступного кандидата пункту 4'),
     flat.includes('пункт 3 теж проходить ці кроки, але з `agent:in-progress` і, можливо, гілкою фіксу — для нього завжди зупинка'),
-  ]).toEqual([true, true, true]);
+  ]).toEqual([true, true, true, true, true]);
 });
 
 // #1078: the reopen check before section 4 step 1 counts only the agent's own records, and tells a
