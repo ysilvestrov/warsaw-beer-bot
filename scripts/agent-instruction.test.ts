@@ -299,7 +299,9 @@ test.each([
   'код 1 від `decide` у прогоні не повторюється',
   'Один PR з рішеннями на прогін, не більше п\'яти рішень у PR',
   'Пункт діє й тоді, коли на issue стоїть `agent:needs-human`',
-  'На порожньому наборі рядків issue не закриваєш',
+  // #1078: after decisions the issue is closed by the agent itself, but never next to a stopped decision.
+  'жодне рішення цього PR не скінчилося зупинкою (гілка (в) кроку 5 у цьому прогоні не настає)',
+  'issue, яке ти вже закривав і хтось відкрив знову, вдруге не закриваєш, навіть шляхом рішень',
   'Мердж дозволяє цей пін щоразу, коли стан збігається з файлом; щоб відкликати — видали файл окремим PR.',
   'не закриваєш PR — PR закриває лише власник',
   // Standing consent: the only thing between a pin undone by hand and its re-execution.
@@ -983,6 +985,16 @@ test('the reconciliation of a child issue in waiting has exactly the rows 0а–
   expect(rows).toEqual(['0а', '0б', '0в', '0г', '0д', '0е', '0є']);
 });
 
-test('closing an issue outside section 11 is allowed only for an empty child issue in waiting', () => {
-  expect(flat).toContain('не закриваєш issue інакше, ніж за розділом 11 (`closeout` з `ready: true` і непорожнім `rows`) і, друге й останнє, порожнє дочірнє issue в очікуванні (Терміни) за розділом 10б, «Закрити порожнє дочірнє issue»;');
+test('closing an issue is allowed only in sections 11, 10а step 7, 4 step 7 and for an empty child issue in waiting', () => {
+  expect(flat).toContain('не закриваєш issue інакше, ніж за розділом 11 (`closeout` з `ready: true` і непорожнім `rows`), за розділом 10а, крок 7 (`closeout` з `ready: true` після рішень, за його умовами), за розділом 4, крок 7 (`closeout` з `ready: true` і непорожнім `rows` після вердиктів без фіксу, лише для issue пункту 4) і, останнє, порожнє дочірнє issue в очікуванні (Терміни) за розділом 10б, «Закрити порожнє дочірнє issue»;');
+});
+
+// #1078: an issue closed without the agent's own fix keeps the closing header the reopen rule reads,
+// and a reopened one is stopped on entry, since the label reconciliation may not read its comments.
+test('a closing without an own fix keeps the closing header, and a reopened issue stops in section 4', () => {
+  expect([
+    flat.includes('**Коментар закриття, варіант «без власного фіксу»** (в issue; розділ 10а, крок 7, і розділ 4, крок 7): той самий заголовок `**triage-fixer: закриття**`'),
+    flat.includes('Серед них є власний коментар `**triage-fixer: закриття**` (розділ 9: лише записи агента), а issue відкрите — зупинка «issue відкрито знову після закриття агентом»'),
+    flat.includes('пункт 3 теж проходить ці кроки, але з `agent:in-progress` і, можливо, гілкою фіксу — для нього завжди зупинка'),
+  ]).toEqual([true, true, true]);
 });
