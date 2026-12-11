@@ -721,6 +721,8 @@ describe('<N>Y anniversary token expansion (#953)', () => {
     expect(normalizeName('Recovery,10Y')).toBe('recovery years');
     expect(normalizeName('Recovery,10 Years')).toBe('recovery years');
     expect(normalizeName('Recovery.10Y')).toBe('recovery years');
+    expect(normalizeName('Recovery ❤️10Y')).toBe('recovery years');
+    expect(normalizeName('Recovery,10Y,12Y')).toBe('recovery years years');
   });
 
   test('leaves cleanSearchQuery unchanged for <N>Y inputs', () => {

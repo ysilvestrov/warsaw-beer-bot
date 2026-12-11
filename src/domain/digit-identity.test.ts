@@ -671,6 +671,8 @@ describe('#953 anniversary <N>Y tokens', () => {
     ['3Y Recovery 5°', '5 Years: Recovery 3°', 'different'],
     ['Recovery,3 Years 5°', 'Recovery,5 Years 3°', 'different'],
     ['Recovery,10Y', 'Recovery,10 Years', 'same'],
+    ['❤️3Y Recovery 5°', '5 Years: Recovery 3°', 'different'],
+    ['Recovery,10Y,12Y', 'Recovery 10Y, 12Y', 'same'],
     ['10Y Recovery', 'Recovery 12°', 'different'],
     ['10Y Recovery', 'Recovery 10°', 'same'],
     ['10Y Recovery', 'Recovery', 'same'],

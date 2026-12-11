@@ -176,10 +176,18 @@ export function stripLegalForm(s: string): string {
 // #953: Expand abbreviated anniversary year token `<N>Y` (1..99) to `<N> years` so
 // shop labels like `10Y Recovery 40°` match Untappd's `10 Years: Recovery` in both
 // `normalizeName` and `digitIdentity` without altering `cleanSearchQuery`.
-const ANNIVERSARY_YEAR_ABBREV = /(?<![\p{L}\p{N}\p{M}]|\p{N}[.,])([1-9]\d?)y(?![\p{L}\p{N}\p{M}]|[.,]\p{N})/giu;
+const ANNIV_BOUNDARY_BEFORE = '(?<![\\p{L}\\p{N}]|\\p{L}\\p{M}+|\\p{N}[.,])';
+const ANNIV_BOUNDARY_AFTER_CORE = '(?![\\p{L}\\p{N}]|(?![\\uFE00-\\uFE0F])\\p{M})';
+const ANNIV_BOUNDARY_AFTER = `(?![\\p{L}\\p{N}]|(?![\\uFE00-\\uFE0F])\\p{M}|[.,]\\p{N}(?!\\d*\\s*(?:years?|y)${ANNIV_BOUNDARY_AFTER_CORE}))`;
+const ANNIVERSARY_YEAR_ABBREV = new RegExp(`${ANNIV_BOUNDARY_BEFORE}([1-9]\\d?)y${ANNIV_BOUNDARY_AFTER}`, 'giu');
+const ANNIVERSARY_YEAR = new RegExp(`${ANNIV_BOUNDARY_BEFORE}([1-9]\\d?)\\s*(?:years?|y)${ANNIV_BOUNDARY_AFTER}`, 'giu');
 
 export function expandAnniversaryYearAbbrev(s: string): string {
   return s.replace(ANNIVERSARY_YEAR_ABBREV, ' $1 years ');
+}
+
+export function extractAnniversaryYears(s: string): string[] {
+  return [...new Set([...s.matchAll(ANNIVERSARY_YEAR)].map((m) => m[1]))].sort();
 }
 
 export function normalizeName(s: string): string {

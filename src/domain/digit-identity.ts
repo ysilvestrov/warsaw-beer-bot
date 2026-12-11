@@ -8,7 +8,7 @@
 // The rules below are measured, not guessed (spec 2026-09-16-636-digit-identity-design.md, prototype over
 // 1 658 known-different pairs, 55 known-same pairs and 1 494 live tap links).
 
-import { baseNormalize, stripLegalForm, canonicalizeBreweryBrand, expandAnniversaryYearAbbrev, BREWERY_NOISE, BREWERY_COLLAB_SEP } from './normalize';
+import { baseNormalize, stripLegalForm, canonicalizeBreweryBrand, expandAnniversaryYearAbbrev, extractAnniversaryYears, BREWERY_NOISE, BREWERY_COLLAB_SEP } from './normalize';
 import { isAleStyle } from './czech-grade';
 
 export interface DigitIdentityContext {
@@ -60,7 +60,6 @@ const MARKER_BEFORE = /(?:#|\b(?:no|nr|vol|batch|edition|part)\.?)\s*$/i;
 const HASH_MARKER_BEFORE = /(?:#|\b(?:no|nr)\.?)\s*$/i;
 const YEAR = /^(?:19|20)\d{2}$/;
 const VERSION = /^\d+\.0$/;
-const ANNIVERSARY_YEAR = /(?<![\p{L}\p{N}\p{M}]|\p{N}[.,])([1-9]\d?)\s*(?:years?|y)(?![\p{L}\p{N}\p{M}]|[.,]\p{N})/giu;
 // Measured range for an unmarked grade-like integer. Deliberately NOT czech-grade.ts GRADE_MIN/MAX (7–20):
 // that range reads a grade once a name is known to be Czech; here any unmarked integer qualifies, and
 // 15–20 are mostly series numbers (`Juicy Trap 19`).
@@ -86,7 +85,7 @@ function readOrdinaryNameDigits(name: string): NameDigits {
       .replace(YEAR_APOSTROPHE_BEFORE, '$1 20$2 ')
       .replace(YEAR_APOSTROPHE_AFTER, ' 20$1 '),
   );
-  const anniversaryYears = [...new Set([...s.matchAll(ANNIVERSARY_YEAR)].map((m) => m[1]))].sort();
+  const anniversaryYears = extractAnniversaryYears(s);
 
   const numbers: string[] = [];
   const soft: string[] = [];
