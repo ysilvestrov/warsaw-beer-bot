@@ -413,6 +413,24 @@ describe('directory scans skip entries that are not regular files', () => {
     expect(findReusableSnapshot(stateDir, Date.now(), 60_000)?.id).toBe(made.id);
   });
 
+  // #1077: mtimeMs carries sub-millisecond digits while the clock gives whole milliseconds, so a
+  // snapshot written in the same millisecond as the reuse check looked dated in the future.
+  test('reuse answers with a snapshot written later within the same millisecond as now', async () => {
+    const { openSource, stateDir } = setup();
+    const made = await createSnapshotFile(openSource, stateDir);
+    utimesSync(made.path, (NOW + 0.5) / 1000, (NOW + 0.5) / 1000);
+    const mtimeMs = statSync(made.path).mtimeMs;
+    expect({ sameMs: Math.floor(mtimeMs) === NOW, fractional: mtimeMs !== NOW, id: findReusableSnapshot(stateDir, NOW, 60_000)?.id })
+      .toEqual({ sameMs: true, fractional: true, id: made.id });
+  });
+
+  test('reuse still refuses a snapshot dated a whole millisecond after now', async () => {
+    const { openSource, stateDir } = setup();
+    const made = await createSnapshotFile(openSource, stateDir);
+    utimesSync(made.path, (NOW + 1) / 1000, (NOW + 1) / 1000);
+    expect(findReusableSnapshot(stateDir, NOW, 60_000)).toBeNull();
+  });
+
   test('reuse refuses a gzip whose size differs from the stored metadata', async () => {
     const { openSource, stateDir } = setup();
     const made = await createSnapshotFile(openSource, stateDir);
