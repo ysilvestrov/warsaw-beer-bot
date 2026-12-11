@@ -11,6 +11,7 @@ import { piwnemosty } from './piwnemosty';
 import { funkyshop } from './funkyshop';
 import { extramagazin } from './extramagazin';
 import { bubblesbeers } from './bubblesbeers';
+import { lamundial } from './lamundial';
 
 describe('pickAdapter', () => {
   it('selects beerrepublic for beerrepublic.eu', () => {
@@ -64,6 +65,11 @@ describe('pickAdapter', () => {
     expect(pickAdapter(new URL('https://www.bubblesbeers.com/shop/'))).toBe(bubblesbeers);
   });
 
+  it('selects lamundial for lamundial.es', () => {
+    expect(pickAdapter(new URL('https://lamundial.es/tienda-online-cerveza/'))).toBe(lamundial);
+    expect(pickAdapter(new URL('https://www.lamundial.es/tienda-online-cerveza/'))).toBe(lamundial);
+  });
+
   it('returns null for an unknown host', () => {
     expect(pickAdapter(new URL('https://example.com/'))).toBeNull();
   });
@@ -72,7 +78,7 @@ describe('pickAdapter', () => {
 describe('adapter ids', () => {
   it('every adapter has a unique non-empty id', () => {
     const ids = ADAPTERS.map((a) => a.id);
-    expect(ids).toEqual(['beerrepublic', 'onemorebeer', 'beerfreak', 'bierloods22', 'winetime', 'hoptimaal', 'flasker', 'piwnemosty', 'funkyshop', 'beershop', 'extramagazin', 'bubblesbeers']);
+    expect(ids).toEqual(['beerrepublic', 'onemorebeer', 'beerfreak', 'bierloods22', 'winetime', 'hoptimaal', 'flasker', 'piwnemosty', 'funkyshop', 'beershop', 'extramagazin', 'bubblesbeers', 'lamundial']);
     expect(new Set(ids).size).toBe(ids.length);
     for (const id of ids) expect(id.length).toBeGreaterThan(0);
   });

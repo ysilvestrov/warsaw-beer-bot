@@ -87,6 +87,7 @@ describe('renderDocs (real repo files)', () => {
     'Beershop',
     'Extra Magazin',
     'Bubbles Beers',
+    'La Mundial',
   ];
 
   it('renders all four targets without throwing', () => {

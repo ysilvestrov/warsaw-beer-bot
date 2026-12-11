@@ -11,6 +11,7 @@ import { funkyshop } from './funkyshop';
 import { beershop } from './beershop';
 import { extramagazin } from './extramagazin';
 import { bubblesbeers } from './bubblesbeers';
+import { lamundial } from './lamundial';
 
 export const ADAPTERS: SiteAdapter[] = [
   beerrepublic,
@@ -25,6 +26,7 @@ export const ADAPTERS: SiteAdapter[] = [
   beershop,
   extramagazin,
   bubblesbeers,
+  lamundial,
 ];
 
 export function pickAdapter(url: URL): SiteAdapter | null {

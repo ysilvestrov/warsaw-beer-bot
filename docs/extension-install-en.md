@@ -17,7 +17,8 @@ shop pages. The supported shops, grouped by where they ship from, are:
 - **Spain:** [Extra Magazin](https://extramagazin.es/) — localized storefronts for
   Spanish (`/`), Ukrainian (`/uk/`), Polish (`/pl/`), Catalan (`/ca/`), Russian (`/ru/`),
   and Romanian (`/ro/`) (beer, cider, and kvass sections);
-  [Bubbles Beers](https://bubblesbeers.com/shop/)
+  [Bubbles Beers](https://bubblesbeers.com/shop/);
+  [La Mundial](https://lamundial.es/tienda-online-cerveza/)
 
 To get everything working you need three things: (1) upload your beer
 history to the bot, (2) get an access token, (3) install and configure the
@@ -320,7 +321,7 @@ housekeeping one at the bottom:
   be rechecked.` when it did. On a page the extension doesn't support, the
   button is **greyed out and inactive**, with that same caption explaining why
   — and clearing the cache no longer wipes that explanation away.
-- **"Supported shops · 11"** — click this row to expand or collapse the shop
+- **"Supported shops · 13"** — click this row to expand or collapse the shop
   directory. Shops are grouped by the country they ship from. Select any shop
   to open it in a new tab of the current browser window; Ctrl-click (Cmd on a Mac) opens it in a
   background tab and Shift-click in a new window, as with any link. Beershop and Extra Magazin each appear once and choose

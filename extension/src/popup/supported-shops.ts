@@ -58,6 +58,7 @@ const SHOPS: ShopDefinition[] = [
     },
   },
   { id: 'bubblesbeers', name: 'Bubbles Beers', country: 'Spain', url: 'https://bubblesbeers.com/shop/' },
+  { id: 'lamundial', name: 'La Mundial', country: 'Spain', url: 'https://lamundial.es/tienda-online-cerveza/' },
 ];
 
 function preferredSupportedLanguage(languages: readonly string[]): SupportedLanguage {

@@ -23,6 +23,10 @@
   `## [x.y.z] - DATE` (see docs/extension-release.md).
 -->
 
+## [Unreleased]
+
+- Added La Mundial (`lamundial.es`) support: its beer catalog, brewery, style and country pages, the home page, and the related beers under a product now show your Untappd check-ins and ratings, while packs and gift cards are marked as not beer.
+
 ## [0.23.0] - 2026-12-01
 
 - Added Bubbles Beers (`bubblesbeers.com`) support across catalog and collection pages, badging craft beers with Untappd check-in history and community ratings while skipping merchandise, tasting packs, and artisan sodas.

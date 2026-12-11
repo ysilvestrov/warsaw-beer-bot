@@ -19,6 +19,8 @@ const SHOP_MATCHES = [
   'https://*.beerrepublic.eu/*',
   'https://bubblesbeers.com/*',
   'https://*.bubblesbeers.com/*',
+  'https://lamundial.es/*',
+  'https://*.lamundial.es/*',
   'https://onemorebeer.pl/*',
   'https://*.onemorebeer.pl/*',
   'https://beerfreak.org/*',
