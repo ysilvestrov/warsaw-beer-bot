@@ -100,15 +100,22 @@ function numberedSeriesHead(name: string, brewery: string): string | null {
   return head;
 }
 
-// #353: Guards on the descriptor-retry path. An input with a non-alcoholic descriptor or ABV <= 0.7
-// must never match an alcoholic candidate (>= 2.0%) and vice versa.
-const NON_ALCOHOLIC_REGEX = /\b(?:bezalkoholow\w*|non[- ]?alcoholic|alkofrei|alkoholfrei|nealko|0[,.]0%?|zero)\b/i;
+// #353 / #485: Guards across matchAgainst and descriptor-retry paths. An input with a
+// non-alcoholic descriptor or ABV <= 0.7 must never match an alcoholic candidate (>= 2.0%)
+// and vice versa. Lookbehind (?<![\d.,]) prevents decimal strengths like "5.0%" matching "0%".
+const NON_ALCOHOLIC_REGEX =
+  /(?:\b(?:bezalkoholow\w*|non[- ]?alcoholic|alkofrei|alkoholfrei|nealko|0[,.]0|zero)\b|(?<![\d.,])0(?:[,.]0+)?%)/i;
+// Candidate names with unknown ABV must not treat bare "zero" (e.g. "Zero Gravity Conehead", #484) as non-alcoholic.
+const NON_ALCOHOLIC_CANDIDATE_NAME_REGEX =
+  /(?:\b(?:bezalkoholow\w*|non[- ]?alcoholic|alkofrei|alkoholfrei|nealko)\b|(?<![\d.,])0(?:[,.]0+)?%)/i;
 
 function isAlcoholClassMismatch(inputAbv: number | null | undefined, rawName: string, cand: SearchResult): boolean {
   const isInputNonAlco = (inputAbv != null && Number.isFinite(inputAbv) && inputAbv <= 0.7) || NON_ALCOHOLIC_REGEX.test(rawName);
   const isCandNonAlco =
     (cand.abv != null && Number.isFinite(cand.abv) && cand.abv > 0 && cand.abv <= 0.7) ||
-    (cand.style != null && NON_ALCOHOLIC_REGEX.test(cand.style));
+    (cand.style != null && NON_ALCOHOLIC_REGEX.test(cand.style)) ||
+    ((cand.abv == null || !Number.isFinite(cand.abv) || cand.abv <= 0) &&
+      NON_ALCOHOLIC_CANDIDATE_NAME_REGEX.test(cand.beer_name));
 
   if (isInputNonAlco && cand.abv != null && Number.isFinite(cand.abv) && cand.abv >= 2.0) return true;
   if (!isInputNonAlco && inputAbv != null && Number.isFinite(inputAbv) && inputAbv >= 2.0 && isCandNonAlco) return true;
@@ -454,47 +461,104 @@ export function hasLongSharedToken(a: string[], b: string[]): boolean {
   );
 }
 
-function nearNameScore(targetValue: string, candidate: SearchResult, singletonStrictPool: boolean): number | null {
-  const targetTokens = nameTokens(targetValue);
-  if (targetTokens.length === 0) return null;
+const CIDER_CATEGORY_TOKENS = new Set(['cydr', 'cider']);
+
+function stripCiderCategory(norm: string): string | null {
+  const tokens = norm.split(' ').filter(Boolean);
+  const kept = tokens.filter((t) => !CIDER_CATEGORY_TOKENS.has(t));
+  if (kept.length === 0 || kept.length === tokens.length) return null;
+  return kept.join(' ');
+}
+
+function addCandidateVariant(variants: Map<string, number>, value: string, strippedPenaltyTokens: number): void {
+  const existing = variants.get(value);
+  if (existing === undefined || strippedPenaltyTokens < existing) {
+    variants.set(value, strippedPenaltyTokens);
+  }
+}
+
+function nearNameScore(
+  targetValue: string,
+  candidate: SearchResult,
+  singletonStrictPool: boolean,
+  confirmedBrandAliases: readonly string[] = [],
+  stripCider = false,
+): number | null {
+  if (nameTokens(targetValue).length === 0) return null;
+
+  const targetVariants = [targetValue];
+  if (stripCider) {
+    const strippedTarget = stripCiderCategory(targetValue);
+    if (strippedTarget && nameTokens(strippedTarget).length > 0) {
+      targetVariants.push(strippedTarget);
+    }
+  }
 
   const candidateNameNorm = normalizeName(candidate.beer_name);
   const candidateBreweryNorm = normalizeBrewery(candidate.brewery_name);
-  const candidateVariants = new Set([
-    candidateNameNorm,
-    stripBreweryFromName(candidateNameNorm, candidateBreweryNorm),
-    candIdentValue(candidate),
-  ]);
+  const candId = candIdentValue(candidate);
+  const candidateVariants = new Map<string, number>();
+  addCandidateVariant(candidateVariants, candidateNameNorm, 0);
+  addCandidateVariant(candidateVariants, stripBreweryFromName(candidateNameNorm, candidateBreweryNorm), 0);
+  addCandidateVariant(candidateVariants, candId, 0);
+
+  if (confirmedBrandAliases.length > 0) {
+    for (const base of new Set([candidateNameNorm, candId])) {
+      const baseLen = nameTokens(base).length;
+      for (const alias of confirmedBrandAliases) {
+        const stripped = stripBreweryFromName(base, alias);
+        if (stripped !== base) {
+          const penaltyTokens = Math.max(1, baseLen - nameTokens(stripped).length);
+          addCandidateVariant(candidateVariants, stripped, penaltyTokens);
+        }
+      }
+    }
+  }
+
+  if (stripCider) {
+    for (const [variant, penaltyTokens] of [...candidateVariants.entries()]) {
+      const strippedCandidate = stripCiderCategory(variant);
+      if (strippedCandidate) {
+        addCandidateVariant(candidateVariants, strippedCandidate, penaltyTokens);
+      }
+    }
+  }
 
   let best: number | null = null;
-  for (const variant of candidateVariants) {
-    const candidateTokens = nameTokens(variant);
-    if (candidateTokens.length === 0) continue;
+  for (const targetVariant of targetVariants) {
+    const targetTokens = nameTokens(targetVariant);
+    if (targetTokens.length === 0) continue;
 
-    let targetCovered = coverageScore(targetTokens, candidateTokens);
-    // #746: A single-token target must match its candidate counterpart exactly if the candidate has extra tokens;
-    // a fuzzy typo combined with extra tokens (e.g. `jozsef` -> `10th Anniversary Collab: Josef`) is never a near-match.
-    if (targetTokens.length === 1 && candidateTokens.length > 1 && targetCovered != null && targetCovered < 1.0) {
-      targetCovered = null;
-    }
-    if (targetCovered != null) {
-      const extraPenalty = Math.max(0, candidateTokens.length - targetTokens.length) * 0.03;
-      const score = targetCovered - extraPenalty;
-      best = best == null ? score : Math.max(best, score);
-    }
+    for (const [variant, strippedAliasTokens] of candidateVariants.entries()) {
+      const candidateTokens = nameTokens(variant);
+      if (candidateTokens.length === 0) continue;
+      const aliasPenalty = strippedAliasTokens * 0.03;
 
-    const candidateCovered = coverageScore(candidateTokens, targetTokens);
-    if (candidateCovered != null) {
-      const extraPenalty = Math.max(0, targetTokens.length - candidateTokens.length) * 0.03;
-      const score = candidateCovered - extraPenalty;
-      best = best == null ? score : Math.max(best, score);
-    }
+      let targetCovered = coverageScore(targetTokens, candidateTokens);
+      // #746: A single-token target must match its candidate counterpart exactly if the candidate has extra tokens;
+      // a fuzzy typo combined with extra tokens (e.g. `jozsef` -> `10th Anniversary Collab: Josef`) is never a near-match.
+      if (targetTokens.length === 1 && candidateTokens.length > 1 && targetCovered != null && targetCovered < 1.0) {
+        targetCovered = null;
+      }
+      if (targetCovered != null) {
+        const extraPenalty = Math.max(0, candidateTokens.length - targetTokens.length) * 0.03 + aliasPenalty;
+        const score = targetCovered - extraPenalty;
+        best = best == null ? score : Math.max(best, score);
+      }
 
-    // Last resort for reviewed one-candidate search results: the brewery gate is
-    // strict and the names share a distinctive long token, but each side has one
-    // extra descriptor ("Lagerbier ungespundet" vs "Schammelsdorfer Lagerbier").
-    if (singletonStrictPool && hasLongSharedToken(targetTokens, candidateTokens)) {
-      best = best == null ? 0.7 : Math.max(best, 0.7);
+      const candidateCovered = coverageScore(candidateTokens, targetTokens);
+      if (candidateCovered != null) {
+        const extraPenalty = Math.max(0, targetTokens.length - candidateTokens.length) * 0.03 + aliasPenalty;
+        const score = candidateCovered - extraPenalty;
+        best = best == null ? score : Math.max(best, score);
+      }
+
+      // Last resort for reviewed one-candidate search results: the brewery gate is
+      // strict and the names share a distinctive long token, but each side has one
+      // extra descriptor ("Lagerbier ungespundet" vs "Schammelsdorfer Lagerbier").
+      if (singletonStrictPool && hasLongSharedToken(targetTokens, candidateTokens)) {
+        best = best == null ? 0.7 : Math.max(best, 0.7);
+      }
     }
   }
 
@@ -818,6 +882,7 @@ export async function lookupBeer(
       .filter((j) => styleGate.keep(j.result.beer_name, j.result.brewery_name));
     const results = styleKept
       .filter((j) => !styleGate.vetoed || styleGate.confirms(j.result.beer_name, j.result.brewery_name))
+      .filter((j) => !isAlcoholClassMismatch(abv, identityName, j.result))
       .map((j) => j.result);
     const isCollabSideBrewery = (side: string, candBrewery: string[]): boolean => {
       const sideNorm = normalizeBrewery(side);
@@ -987,18 +1052,32 @@ export async function lookupBeer(
     // permits small edit-distance drift per token, and allows candidate-side suffixes,
     // but never upgrades relaxed brewery hits to approximate matches.
     if (strictPool.length > 0) {
+      const inputBreweryNorm = normalizeBrewery(brewery);
+      const inputBreweryTokenSet = new Set(
+        [inputBreweryNorm, ...inputBreweryAliases].flatMap((alias) => alias.split(' ').filter(Boolean)),
+      );
+      const confirmedBrandAliasesFor = (cand: SearchResult): string[] => {
+        if (normalizeBrewery(cand.brewery_name) === inputBreweryNorm) return [];
+        return breweryAliases(cand.brewery_name).filter((alias) => {
+          const tokens = alias.split(' ').filter(Boolean);
+          return tokens.length > 0 && tokens.every((token) => inputBreweryTokenSet.has(token));
+        });
+      };
       const nearMatches = strictPool
-        .flatMap((result) =>
-          targetNames.flatMap((targetName) => {
+        .flatMap((result) => {
+          const confirmedAliases = confirmedBrandAliasesFor(result);
+          return targetNames.flatMap((targetName) => {
             if (targetName.exactOnly) return [];
             const score =
               (identityAllowsApprox(targetName, candIdent(result), abv, result.abv)
-                ? nearNameScore(targetName.value, result, strictPool.length === 1)
+                ? nearNameScore(targetName.value, result, strictPool.length === 1, confirmedAliases, true)
                 : null) ??
-              swappedBrandNameScore(targetName.value, inputBreweryAliases, result);
+              (!isDescriptorAbvMismatch(abv, result.abv)
+                ? swappedBrandNameScore(targetName.value, inputBreweryAliases, result)
+                : null);
             return score == null ? [] : [{ result, score }];
-          }),
-        );
+          });
+        });
       if (nearMatches.length > 0) {
         const nearHit = pickScoredCandidate(nearMatches, abv);
         if (nearHit) return { kind: 'matched', result: nearHit };

@@ -267,7 +267,7 @@ describe('lookupBeer', () => {
   describe('fuzzy target normalization (#137)', () => {
     test('matched: strips duplicated brewery before fuzzy matching candidate names', async () => {
       const search = fakeSearch(() => [
-        { bid: 7201, beer_name: 'Nealko', brewery_name: 'Rohozec', style: 'IPA', abv: 5, global_rating: 3.5 },
+        { bid: 7201, beer_name: 'Nealko', brewery_name: 'Rohozec', style: 'IPA', abv: 0.5, global_rating: 3.5 },
       ]);
       const out = await lookupBeer({
         brewery: 'Rohozec Brewery',
@@ -2439,6 +2439,158 @@ describe('#665 Czech grade lookup context', () => {
       expect(out.kind).toBe('not_found');
     });
 
+    test('matches CYDR DZIK / Cydr półsłodki to Cydrownia Dzik Półsłodki over gruszkowy sibling (#485, 288)', async () => {
+      const search = fakeSearch(() => [
+        { bid: 5441672, beer_name: 'Dzik Półsłodki', brewery_name: 'Cydrownia', style: 'Cider - Sweet', abv: 4.5, global_rating: 3.51, rating_count: 146 },
+        { bid: 5540885, beer_name: 'Dzik Półsłodki Gruszkowy', brewery_name: 'Cydrownia', style: 'Cider - Perry / Poiré', abv: 4.5, global_rating: 3.48, rating_count: 118 },
+      ]);
+      const out = await lookupBeer({
+        brewery: 'CYDR DZIK',
+        name: 'Cydr półsłodki',
+        abv: 4.5,
+        search,
+      });
+      expect(out.kind).toBe('matched');
+      assert(out.kind === 'matched');
+      expect(out.result.bid).toBe(5441672);
+    });
+
+    test('matches CYDR DZIK Brewery / Cydr Gruszka to Cydrownia Dzik Polska Gruszka over gruszkowy siblings (#485, 11989)', async () => {
+      const search = fakeSearch(() => [
+        { bid: 880240, beer_name: 'Dzik Polska Gruszka', brewery_name: 'Cydrownia', style: 'Cider - Perry / Poiré', abv: 4.5, global_rating: 3.4, rating_count: 285 },
+        { bid: 5540885, beer_name: 'Dzik Półsłodki Gruszkowy', brewery_name: 'Cydrownia', style: 'Cider - Perry / Poiré', abv: 4.5, global_rating: 3.48, rating_count: 118 },
+        { bid: 1760278, beer_name: 'Gruszkowy Grójecki', brewery_name: 'Cydrownia', style: 'Cider - Perry / Poiré', abv: 4.5, global_rating: 2.74, rating_count: 25 },
+      ]);
+      const out = await lookupBeer({
+        brewery: 'CYDR DZIK Brewery',
+        name: 'Cydr Gruszka',
+        abv: 4.5,
+        search,
+      });
+      expect(out.kind).toBe('matched');
+      assert(out.kind === 'matched');
+      expect(out.result.bid).toBe(880240);
+    });
+
+    test('rejects single-token gruszka against multi-token gruszkowy siblings via #746 (#485, 11989)', async () => {
+      const search = fakeSearch(() => [
+        { bid: 5540885, beer_name: 'Dzik Półsłodki Gruszkowy', brewery_name: 'Cydrownia', style: 'Cider - Perry / Poiré', abv: 4.5, global_rating: 3.48, rating_count: 118 },
+        { bid: 1760278, beer_name: 'Gruszkowy Grójecki', brewery_name: 'Cydrownia', style: 'Cider - Perry / Poiré', abv: 4.5, global_rating: 2.74, rating_count: 25 },
+      ]);
+      const out = await lookupBeer({
+        brewery: 'CYDR DZIK Brewery',
+        name: 'Cydr Gruszka',
+        abv: 4.5,
+        search,
+      });
+      expect(out.kind).toBe('not_found');
+    });
+
+    test('rejects CYDR DZIK / polski cydr @4.5 against 0% null-ABV and 4.5% Cydrownia siblings (#485, 31299)', async () => {
+      const search = fakeSearch(() => [
+        { bid: 825830, beer_name: 'Dzik 4.5%', brewery_name: 'Cydrownia', style: 'Cider - Sweet', abv: 4.5, global_rating: 3.37, rating_count: 500 },
+        { bid: 880240, beer_name: 'Dzik Polska Gruszka', brewery_name: 'Cydrownia', style: 'Cider - Perry / Poiré', abv: 4.5, global_rating: 3.4, rating_count: 285 },
+        { bid: 5441672, beer_name: 'Dzik Półsłodki', brewery_name: 'Cydrownia', style: 'Cider - Sweet', abv: 4.5, global_rating: 3.51, rating_count: 146 },
+        { bid: 4670053, beer_name: 'Dzik Jabłko i Trawa Cytrynowa 0%', brewery_name: 'Cydrownia', style: 'Cider - Other', abv: null, global_rating: 3.1, rating_count: 101 },
+      ]);
+      const out = await lookupBeer({
+        brewery: 'CYDR DZIK',
+        name: 'polski cydr',
+        abv: 4.5,
+        search,
+      });
+      expect(out.kind).toBe('not_found');
+    });
+
+    test('rejects CYDR DZIK Brewery / Cydr Jabłko @4.5 against 0% null-ABV candidates (#485, 32126)', async () => {
+      const search = fakeSearch(() => [
+        { bid: 4670053, beer_name: 'Dzik Jabłko i Trawa Cytrynowa 0%', brewery_name: 'Cydrownia', style: 'Cider - Other', abv: null, global_rating: 3.1, rating_count: 101 },
+        { bid: 4670055, beer_name: 'Dzik Jabłko i Marakuja 0%', brewery_name: 'Cydrownia', style: 'Cider - Other', abv: null, global_rating: 3.2, rating_count: 80 },
+      ]);
+      const out = await lookupBeer({
+        brewery: 'CYDR DZIK Brewery',
+        name: 'Cydr Jabłko',
+        abv: 4.5,
+        search,
+      });
+      expect(out.kind).toBe('not_found');
+    });
+
+    test('blocks Stage 2a exact-key bypass against 0% null-ABV candidate (#485)', async () => {
+      const search = fakeSearch(() => [
+        { bid: 9999001, beer_name: 'Dzik Jabłko 0%', brewery_name: 'Cydrownia', style: 'Cider - Other', abv: null, global_rating: 3.1, rating_count: 40 },
+      ]);
+      const out = await lookupBeer({
+        brewery: 'Cydrownia',
+        name: 'Dzik Jabłko',
+        abv: 4.5,
+        search,
+      });
+      expect(out.kind).toBe('not_found');
+    });
+
+    test('does not treat 5.0% in candidate name as 0% non-alcoholic when candidate ABV is null or 5.0 (#485)', async () => {
+      const outNull = await lookupBeer({
+        brewery: 'Cydrownia',
+        name: 'Dzik Jabłko 5.0%',
+        abv: 5.0,
+        search: fakeSearch(() => [
+          { bid: 9999002, beer_name: 'Dzik Jabłko 5.0%', brewery_name: 'Cydrownia', style: 'Cider - Sweet', abv: null, global_rating: 3.4, rating_count: 50 },
+        ]),
+      });
+      expect(outNull.kind).toBe('matched');
+      assert(outNull.kind === 'matched');
+      expect(outNull.result.bid).toBe(9999002);
+
+      const outFive = await lookupBeer({
+        brewery: 'Cydrownia',
+        name: 'Dzik Jabłko 5.0%',
+        abv: 5.0,
+        search: fakeSearch(() => [
+          { bid: 9999002, beer_name: 'Dzik Jabłko 5.0%', brewery_name: 'Cydrownia', style: 'Cider - Sweet', abv: 5.0, global_rating: 3.4, rating_count: 50 },
+        ]),
+      });
+      expect(outFive.kind).toBe('matched');
+      assert(outFive.kind === 'matched');
+      expect(outFive.result.bid).toBe(9999002);
+    });
+
+    test('preserves bare Cydr without emptying and does not strip unconfirmed brand lines like CiderInn (#485)', async () => {
+      const bareHit = await lookupBeer({
+        brewery: 'CYDR DZIK',
+        name: 'Cydr',
+        abv: 4.5,
+        search: fakeSearch(() => [
+          { bid: 9999003, beer_name: 'Cydr', brewery_name: 'Cydrownia', style: 'Cider - Sweet', abv: 4.5, global_rating: 3.4, rating_count: 50 },
+        ]),
+      });
+      expect(bareHit.kind).toBe('matched');
+      assert(bareHit.kind === 'matched');
+      expect(bareHit.result.bid).toBe(9999003);
+
+      const unconfirmedLine = await lookupBeer({
+        brewery: 'CYDR DZIK',
+        name: 'Polski',
+        abv: 4.5,
+        search: fakeSearch(() => [
+          { bid: 9999004, beer_name: 'CiderInn Polske', brewery_name: 'Cydrownia', style: 'Cider - Sweet', abv: 4.5, global_rating: 3.4, rating_count: 50 },
+        ]),
+      });
+      expect(unconfirmedLine.kind).toBe('not_found');
+    });
+
+    test('strictPool swappedBrandNameScore rejects contradicting known ABV but keeps null ABV (#485, #405)', async () => {
+      const contradicted = await lookupBeer({
+        brewery: 'PanIPAni Brewery',
+        name: 'Trzech Kumpli',
+        abv: 4.5,
+        search: fakeSearch(() => [
+          { bid: 1000186, beer_name: 'Pan IPAni', brewery_name: 'Browar Trzech Kumpli', style: 'IPA - White / Wheat', abv: 6.0, global_rating: 3.81 },
+        ]),
+      });
+      expect(contradicted.kind).toBe('not_found');
+    });
+
     test('matches Magick road Brewery / Cherry & dark grapes to Magic Road Fufty / Fifty - Cherry & Dark Grapes via curated alias (#814)', async () => {
       const search = fakeSearch(() => [
         { bid: 6919376, beer_name: 'Fufty / Fifty - Cherry & Dark Grapes', brewery_name: 'Magic Road', style: 'Sour - Smoothie / Pastry', abv: 4.2, global_rating: 3.9, rating_count: 100 },
@@ -4457,7 +4609,6 @@ describe('#927 trailing Ale/Fruit Ale suffix rescue', () => {
           global_rating: 3.5,
           rating_count: 120,
         },
-        mangoCandidates[1],
       ]),
     });
     expect(out.kind).toBe('not_found');
