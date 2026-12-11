@@ -142,13 +142,15 @@ function readMetadata(dir: string, id: string): SnapshotMetadata | null {
  * The newest finished snapshot (by mtime, as retention orders them) when it is younger than
  * `windowMs` and has valid metadata, or null. Age exactly equal to the window is too old; a file dated in the
  * future (a clock step) is not trusted either. Nothing is touched: the mtime a reuse leaves alone
- * is what stops polling from keeping a snapshot alive forever.
+ * is what stops polling from keeping a snapshot alive forever. Age is measured at the clock's
+ * precision: mtimeMs carries sub-millisecond digits that `nowMs` (whole milliseconds) lacks, so a
+ * file written within the same millisecond would otherwise look dated in the future (#1077).
  */
 export function findReusableSnapshot(stateDir: string, nowMs: number, windowMs: number): (SnapshotMetadata & { id: string }) | null {
   const dir = dirOf(stateDir);
   if (windowMs <= 0 || !existsSync(dir)) return null;
   const [newest] = gzipEntries(dir)
-    .map(({ name, mtimeMs, size }) => ({ name, size, age: nowMs - mtimeMs }))
+    .map(({ name, mtimeMs, size }) => ({ name, size, age: nowMs - Math.floor(mtimeMs) }))
     .filter((f) => f.age >= 0)
     .sort((a, b) => a.age - b.age);
   // Only the newest is considered: one that is too old, or has no valid metadata, means a build,
