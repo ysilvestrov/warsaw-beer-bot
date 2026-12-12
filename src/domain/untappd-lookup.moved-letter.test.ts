@@ -168,3 +168,67 @@ describe('#659 moved-letter rescue', () => {
     expect(out.kind).toBe('not_found');
   });
 });
+
+describe('#961 SPO alias + Roman calendar years in moved-letter rescue', () => {
+  const SPO_GARDEN = [
+    r(4526759, 'Nano Brasserie SPO', 'Petits Fruits Rouges Du Jardin', 6.4, 199),
+    r(6433389, 'Nano Brasserie SPO', 'Petits Fruits Rouges Du Jardin MMXXV', 5.7, 145),
+    r(5578276, 'Nano Brasserie SPO', 'Petits Fruits Rouges Du Jardin MMXXIII (2023)', 6.2, 126),
+    r(5025957, 'Nano Brasserie SPO', 'Petits Fruits Rouges Du Jardin MMXXII (2022)', 7.4, 57),
+    r(5988867, 'Nano Brasserie SPO', 'Petits Fruits Rouges du Jardin MMXXIV (2024)', 6.2, 50),
+  ];
+
+  const SPO_PINOT = [
+    r(6216704, 'Nano Brasserie SPO', 'Saison Marc De Pinot Noir 2024', 5.9, 242),
+    r(5312562, 'Nano Brasserie SPO', 'Saison Marc De Pinot Noir (2023)', 8.3, 146),
+    r(7024505, 'Nano Brasserie SPO', 'Saison Marc De Pinot Noir (2024)', 5.9, 2),
+  ];
+
+  test('68459: Petits Fruits Rogues Du Jardin @5.7 matches MMXXV (bid 6433389)', async () => {
+    const out = await lookupBeer({
+      brewery: 'SPO Brewery',
+      name: 'Petits Fruits Rogues Du Jardin',
+      abv: 5.7,
+      search: fakeSearch(SPO_GARDEN),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 6433389 } });
+  });
+
+  test('68459 negative: missing or conflicting ABV stays not_found', async () => {
+    const noAbv = await lookupBeer({
+      brewery: 'SPO Brewery',
+      name: 'Petits Fruits Rogues Du Jardin',
+      abv: null,
+      search: fakeSearch(SPO_GARDEN),
+    });
+    expect(noAbv.kind).toBe('not_found');
+
+    const badAbv = await lookupBeer({
+      brewery: 'SPO Brewery',
+      name: 'Petits Fruits Rogues Du Jardin',
+      abv: 6.0,
+      search: fakeSearch(SPO_GARDEN),
+    });
+    expect(badAbv.kind).toBe('not_found');
+  });
+
+  test('68475: duplicate Untappd 2024 entries at 5.9% keep movedLetterRescue at not_found', async () => {
+    const out = await lookupBeer({
+      brewery: 'SPO Brewery',
+      name: 'Saison Marc De Piont Noir',
+      abv: 5.9,
+      search: fakeSearch(SPO_PINOT),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('marked Roman edition (#MMXXV vs #MMXXIV) is not matched across editions', async () => {
+    const out = await lookupBeer({
+      brewery: 'Browar Testowy',
+      name: 'Garden Series #MMXXV',
+      abv: 6.0,
+      search: fakeSearch([r(999001, 'Browar Testowy', 'Garden Series #MMXXIV', 6.0)]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+});

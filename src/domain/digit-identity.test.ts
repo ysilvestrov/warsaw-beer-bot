@@ -696,3 +696,29 @@ describe('#953 anniversary <N>Y tokens', () => {
     expect(read.versions).toEqual(versions);
   });
 });
+
+describe('Roman calendar years MMX–MMXXIX (#961)', () => {
+  test('reads MMX–MMXXIX into years and clears hasLetters when bare year', () => {
+    expect(readNameDigits('Petits Fruits Rouges Du Jardin MMXXV').years).toEqual(['2025']);
+    expect(readNameDigits('Petits Fruits Rouges Du Jardin MMXXIII (2023)').years).toEqual(['2023']);
+    expect(readNameDigits('MMXXV')).toEqual({
+      numbers: [], soft: [], grades: [], versions: [], years: ['2025'], hasLetters: false,
+    });
+    expect(readNameDigits('BrewDog MMXXX')).toEqual({
+      numbers: [], soft: [], grades: [], versions: [], years: [], hasLetters: true,
+    });
+    expect(readNameDigits('Series #MMXXV')).toEqual({
+      numbers: ['2025'], soft: [], grades: [], versions: [], years: [], hasLetters: true,
+    });
+  });
+
+  test.each<[string, string, DigitIdentity]>([
+    ['Petits Fruits Rogues Du Jardin MMXXV', 'Petits Fruits Rouges Du Jardin (2025)', 'same'],
+    ['Petits Fruits Rogues Du Jardin MMXXV', 'Petits Fruits Rouges Du Jardin MMXXIV', 'different'],
+    ['Petits Fruits Rogues Du Jardin', 'Petits Fruits Rouges Du Jardin MMXXV', 'year-fallback'],
+    ['Garden Series #MMXXV', 'Garden Series #MMXXIV', 'different'],
+    ['Garden Series #MMXXV', 'Garden Series #2025', 'same'],
+  ])('%s / %s -> %s', (a, b, expected) => {
+    expect(digitIdentity(readNameDigits(a), readNameDigits(b))).toBe(expected);
+  });
+});

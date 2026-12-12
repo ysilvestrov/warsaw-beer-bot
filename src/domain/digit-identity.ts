@@ -8,7 +8,7 @@
 // The rules below are measured, not guessed (spec 2026-09-16-636-digit-identity-design.md, prototype over
 // 1 658 known-different pairs, 55 known-same pairs and 1 494 live tap links).
 
-import { baseNormalize, stripLegalForm, canonicalizeBreweryBrand, expandAnniversaryYearAbbrev, extractAnniversaryYears, BREWERY_NOISE, BREWERY_COLLAB_SEP } from './normalize';
+import { baseNormalize, stripLegalForm, canonicalizeBreweryBrand, expandAnniversaryYearAbbrev, extractAnniversaryYears, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR, HASH_MARKER_BEFORE, BREWERY_NOISE, BREWERY_COLLAB_SEP } from './normalize';
 import { isAleStyle } from './czech-grade';
 
 export interface DigitIdentityContext {
@@ -57,7 +57,6 @@ const YEAR_APOSTROPHE_AFTER = /(?<![\p{L}\p{N}])(\d{2})['’](?=[\s):,\]\-]|$)/g
 // to its unit (`0,5l`) and reads the `0`.
 const NUMBER = /(?<![\p{L}\p{N}])(?<!\p{N}[.,])(v?)(\d+(?:[.,]\d+)?)(?![.,]\p{N})((?:st|nd|rd|th)?)(?![\p{L}\p{N}])/giu;
 const MARKER_BEFORE = /(?:#|\b(?:no|nr|vol|batch|edition|part)\.?)\s*$/i;
-const HASH_MARKER_BEFORE = /(?:#|\b(?:no|nr)\.?)\s*$/i;
 const YEAR = /^(?:19|20)\d{2}$/;
 const VERSION = /^\d+\.0$/;
 // Measured range for an unmarked grade-like integer. Deliberately NOT czech-grade.ts GRADE_MIN/MAX (7–20):
@@ -103,13 +102,25 @@ function readOrdinaryNameDigits(name: string): NameDigits {
     else if (!marked && /^\d+$/.test(value) && +value >= SOFT_MIN && +value <= SOFT_MAX) soft.push(value);
     else numbers.push(value);
   }
+  const romanYearSpans: Span[] = [];
+  for (const m of s.matchAll(ROMAN_CALENDAR_YEAR)) {
+    const year = parseRomanCalendarYear(m[1]);
+    if (!year) continue;
+    if (HASH_MARKER_BEFORE.test(s.slice(0, m.index))) {
+      numbers.push(year);
+    } else {
+      years.add(year);
+      romanYearSpans.push({ start: m.index, end: m.index + m[0].length });
+    }
+  }
+  const hasLettersScan = romanYearSpans.length > 0 ? maskSpans(s, romanYearSpans) : s;
   return {
     numbers: numbers.sort(),
     soft: soft.sort(),
     grades: grades.sort(),
     versions: versions.sort(),
     years: [...years].sort(),
-    hasLetters: /\p{L}/u.test(s),
+    hasLetters: /\p{L}/u.test(hasLettersScan),
     ...(anniversaryYears.length > 0 ? { anniversaryYears } : {}),
   };
 }
