@@ -203,3 +203,12 @@ test('the whole read has one deadline: past it, no further request is made (AI r
   // 70 s, then 140 s: the comments request would start past the deadline and is never made.
   expect(gh.calls).toEqual([pullsUrl(1), `${BASE}/issues/1099`]);
 });
+
+test('a fractional clock (performance.now) still gives every request a valid timeout (AI review)', async () => {
+  const gh = fakeGithub({ [pullsUrl(1)]: [], [commentsUrl(1)]: [] });
+  // Less than 30 s left and a fractional remainder: without rounding, building the signal throws.
+  expect(await readAgentActivity({ token: 't', repo: REPO, fetchImpl: gh.fetchImpl, now: () => 1234.5678, deadlineMs: 10_000.25 }, FROM, TO)).toEqual({
+    ok: true, value: { claude: { specs: 0, prs: 0, decisions: 0, closed: 0 }, agy: { specs: 0, prs: 0, decisions: 0, closed: 0 } },
+  });
+});
+
