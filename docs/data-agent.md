@@ -336,7 +336,8 @@ npm run -s data-agent -- <команда> …
   `already_marked` `apply` не пише ніколи, тож вони не входять у жоден лічильник вище. Для кожного
   файлу `tally.rescued` = `rescuedMarked` + `rescuedAlreadyMarked` + пропущені `rescued`, так само для
   `unrescued`; `tally.inconclusive` і `tally.already_marked` — рядки, яким `apply` нічого не дав за
-  побудовою. Код 0 без цих чисел — не «застосовано»: рахуй за ними.
+  побудовою (`tally.already_marked` у нових файлах завжди 0: з #1087 проба пробує позначені рядки).
+  Код 0 без цих чисел — не «застосовано»: рахуй за ними.
   `skipped` — рядки, яких не записано, бо між пробою й застосуванням щось зрушило; кожен названо
   причиною `skipped.reason`: `missing` — рядка вже немає; `not_orphan` — рядок уже злінковано з
   Untappd; `retired` — рядок вилучено з пулу; `issue_moved` — рядок перетріажено на інше issue;
@@ -513,7 +514,7 @@ npm run -s data-agent -- <команда> …
   `null`, якщо сервіс його не знає (§8). Його ж несе відповідь `closeout`.
 
   `rowsTotal` — рядків після курсора на початку; `probed` — рядків у збереженому файлі
-  (`already_marked` включно: рядок з маркером `unrescued` не пробується, лише записується);
+  (рядок з маркером `unrescued` пробується як усі, #1087);
   `rowsRemaining` — рядків після останнього обробленого, пораховано після прогону тим самим
   фільтром; `nextAfterBeerId` — `null` **тоді й лише тоді**, коли `rowsRemaining` = 0, інакше —
   курсор для наступного виклику. `--limit` клієнт приймає будь-який додатний, сервер — не більше
@@ -558,7 +559,6 @@ npm run -s data-agent -- <команда> …
 | `adjudicate` 0, `nextAfterBeerId` = N | ще виклик з `--after-beer-id N`, якщо `budgetRemaining.adjudicate` ≥ K + 2; інакше — наступний прогін після 00:00 UTC |
 | `adjudicate` 0, `probed` 0, `rowsTotal` > 0 (курсор не зрушив) | зупинка за бюджетом посеред сторінки. Два дні поспіль — `agent:needs-human` |
 | `tally.inconclusive` > 0 | для цих рядків вердикту немає; перепробувати пізніше; ніколи не подавати їх як `unrescued` |
-| `tally.already_marked` > 0 | ці рядки мають маркер `unrescued` і не пробувались; новий вердикт по них вимагає явного ре-арму |
 | у відповіді бракує поля, яке тут названо | розбіжність версій: не вважати виконаним; зупинитися й повідомити |
 | `search` 0, порожній `results` | не висновок про відсутність; для `hydrate`: відсутній bid — немає надійного запису, `null` — такого bid немає |
 | закриття issue, яке чинить фікс | спершу `deployed --contains <merge-коміт фіксу>`. 0 → далі `closeout`; 20 → чекати деплою, не закривати; 22 → чекати названий у stderr час і повторити, не закривати; 21 → не закривати; що робити, каже причина в stderr. `<commit> is not on origin/main — pass the merge commit …` і `git could not compare <commit> with origin/main (exit <n>) — run git fetch origin main …` → `git fetch origin main`, переконатися, що аргумент — `merge_commit_sha`, повторити **один** раз, далі коментар; `shallow clone — run git fetch --unshallow` → `git fetch --unshallow origin` і повторити один раз. Решта — залишити коментар (причину друкує stderr: `the service names no code revision …`, `git could not be started — is git installed?`, `git rev-parse failed (exit <n>) — is this a git checkout?`, `git rev-parse --is-shallow-repository answered unexpectedly — cannot compare commits`, `git timed out after 60 s — cannot compare commits`, `/healthz did not answer ok:true`, `git could not compare <commit> with <revision> (exit <n>) — is the commit fetched?` або, коли код уже містить коміт, `the fix is deployed, but /healthz gives no usable uptimeSeconds (<значення>) — the service is older than this check or broken`) |
@@ -818,7 +818,9 @@ sudo -n -u warsaw-beer-bot bash -lc "rm /tmp/verdict-$ID.json"
 відмовляє, якщо час проби в майбутньому або файл старший за вікно (без `--force`); далі кожен
 вердикт `rescued`/`unrescued` звіряється з поточним рядком однією транзакцією і пропускається з
 причиною (`missing`, `not_orphan`, `retired`, `issue_moved`, `input_changed`, `lookup_moved`), якщо
-рядок зрушив від часу проби. `inconclusive` і `already_marked` не пишуться ніколи. Вихід — рядок
+рядок зрушив від часу проби. `lookup_moved` дає й маркер `unrescued`, відмінний від того, який бачила
+проба: його замінив новіший вимір (#1087). `inconclusive` і `already_marked` не пишуться ніколи
+(`already_marked` проба з #1087 не видає; поле лишилось для старих файлів). Вихід — рядок
 `unrescued marked …; rescued marked …` і по рядку на кожен пропуск.
 
 Файл, який застосовувати не треба, просто лишається: його прибере семиденне очищення.
