@@ -314,36 +314,50 @@ describe('ci.yml aggregator (image spec §3.1)', () => {
   const ci = job('ci');
   const script = runBlock(ci);
 
-  it('waits for scope, build and image, always', () => {
-    expect(ci.map((l) => l.trim())).toEqual(expect.arrayContaining(['needs: [scope, build, image]', 'if: always()']));
+  it('waits for scope, build, image and maintainer-edits, always', () => {
+    expect(ci.map((l) => l.trim())).toEqual(
+      expect.arrayContaining(['needs: [scope, build, image, maintainer-edits]', 'if: always()']),
+    );
   });
 
   // The aggregator's own shell, run as Actions runs it (bash -e) for every outcome.
   // On a full run `image` must succeed, so skipped is a failure; on a decisions-only PR it must be
-  // exactly skipped; a scope that did not succeed fails everything.
+  // exactly skipped; a scope that did not succeed fails everything. `maintainer-edits` (spec
+  // 2026-12-12) must succeed on a pull request and be exactly skipped on a push.
   it.each([
-    ['success', 'false', 'success', 'success', 0],
-    ['success', 'false', 'success', 'skipped', 1],
-    ['success', 'false', 'success', 'failure', 1],
-    ['success', 'false', 'success', 'cancelled', 1],
-    ['success', 'false', 'failure', 'success', 1],
-    ['success', 'false', 'failure', 'skipped', 1],
-    ['success', 'false', 'cancelled', 'skipped', 1],
-    ['success', 'true', 'success', 'skipped', 0],
-    ['success', 'true', 'success', 'success', 1],
-    ['success', 'true', 'success', 'failure', 1],
-    ['success', 'true', 'failure', 'skipped', 1],
-    ['success', '', 'success', 'skipped', 1],
-    ['failure', '', 'skipped', 'skipped', 1],
-    ['failure', 'true', 'success', 'skipped', 1],
-    ['cancelled', 'true', 'success', 'skipped', 1],
-  ])('scope=%s decisions_only=%j build=%s image=%s exits %i', (scope, decisionsOnly, build, imageResult, code) => {
-    const r = spawnSync('bash', ['-e', '-c', script], {
-      encoding: 'utf8',
-      env: { PATH: process.env.PATH, SCOPE: scope, DECISIONS_ONLY: decisionsOnly, BUILD: build, IMAGE: imageResult },
+    ['pull_request', 'success', 'success', 'false', 'success', 'success', 0],
+    ['pull_request', 'success', 'success', 'false', 'success', 'skipped', 1],
+    ['pull_request', 'success', 'success', 'false', 'success', 'failure', 1],
+    ['pull_request', 'success', 'success', 'false', 'success', 'cancelled', 1],
+    ['pull_request', 'success', 'success', 'false', 'failure', 'success', 1],
+    ['pull_request', 'success', 'success', 'false', 'failure', 'skipped', 1],
+    ['pull_request', 'success', 'success', 'false', 'cancelled', 'skipped', 1],
+    ['pull_request', 'success', 'success', 'true', 'success', 'skipped', 0],
+    ['pull_request', 'success', 'success', 'true', 'success', 'success', 1],
+    ['pull_request', 'success', 'success', 'true', 'success', 'failure', 1],
+    ['pull_request', 'success', 'success', 'true', 'failure', 'skipped', 1],
+    ['pull_request', 'success', 'success', '', 'success', 'skipped', 1],
+    ['pull_request', 'success', 'failure', '', 'skipped', 'skipped', 1],
+    ['pull_request', 'success', 'failure', 'true', 'success', 'skipped', 1],
+    ['pull_request', 'success', 'cancelled', 'true', 'success', 'skipped', 1],
+    ['pull_request', 'failure', 'success', 'false', 'success', 'success', 1],
+    ['pull_request', 'cancelled', 'success', 'false', 'success', 'success', 1],
+    ['pull_request', 'skipped', 'success', 'false', 'success', 'success', 1],
+    ['pull_request', 'failure', 'success', 'true', 'success', 'skipped', 1],
+    ['push', 'skipped', 'success', 'false', 'success', 'success', 0],
+    ['push', 'success', 'success', 'false', 'success', 'success', 1],
+    ['push', 'failure', 'success', 'false', 'success', 'success', 1],
+  ])('event=%s maintainer-edits=%s scope=%s decisions_only=%j build=%s image=%s exits %i',
+    (event, edits, scope, decisionsOnly, build, imageResult, code) => {
+      const r = spawnSync('bash', ['-e', '-c', script], {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH, EVENT: event, EDITS: edits,
+          SCOPE: scope, DECISIONS_ONLY: decisionsOnly, BUILD: build, IMAGE: imageResult,
+        },
+      });
+      expect(r.status).toBe(code);
     });
-    expect(r.status).toBe(code);
-  });
 });
 
 // Ядро-2б: the host judges audits with deploy/release/audit_verdict.py, a stdlib port of
