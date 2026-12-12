@@ -7,30 +7,32 @@ const allGreen: StatusReport = {
     { subsystem: 'untappd', colour: 'green', reasons: [] },
     { subsystem: 'infra', colour: 'green', reasons: [] },
   ],
-  footers: [], events: [], users: [], trends: [],
+  footers: [], events: [], agents: [], users: [], trends: [],
 };
 
 test('an all-green day with nothing else is the header and the light row only', () => {
   expect(renderStatusReport(allGreen)).toBe('🟢 Статус бота — 2026-10-06 09:00 · все гаразд\n\n🟢 Крани  🟢 Untappd  🟢 Інфраструктура');
 });
 
-test('full layout: reasons only under non-green, footers, then events, users, trends', () => {
+test('full layout: reasons only under non-green, footers, then events, agents, users, trends', () => {
   const report: StatusReport = {
     stamp: '2026-10-06 09:00', overall: 'red',
     subsystems: [
       { subsystem: 'taps', colour: 'green', reasons: [] },
       { subsystem: 'untappd', colour: 'red', reasons: ['канарка пошуку порожня на останньому запуску (05:30)'] },
       { subsystem: 'orphans', colour: 'yellow', reasons: ['тріаж сиріт сьогодні не відпрацював', 'спростованих retire: 2 → 5'] },
+      { subsystem: 'agents', colour: 'yellow', reasons: ['Claude: 0 runs за добу'] },
     ],
     footers: ['історія: 3/7 днів — порівняльні правила без потрібних днів ще не діють'],
     events: ['Тріаж: 7 рядків'],
+    agents: ['Claude: 0 специфікацій, 0 PR, 0 рішень, 0 issue closed (0 runs)', 'AGY: 1 специфікація, 0 PR, 0 рішень, 0 issue closed (runs не відстежуються)'],
     users: ['розширення /match (вчора): 3 запитів · 1 анонім. · 200 пив'],
     trends: ['сиріт у черзі: 100 → 121 (+21 % за тиждень)'],
   };
   expect(renderStatusReport(report)).toBe([
     '🔴 Статус бота — 2026-10-06 09:00 · потрібна реакція',
     '',
-    '🟢 Крани  🔴 Untappd  🟡 Сироти',
+    '🟢 Крани  🔴 Untappd  🟡 Сироти  🟡 Агенти',
     '',
     '🔴 Untappd',
     '  • канарка пошуку порожня на останньому запуску (05:30)',
@@ -39,10 +41,17 @@ test('full layout: reasons only under non-green, footers, then events, users, tr
     '  • тріаж сиріт сьогодні не відпрацював',
     '  • спростованих retire: 2 → 5',
     '',
+    '🟡 Агенти',
+    '  • Claude: 0 runs за добу',
+    '',
     'ℹ️ історія: 3/7 днів — порівняльні правила без потрібних днів ще не діють',
     '',
     'Події',
     '  • Тріаж: 7 рядків',
+    '',
+    'Агенти',
+    '  • Claude: 0 специфікацій, 0 PR, 0 рішень, 0 issue closed (0 runs)',
+    '  • AGY: 1 специфікація, 0 PR, 0 рішень, 0 issue closed (runs не відстежуються)',
     '',
     'Живі користувачі',
     '  • розширення /match (вчора): 3 запитів · 1 анонім. · 200 пив',

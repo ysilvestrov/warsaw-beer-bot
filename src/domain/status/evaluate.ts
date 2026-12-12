@@ -2,7 +2,8 @@ import type { Colour, Evaluation, FestEye, FestInputs, StatusInputs, SubsystemId
 import { EYE_GAP_MS, FAST_EYES_GAP_MS, longestGap } from '../fest/eye-health';
 import { hostPatchFindings } from './host-patch';
 import { upstreamFindings } from './host-upstream';
-import { STATUS_RULES as R } from './rules';
+import { evaluateAgents } from './agents';
+import { STATUS_RULES as R, TRACKED_AGENTS } from './rules';
 import { gib, groupThousands, median, parseIsoInstant, previousDays, shiftDate, snapshotOn, warsawClock } from './helpers';
 
 type Finding = { colour: 'yellow' | 'red'; reason: string };
@@ -235,6 +236,7 @@ export function evaluateAll(i: StatusInputs): StatusEvaluation {
     evaluateOrphans(i),
     evaluateChannels(i),
     ...(i.fest === null ? [] : [evaluateFest(i.fest, i.now)]),
+    evaluateAgents(i.agents, TRACKED_AGENTS),
     evaluateInfra(i),
   ];
   const known = Array.from({ length: R.historyDays }, (_, k) => shiftDate(i.dateKey, -(k + 1)))

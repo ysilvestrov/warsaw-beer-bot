@@ -16,6 +16,7 @@ import { listStatusSnapshots, saveStatusSnapshot } from '../storage/status_snaps
 import { recordHandlerFailure } from '../storage/handler_failures';
 import { GREEN_METRICS } from '../domain/status/test-inputs';
 import { TRIAGE_LAST_RESULT_KEY } from './orphan-triage';
+import { recordAgentRun } from '../storage/agent_runs';
 
 // This dev host is the production host: no test may fall back to the real default paths.
 const missingMonitor = {
@@ -452,6 +453,12 @@ describe('dailyStatusEnvDeps', () => {
   it('without it the owner is left to the reader (`id -u ysi`, as before)', () => {
     expect(dailyStatusEnvDeps(loadEnv(base))).toEqual({ repo: 'ysilvestrov/warsaw-beer-bot', testDiagnosticsUid: undefined, festEyes: { mcp: false, server: false } });
   });
+  it('reads the agents from GitHub only when a token is configured', () => {
+    expect([
+      typeof dailyStatusEnvDeps(loadEnv({ ...base, GITHUB_TOKEN: 'ghp_x' })).agentActivity,
+      'agentActivity' in dailyStatusEnvDeps(loadEnv(base)),
+    ]).toEqual(['function', false]);
+  });
   it('tells the status which fest eyes are configured (#885)', () => {
     expect(dailyStatusEnvDeps(loadEnv({ ...base, FEST_MCP_URL: 'https://mcp.example/mcp', UNTAPPD_SESSION_COOKIE: 'c' })).festEyes)
       .toEqual({ mcp: true, server: true });
@@ -485,4 +492,65 @@ test('dailyStatus: testDiagnosticsUid reaches the monitor reader — disk is rea
     syncBuiltinESMExports();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// spec 2026-12-12-agent-daily-metrics: the previous Warsaw day — 2026-10-05, UTC+2 then.
+describe('dailyStatus: agents', () => {
+  const now = () => new Date('2026-10-06T07:00:00Z');
+  const counts = (prs: number, closed: number) => ({ specs: 0, prs, decisions: 0, closed });
+
+  test('reads GitHub for the previous Warsaw day and shows a line per agent with the runs of that day', async () => {
+    const db = emptyDb();
+    recordAgentRun(db, 'claude', '2026-10-04T21:59:59.999Z'); // the day before: out
+    recordAgentRun(db, 'claude', '2026-10-04T22:00:00.000Z');
+    recordAgentRun(db, 'claude', '2026-10-05T07:00:00.000Z');
+    recordAgentRun(db, 'claude', '2026-10-05T22:00:00.000Z'); // today: out
+    const asked: [string, string][] = [];
+    const sent: string[] = [];
+    await dailyStatus({
+      db, log: silentLog, now, ...missingMonitor, notifyAdmin: async (m) => { sent.push(m); },
+      agentActivity: async (from, to) => { asked.push([from, to]); return { ok: true, value: { claude: counts(1, 2), agy: counts(1, 0) } }; },
+    });
+    expect(asked).toEqual([['2026-10-04T22:00:00.000Z', '2026-10-05T22:00:00.000Z']]);
+    const lines = sent[0].split('\n');
+    expect(lines.slice(lines.indexOf('Агенти'), lines.indexOf('Агенти') + 3)).toEqual([
+      'Агенти',
+      '  • Claude: 0 специфікацій, 1 PR, 0 рішень, 2 issue closed (2 runs)',
+      '  • AGY: 0 специфікацій, 1 PR, 0 рішень, 0 issue closed (runs не відстежуються)',
+    ]);
+    expect(lines.filter((l) => l.includes('runs за добу') || l.startsWith('🟡 Агенти'))).toEqual([]);
+  });
+
+  test('no run of Claude in the day and no GitHub reader: Агенти is yellow with both reasons', async () => {
+    const db = emptyDb();
+    const sent: string[] = [];
+    await dailyStatus({ db, log: silentLog, now, ...missingMonitor, notifyAdmin: async (m) => { sent.push(m); } });
+    const lines = sent[0].split('\n');
+    expect(lines.slice(lines.indexOf('🟡 Агенти'), lines.indexOf('🟡 Агенти') + 3)).toEqual([
+      '🟡 Агенти', '  • Claude: 0 runs за добу', '  • нема даних: GitHub — GitHub не налаштовано',
+    ]);
+  });
+
+  test('a reader that throws is unread data, not a lost report', async () => {
+    const db = emptyDb();
+    recordAgentRun(db, 'claude', '2026-10-05T07:00:00.000Z');
+    const sent: string[] = [];
+    await dailyStatus({
+      db, log: silentLog, now, ...missingMonitor, notifyAdmin: async (m) => { sent.push(m); },
+      agentActivity: async () => { throw new Error('socket hang up'); },
+    });
+    const lines = sent[0].split('\n');
+    expect(lines.slice(lines.indexOf('🟡 Агенти'), lines.indexOf('🟡 Агенти') + 2)).toEqual([
+      '🟡 Агенти', '  • нема даних: GitHub — socket hang up',
+    ]);
+    expect(lines).toContain('  • Claude: PR — нема даних (1 run)');
+  });
+
+  test('runs older than the snapshot retention are pruned by the report', () => {
+    const db = emptyDb();
+    recordAgentRun(db, 'claude', '2026-07-07T23:59:59.999Z');
+    recordAgentRun(db, 'claude', '2026-07-08T00:00:00.000Z');
+    buildDailyReport(db, now(), '2026-10-06', missingMonitor);
+    expect(db.prepare('SELECT started_at FROM agent_runs').all()).toEqual([{ started_at: '2026-07-08T00:00:00.000Z' }]);
+  });
 });

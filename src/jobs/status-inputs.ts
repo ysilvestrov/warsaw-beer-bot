@@ -1,5 +1,9 @@
 import type { DB } from '../storage/db';
-import type { Avail, FestInputs, StatusInputs } from '../domain/status/types';
+import type { AgentsInputs, Avail, FestInputs, StatusInputs } from '../domain/status/types';
+import type { AgentId } from '../domain/agents';
+import type { AgentCounts } from '../domain/agent-activity';
+import { warsawDayStartUtc } from '../domain/warsaw-time';
+import { countAgentRuns } from '../storage/agent_runs';
 import { collectStatus } from '../storage/stats';
 import { getJobState } from '../storage/job_state';
 import { NOTICE_PREFIX } from './fest-notice';
@@ -28,6 +32,25 @@ export interface StatusInputOptions {
   testDiagnosticsUid?: number;
   hostPatchPath?: string;
   hostPatchUid?: number;
+  /** The agents' GitHub records for the previous Warsaw day, read before the report (it is async). */
+  agentsGithub?: Avail<Record<AgentId, AgentCounts>>;
+}
+
+/** The previous Warsaw calendar day as a UTC [from, to), DST included. */
+export function previousWarsawDay(now: Date): { from: string; to: string } {
+  const to = warsawDayStartUtc(now);
+  return { from: warsawDayStartUtc(new Date(Date.parse(to) - 1)), to };
+}
+
+function readAgents(db: DB, now: Date, github: StatusInputOptions['agentsGithub']): AgentsInputs {
+  const { from, to } = previousWarsawDay(now);
+  let runs: AgentsInputs['runs'];
+  try {
+    runs = { ok: true, value: countAgentRuns(db, from, to) };
+  } catch {
+    runs = { ok: false, reason: 'таблицю прогонів не прочитано' };
+  }
+  return { runs, github: github ?? { ok: false, reason: 'GitHub не налаштовано' } };
 }
 
 const parse = (raw: string | null): unknown => {
@@ -195,5 +218,6 @@ export function collectStatusInputs(db: DB, now: Date, dateKey: string, opts: St
     upstream: readHostUpstream(db, now),
     runtimeNode: process.versions.node,
     fest: readFest(db, now, opts.festEyes ?? { mcp: false, server: false }),
+    agents: readAgents(db, now, opts.agentsGithub),
   };
 }

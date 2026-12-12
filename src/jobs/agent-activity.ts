@@ -41,7 +41,7 @@ export async function readAgentActivity(
       },
       signal: AbortSignal.timeout(cfg.timeoutMs ?? 30_000),
     });
-    if (!res.ok) throw new Error(`GitHub ${res.status}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json() as Promise<T>;
   };
 
