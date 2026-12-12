@@ -521,6 +521,7 @@ describe('dailyStatus: agents', () => {
     recordAgentRun(db, 'claude', '2026-10-04T22:00:00.000Z');
     recordAgentRun(db, 'claude', '2026-10-05T07:00:00.000Z');
     recordAgentRun(db, 'claude', '2026-10-05T22:00:00.000Z'); // today: out
+    recordAgentRun(db, 'agy', '2026-10-05T08:00:00.000Z');
     const asked: [string, string][] = [];
     const sent: string[] = [];
     await dailyStatus({
@@ -532,24 +533,25 @@ describe('dailyStatus: agents', () => {
     expect(lines.slice(lines.indexOf('Агенти'), lines.indexOf('Агенти') + 3)).toEqual([
       'Агенти',
       '  • Claude: 0 специфікацій, 1 PR, 0 рішень, 2 issue closed (2 runs)',
-      '  • AGY: 0 специфікацій, 1 PR, 0 рішень, 0 issue closed (runs не відстежуються)',
+      '  • AGY: 0 специфікацій, 1 PR, 0 рішень, 0 issue closed (1 run)',
     ]);
     expect(lines.filter((l) => l.includes('runs за добу') || l.startsWith('🟡 Агенти'))).toEqual([]);
   });
 
-  test('no run of Claude in the day and no GitHub reader: Агенти is yellow with both reasons', async () => {
+  test('no run of tracked agents in the day and no GitHub reader: Агенти is yellow with all reasons', async () => {
     const db = emptyDb();
     const sent: string[] = [];
     await dailyStatus({ db, log: silentLog, now, ...missingMonitor, notifyAdmin: async (m) => { sent.push(m); } });
     const lines = sent[0].split('\n');
-    expect(lines.slice(lines.indexOf('🟡 Агенти'), lines.indexOf('🟡 Агенти') + 3)).toEqual([
-      '🟡 Агенти', '  • Claude: 0 runs за добу', '  • нема даних: GitHub — GitHub не налаштовано',
+    expect(lines.slice(lines.indexOf('🟡 Агенти'), lines.indexOf('🟡 Агенти') + 4)).toEqual([
+      '🟡 Агенти', '  • Claude: 0 runs за добу', '  • AGY: 0 runs за добу', '  • нема даних: GitHub — GitHub не налаштовано',
     ]);
   });
 
   test('a reader that throws is unread data, not a lost report', async () => {
     const db = emptyDb();
     recordAgentRun(db, 'claude', '2026-10-05T07:00:00.000Z');
+    recordAgentRun(db, 'agy', '2026-10-05T08:00:00.000Z');
     const sent: string[] = [];
     await dailyStatus({
       db, log: silentLog, now, ...missingMonitor, notifyAdmin: async (m) => { sent.push(m); },

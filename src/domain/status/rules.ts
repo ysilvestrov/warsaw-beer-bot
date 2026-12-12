@@ -42,6 +42,6 @@ export const STATUS_RULES = {
   snapshotRetentionDays: 90,
 } as const;
 
-// Агенти — whose runs are counted: 0 runs in a day is 🟡 only for these. AGY joins in the PR that
-// adds its own run_start (spec 2026-12-12-agent-daily-metrics-design.md, «Контракт для AGY»).
-export const TRACKED_AGENTS: readonly AgentId[] = ['claude'];
+// Агенти — whose runs are counted: 0 runs in a day is 🟡 only for these (spec
+// 2026-12-12-agent-daily-metrics-design.md, «Контракт для AGY»).
+export const TRACKED_AGENTS: readonly AgentId[] = ['claude', 'agy'];

@@ -164,3 +164,8 @@ export function buildDeployedArgs(contains?: string, sameCode?: string): string[
   }
   return contains !== undefined ? ['deployed', '--contains', contains] : ['deployed', '--same-code', sameCode!];
 }
+
+/** Builds CLI arguments for `data-agent run-start`, pinning the caller agent to `agy`. */
+export function buildRunStartArgs(): string[] {
+  return ['run-start', '--agent', 'agy'];
+}
