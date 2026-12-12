@@ -87,7 +87,8 @@ export function applyVerdicts(db: DB, file: VerdictFile, atIso: string): ApplyRe
   const report: ApplyReport = { marked: 0, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [] };
   const read = db.prepare(
     `SELECT b.brewery, b.name, b.abv, b.untappd_id, b.untappd_lookup_at, b.untappd_lookup_count,
-            b.rearm_count, ef.issue_number, ef.retired_at, ef.unrescued_at, ef.unrescued_issue, ef.real_failure_count
+            b.rearm_count, ef.issue_number, ef.retired_at, ef.unrescued_at, ef.unrescued_issue, ef.real_failure_count,
+            ef.rescued_probed_at
        FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id
       WHERE ef.beer_id = ?`,
   );
@@ -99,7 +100,7 @@ export function applyVerdicts(db: DB, file: VerdictFile, atIso: string): ApplyRe
         brewery: string; name: string; abv: number | null; untappd_id: number | null;
         untappd_lookup_at: string | null; untappd_lookup_count: number; rearm_count: number;
         issue_number: number | null; retired_at: string | null; unrescued_at: string | null;
-        unrescued_issue: number | null; real_failure_count: number;
+        unrescued_issue: number | null; real_failure_count: number; rescued_probed_at: string | null;
       } | undefined;
       const skip = (reason: SkipReason) => report.skipped.push({ beer_id: v.beer_id, reason });
       if (!row) { skip('missing'); continue; }
@@ -129,6 +130,14 @@ export function applyVerdicts(db: DB, file: VerdictFile, atIso: string): ApplyRe
       // refreshed or cleared since — is a newer measurement, and this verdict is no longer the
       // freshest thing known about the row. An absent field is a probe that saw none.
       if (row.unrescued_at !== (v.unrescued_at ?? null) || row.unrescued_issue !== (v.unrescued_issue ?? null)) {
+        skip('lookup_moved'); continue;
+      }
+      // #1087 (cross-review of the PR): a positive verdict clears the marker back to what an older
+      // negative probe saw — none — so the check above alone would let that older file apply again
+      // and cancel the newer proof. A negative verdict applies only if its probe is strictly newer
+      // than the probe of the positive proof the row carries.
+      if (v.verdict === 'unrescued' && row.rescued_probed_at !== null
+        && Date.parse(file.probed_at) <= Date.parse(row.rescued_probed_at)) {
         skip('lookup_moved'); continue;
       }
       if (v.verdict === 'rescued') {

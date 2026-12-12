@@ -381,6 +381,46 @@ describe('applyVerdicts', () => {
     });
   });
 
+  // Cross-review of the PR: a positive verdict clears the marker back to what an older negative
+  // probe saw (none), so the marker check alone would let that older file apply again and cancel
+  // the newer proof. The negative must not be older than the proof's probe.
+  it('an older negative file reapplied after a newer positive one is lookup_moved: the proof stands', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    const older = { ...fileFor([seenUnrescued(1, NONE)]), probed_at: '2026-09-02T10:00:00.000Z' };
+    applyVerdicts(db, older, '2026-09-02T10:10:00.000Z');
+    const M = { at: '2026-09-02T10:10:00.000Z', issue: 576 };
+    const newer = { ...fileFor([seenRescued(1, M)]), probed_at: '2026-09-02T10:30:00.000Z' };
+    const positive = applyVerdicts(db, newer, '2026-09-02T10:40:00.000Z');
+    const again = applyVerdicts(db, older, '2026-09-02T10:50:00.000Z');
+    expect({ positive: positive.rescuedMarked, again, row: markerOf(db, 1), proof: hasCurrentRescueProof(db, 1, 576) }).toEqual({
+      positive: 1,
+      again: { marked: 0, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [{ beer_id: 1, reason: 'lookup_moved' }] },
+      row: { unrescued_at: null, unrescued_issue: null, rescued_issue: 576 },
+      proof: true,
+    });
+  });
+
+  it('a negative probed after the proof\'s probe still applies and cancels the proof', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    applyVerdicts(db, { ...fileFor([seenRescued(1, NONE)]), probed_at: '2026-09-02T10:00:00.000Z' }, '2026-09-02T10:10:00.000Z');
+    const report = applyVerdicts(db, { ...fileFor([seenUnrescued(1, NONE)]), probed_at: '2026-09-02T10:30:00.000Z' }, '2026-09-02T10:40:00.000Z');
+    expect({ report, row: markerOf(db, 1), proof: hasCurrentRescueProof(db, 1, 576) }).toEqual({
+      report: { marked: 1, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [] },
+      row: { unrescued_at: '2026-09-02T10:40:00.000Z', unrescued_issue: 576, rescued_issue: 576 },
+      proof: false,
+    });
+  });
+
+  it('a negative probed at the very instant of the proof\'s probe is lookup_moved: a tie is not newer', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    applyVerdicts(db, { ...fileFor([seenRescued(1, NONE)]), probed_at: '2026-09-02T10:00:00.000Z' }, '2026-09-02T10:10:00.000Z');
+    const report = applyVerdicts(db, { ...fileFor([seenUnrescued(1, NONE)]), probed_at: '2026-09-02T10:00:00.000Z' }, '2026-09-02T10:20:00.000Z');
+    expect(report.skipped).toEqual([{ beer_id: 1, reason: 'lookup_moved' }]);
+  });
+
   it('applying the same file twice changes nothing the second time', () => {
     const db = fresh();
     orphanWithIssue(db, 1, 576);
