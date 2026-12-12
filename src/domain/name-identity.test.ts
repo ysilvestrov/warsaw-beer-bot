@@ -124,4 +124,15 @@ describe('Roman calendar years in nameIdentity (#961)', () => {
   test('falls back to restored: true when the name is only a Roman calendar year', () => {
     expect(ident('MMXXV', 'Browar Testowy')).toEqual({ value: 'mmxxv', restored: true });
   });
+
+  test('preserves marked Roman identifiers (#MMXXV, no. MMXXV) in nameIdentity', () => {
+    expect(ident('Garden Series #MMXXV', 'Browar Testowy')).toEqual({
+      value: 'garden series mmxxv',
+      restored: false,
+    });
+    expect(ident('Garden Series no. MMXXV', 'Browar Testowy')).toEqual({
+      value: 'garden series no mmxxv',
+      restored: false,
+    });
+  });
 });

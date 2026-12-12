@@ -1,5 +1,5 @@
 import { Searcher, fuzzy } from 'fast-fuzzy';
-import { normalizeName, normalizeBrewery, baseNormalize, BREWERY_COLLAB_SEP, COLLAB_SEP, NAME_COLLAB_SEP, BREWERY_NOISE, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR } from './normalize';
+import { normalizeName, normalizeBrewery, baseNormalize, BREWERY_COLLAB_SEP, COLLAB_SEP, NAME_COLLAB_SEP, BREWERY_NOISE, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR, HASH_MARKER_BEFORE } from './normalize';
 import { aliasNeighbors, aliasKeys } from './brewery-aliases';
 import { czechGradesContradict, digitIdentity, readNameDigits, type DigitIdentityContext } from './digit-identity';
 import { styleNameIdentity, stripBreweryFromName } from './style-identity';
@@ -172,7 +172,7 @@ export function extractYear(name: string): number | null {
   const m = name.match(/\b(19|20)\d{2}\b/);
   if (m) return parseInt(m[0], 10);
   for (const roman of name.matchAll(ROMAN_CALENDAR_YEAR)) {
-    if (/(?:#|\b(?:no|nr)\.?)\s*$/i.test(name.slice(0, roman.index))) continue;
+    if (HASH_MARKER_BEFORE.test(name.slice(0, roman.index))) continue;
     const parsed = parseRomanCalendarYear(roman[1]);
     if (parsed !== null) return parseInt(parsed, 10);
   }

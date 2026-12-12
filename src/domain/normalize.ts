@@ -209,9 +209,16 @@ export function parseRomanCalendarYear(token: string): string | null {
   return String(2000 + tens + ones);
 }
 
-/** Removes standalone Roman calendar year tokens (MMX–MMXXIX) from an already-normalized name string. */
-export function stripRomanCalendarYears(norm: string): string {
-  return norm.split(' ').filter((t) => t && parseRomanCalendarYear(t) === null).join(' ');
+export const HASH_MARKER_BEFORE = /(?:#|\b(?:no|nr)\.?)\s*$/i;
+
+/** Removes unmarked standalone Roman calendar year tokens (MMX–MMXXIX) from raw text, preserving #/no./nr. and hyphenated tokens. */
+export function stripUnmarkedRomanCalendarYears(raw: string): string {
+  return raw.replace(ROMAN_CALENDAR_YEAR, (match, _group, offset: number, str: string) => {
+    const before = str.slice(0, offset);
+    const after = str.slice(offset + match.length);
+    if (HASH_MARKER_BEFORE.test(before) || before.endsWith('-') || after.startsWith('-')) return match;
+    return ' ';
+  });
 }
 
 export function normalizeName(s: string): string {
@@ -293,10 +300,10 @@ export function stripSearchNoise(s: string): string {
 //     (Birbant's non-alcoholic `Turbo%`, `HERO%`) and Algolia returns nothing for the glued token; a lone digit
 //     then leaves the query (#350) and the digit filter tells the series apart.
 export function stripQueryTokenNoise(s: string): string {
-  return s
+  return stripUnmarkedRomanCalendarYears(s)
     .replace(/(?<!\d)\.|\.(?!\d)/g, '')
     .replace(/(?<!#)\b(?:19|20)\d{2}\b/g, ' ')
-    .replace(/(?<![\p{L}\p{N}#-])mm(?:xx|x)(?:ix|iv|v?i{0,3})?(?![\p{L}\p{N}-])/giu, ' ')
+
     .replace(/(\p{L})%(?=\d)/gu, '$1% ')
     .replace(/\s+/g, ' ')
     .trim();

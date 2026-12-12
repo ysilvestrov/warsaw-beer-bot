@@ -221,4 +221,14 @@ describe('#961 SPO alias + Roman calendar years in moved-letter rescue', () => {
     });
     expect(out.kind).toBe('not_found');
   });
+
+  test('marked Roman edition (#MMXXV vs #MMXXIV) is not matched across editions', async () => {
+    const out = await lookupBeer({
+      brewery: 'Browar Testowy',
+      name: 'Garden Series #MMXXV',
+      abv: 6.0,
+      search: fakeSearch([r(999001, 'Browar Testowy', 'Garden Series #MMXXIV', 6.0)]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
 });
