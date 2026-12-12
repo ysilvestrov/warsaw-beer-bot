@@ -1,5 +1,5 @@
 import type { DB } from '../storage/db';
-import { markRescued, markUnrescued } from '../storage/enrich_failures';
+import { clearUnrescued, markRescued, markUnrescued } from '../storage/enrich_failures';
 import type { Verdict, VerdictFile } from './adjudicate-issue-rows';
 import { tallyVerdicts, formatVerdictTally } from './adjudicate-issue-rows';
 
@@ -43,6 +43,15 @@ export function parseVerdictFile(raw: unknown): VerdictFile {
     if (!Number.isInteger(v.rearm_count)) {
       throw new Error(`verdict file: verdict ${v.beer_id} is missing the probed rearm_count`);
     }
+    // #1087: the marker the probe saw. Optional (older files lack it, and their probe saw none on
+    // the rows it probed), but when present it is exactly a timestamp or null and an integer or null.
+    if (Object.hasOwn(v, 'unrescued_at') && v.unrescued_at !== null
+      && (typeof v.unrescued_at !== 'string' || !Number.isFinite(Date.parse(v.unrescued_at)))) {
+      throw new Error(`verdict file: verdict ${v.beer_id} has a malformed unrescued_at`);
+    }
+    if (Object.hasOwn(v, 'unrescued_issue') && v.unrescued_issue !== null && !Number.isInteger(v.unrescued_issue)) {
+      throw new Error(`verdict file: verdict ${v.beer_id} has a malformed unrescued_issue`);
+    }
     if (v.verdict === 'rescued') {
       if (!Number.isSafeInteger(v.bid) || v.bid <= 0) {
         throw new Error(`verdict file: rescued ${v.beer_id} needs a positive bid`);
@@ -78,7 +87,7 @@ export function applyVerdicts(db: DB, file: VerdictFile, atIso: string): ApplyRe
   const report: ApplyReport = { marked: 0, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [] };
   const read = db.prepare(
     `SELECT b.brewery, b.name, b.abv, b.untappd_id, b.untappd_lookup_at, b.untappd_lookup_count,
-            b.rearm_count, ef.issue_number, ef.retired_at, ef.unrescued_at, ef.real_failure_count
+            b.rearm_count, ef.issue_number, ef.retired_at, ef.unrescued_at, ef.unrescued_issue, ef.real_failure_count
        FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id
       WHERE ef.beer_id = ?`,
   );
@@ -90,7 +99,7 @@ export function applyVerdicts(db: DB, file: VerdictFile, atIso: string): ApplyRe
         brewery: string; name: string; abv: number | null; untappd_id: number | null;
         untappd_lookup_at: string | null; untappd_lookup_count: number; rearm_count: number;
         issue_number: number | null; retired_at: string | null; unrescued_at: string | null;
-        real_failure_count: number;
+        unrescued_issue: number | null; real_failure_count: number;
       } | undefined;
       const skip = (reason: SkipReason) => report.skipped.push({ beer_id: v.beer_id, reason });
       if (!row) { skip('missing'); continue; }
@@ -116,8 +125,16 @@ export function applyVerdicts(db: DB, file: VerdictFile, atIso: string): ApplyRe
         || row.rearm_count !== v.rearm_count) {
         skip('lookup_moved'); continue;
       }
+      // #1087: the marker may be replaced only if it is the one the probe saw. Any other — set,
+      // refreshed or cleared since — is a newer measurement, and this verdict is no longer the
+      // freshest thing known about the row. An absent field is a probe that saw none.
+      if (row.unrescued_at !== (v.unrescued_at ?? null) || row.unrescued_issue !== (v.unrescued_issue ?? null)) {
+        skip('lookup_moved'); continue;
+      }
       if (v.verdict === 'rescued') {
-        if (row.unrescued_at !== null) { skip('lookup_moved'); continue; }
+        // The marker the probe saw is older than this proof: clear it in the same transaction,
+        // or markRescued (and hasCurrentRescueProof) would refuse the proof.
+        if (row.unrescued_at !== null) clearUnrescued(db, v.beer_id);
         const marked = markRescued(db, {
           beerId: v.beer_id, issueNumber: file.issue, bid: v.bid,
           brewery: v.brewery, name: v.name, abv: v.abv,
@@ -127,8 +144,14 @@ export function applyVerdicts(db: DB, file: VerdictFile, atIso: string): ApplyRe
         });
         if (marked) report.rescuedMarked += 1;
         else report.rescuedAlreadyMarked += 1;
-      } else if (markUnrescued(db, v.beer_id, file.issue, atIso)) report.marked += 1;
-      else report.alreadyMarked += 1;
+      } else {
+        // Every applied negative verdict moves the marker (its own issue's gets this time), so a
+        // verdict whose probe saw the marker before it fails the check above (spec review #1).
+        const own = row.unrescued_at !== null && row.unrescued_issue === file.issue;
+        markUnrescued(db, v.beer_id, file.issue, atIso);
+        if (own) report.alreadyMarked += 1;
+        else report.marked += 1;
+      }
     }
   });
   run(file.verdicts);

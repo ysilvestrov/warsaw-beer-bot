@@ -163,11 +163,13 @@ export function listLockedRows(
     .all() as { beer_id: number; issue_number: number; unrescued_issue: number | null }[];
 }
 
-// #558: «фікс приїхав, і реплей довів, що цього рядка він не рятує». НЕ термінальний у
-// сенсі retired_at: рядок лишається в пулі й доживає свій бекоф — знімається лише
-// безкоштовне обнулення лічильника: тепер для нього потрібен позитивний proof. review_class зберігається
-// (клас каже, ЯКИЙ це дефект; маркер — що конкретний фікс до нього не дотягнувся).
-// Ідемпотентний: WHERE unrescued_at IS NULL, тож повторний запуск не рухає таймстемп.
+// #558: «цей фікс на момент проби рядок не рятує». НЕ термінальний у сенсі retired_at: рядок
+// лишається в пулі й доживає свій бекоф; маркер лише прибирає безкоштовне обнулення лічильника
+// при закритті issue — тепер для нього потрібен позитивний proof. review_class зберігається
+// (клас каже, ЯКИЙ це дефект; маркер — що конкретний вимір до нього не дотягнувся).
+// #1087: маркер — останній негативний вимір, тож запис безумовний: він замінює свій маркер
+// (новий час) і чужий. Чи можна замінити, вирішує викликач у своїй транзакції — applyVerdicts
+// звіряє поточний маркер із тим, який бачила проба. `true`, якщо рядок є.
 export function markUnrescued(
   db: DB,
   beerId: number,
@@ -175,11 +177,7 @@ export function markUnrescued(
   atIso: string,
 ): boolean {
   const info = db
-    .prepare(
-      `UPDATE enrich_failures
-          SET unrescued_at = ?, unrescued_issue = ?
-        WHERE beer_id = ? AND unrescued_at IS NULL`,
-    )
+    .prepare('UPDATE enrich_failures SET unrescued_at = ?, unrescued_issue = ? WHERE beer_id = ?')
     .run(atIso, issueNumber, beerId);
   return info.changes > 0;
 }
