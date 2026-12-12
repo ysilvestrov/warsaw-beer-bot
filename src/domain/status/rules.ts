@@ -1,3 +1,5 @@
+import type { AgentId } from '../agents';
+
 export const GIB_BYTES = 1024 ** 3;
 
 // Every threshold of the traffic light. Initial values; the 14-day checkpoint in the spec
@@ -39,3 +41,7 @@ export const STATUS_RULES = {
   litestreamYellowDays: 30,        // litestream is upgraded by hand (it writes the backup)
   snapshotRetentionDays: 90,
 } as const;
+
+// Агенти — whose runs are counted: 0 runs in a day is 🟡 only for these. AGY joins in the PR that
+// adds its own run_start (spec 2026-12-12-agent-daily-metrics-design.md, «Контракт для AGY»).
+export const TRACKED_AGENTS: readonly AgentId[] = ['claude'];

@@ -8,7 +8,7 @@ import { migrate } from '../storage/schema';
 import { setJobState } from '../storage/job_state';
 import { saveStatusSnapshot } from '../storage/status_snapshots';
 import { recordHandlerFailure } from '../storage/handler_failures';
-import { collectStatusInputs } from './status-inputs';
+import { collectStatusInputs, previousWarsawDay } from './status-inputs';
 import { collectStatus } from '../storage/stats';
 import { CANARY_STATE_KEY } from './enrich-orphans';
 import { TRIAGE_LAST_RESULT_KEY, TRIAGE_LAST_RUN_KEY } from './orphan-triage';
@@ -413,4 +413,16 @@ describe('fest eyes in the status (#885)', () => {
     const after = (h: number) => collectStatusInputs(db, new Date(Date.parse('2026-10-17T22:00:00.000Z') + h * 3_600_000), '2026-10-18', missing).fest;
     expect([after(23)?.over, after(23)?.session?.to, after(25)]).toEqual([true, '2026-10-17T22:00:00.000Z', null]);
   });
+});
+
+// spec 2026-12-12-agent-daily-metrics: the agents' day is the previous Warsaw calendar day.
+test.each([
+  ['2026-10-06T07:00:00Z', { from: '2026-10-04T22:00:00.000Z', to: '2026-10-05T22:00:00.000Z' }],
+  ['2026-12-12T08:00:00Z', { from: '2026-12-10T23:00:00.000Z', to: '2026-12-11T23:00:00.000Z' }],
+  // 2026-03-29 is the 23-hour day (CET → CEST).
+  ['2026-03-30T07:00:00Z', { from: '2026-03-28T23:00:00.000Z', to: '2026-03-29T22:00:00.000Z' }],
+  // A moment just after Warsaw midnight still names the whole previous day.
+  ['2026-12-11T23:00:00Z', { from: '2026-12-10T23:00:00.000Z', to: '2026-12-11T23:00:00.000Z' }],
+])('previousWarsawDay(%s) is %j', (now, expected) => {
+  expect(previousWarsawDay(new Date(now))).toEqual(expected);
 });

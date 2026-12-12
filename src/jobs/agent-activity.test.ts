@@ -106,7 +106,7 @@ test('a full page of comments reads the next page', async () => {
 test('a failed request makes the whole GitHub part unreadable', async () => {
   const gh = fakeGithub({ [pullsUrl(1)]: [] }, { [commentsUrl(1)]: 502 });
   expect(await readAgentActivity({ token: 't', repo: REPO, fetchImpl: gh.fetchImpl }, FROM, TO))
-    .toEqual({ ok: false, reason: 'GitHub 502' });
+    .toEqual({ ok: false, reason: 'HTTP 502' });
 });
 
 test('a failed record lookup makes it unreadable too, not a smaller count', async () => {
@@ -115,7 +115,7 @@ test('a failed record lookup makes it unreadable too, not a smaller count', asyn
     [commentsUrl(1)]: [],
   }, { [`${BASE}/issues/1099`]: 500 });
   expect(await readAgentActivity({ token: 't', repo: REPO, fetchImpl: gh.fetchImpl }, FROM, TO))
-    .toEqual({ ok: false, reason: 'GitHub 500' });
+    .toEqual({ ok: false, reason: 'HTTP 500' });
 });
 
 test('a fetch that throws is unreadable with its message', async () => {

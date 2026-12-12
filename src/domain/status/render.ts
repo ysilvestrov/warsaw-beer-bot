@@ -6,7 +6,8 @@ const TRUNCATION_MARK = '\n… (обрізано)';
 const EMOJI: Record<Colour, string> = { green: '🟢', yellow: '🟡', red: '🔴' };
 const VERDICT: Record<Colour, string> = { green: 'все гаразд', yellow: 'потребує уваги', red: 'потрібна реакція' };
 const NAME: Record<SubsystemId, string> = {
-  taps: 'Крани', untappd: 'Untappd', orphans: 'Сироти', channels: 'Канали', fest: 'Фест', infra: 'Інфраструктура',
+  taps: 'Крани', untappd: 'Untappd', orphans: 'Сироти', channels: 'Канали', fest: 'Фест', agents: 'Агенти',
+  infra: 'Інфраструктура',
 };
 
 export interface StatusReport {
@@ -15,6 +16,7 @@ export interface StatusReport {
   subsystems: Evaluation[];
   footers: string[];
   events: string[];
+  agents: string[];
   users: string[];
   trends: string[];
 }
@@ -41,6 +43,7 @@ export function renderStatusReport(r: StatusReport): string {
       .map((s) => [`${EMOJI[s.colour]} ${NAME[s.subsystem]}`, ...s.reasons.map((x) => `  • ${x}`)]),
     ...(r.footers.length === 0 ? [] : [r.footers.map((x) => `ℹ️ ${x}`)]),
     ...section('Події', r.events),
+    ...section('Агенти', r.agents),
     ...section('Живі користувачі', r.users),
     ...section('Тренди', r.trends),
   ];

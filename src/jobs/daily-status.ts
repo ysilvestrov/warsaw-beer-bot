@@ -20,7 +20,14 @@ import { computeTrends } from '../domain/status/trends';
 import { renderStatusReport } from '../domain/status/render';
 import { shiftDate } from '../domain/status/helpers';
 import { STATUS_RULES } from '../domain/status/rules';
-import { collectStatusInputs, type StatusInputOptions } from './status-inputs';
+import { collectStatusInputs, previousWarsawDay, type StatusInputOptions } from './status-inputs';
+import { agentLines } from '../domain/status/agents';
+import { TRACKED_AGENTS } from '../domain/status/rules';
+import type { AgentId } from '../domain/agents';
+import type { AgentCounts } from '../domain/agent-activity';
+import type { Avail } from '../domain/status/types';
+import { pruneAgentRuns } from '../storage/agent_runs';
+import { readAgentActivity } from './agent-activity';
 
 const group = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 
@@ -80,16 +87,20 @@ export interface DailyStatusDeps {
   hostPatchUid?: number;
   /** Which fest eyes are configured, for the status to tell a dead eye from a switched-off one (#885). */
   festEyes?: { mcp: boolean; server: boolean };
+  /** The agents' GitHub records in [from, to); absent without GITHUB_TOKEN (the status says so). */
+  agentActivity?: (from: string, to: string) => Promise<Avail<Record<AgentId, AgentCounts>>>;
 }
 
 // The env half of DailyStatusDeps (composition root). WBB_OPERATOR_UID, when set, is the owner the
 // monitor reader trusts instead of resolving `id -u ysi` — there is no such account in a container.
 export function dailyStatusEnvDeps(
-  env: Pick<Env, 'GITHUB_REPO' | 'WBB_OPERATOR_UID' | 'FEST_MCP_URL' | 'UNTAPPD_SESSION_COOKIE'>,
-): Pick<DailyStatusDeps, 'repo' | 'testDiagnosticsUid' | 'festEyes'> {
+  env: Pick<Env, 'GITHUB_REPO' | 'GITHUB_TOKEN' | 'WBB_OPERATOR_UID' | 'FEST_MCP_URL' | 'UNTAPPD_SESSION_COOKIE'>,
+): Pick<DailyStatusDeps, 'repo' | 'testDiagnosticsUid' | 'festEyes' | 'agentActivity'> {
+  const token = env.GITHUB_TOKEN;
   return {
     repo: env.GITHUB_REPO, testDiagnosticsUid: env.WBB_OPERATOR_UID,
     festEyes: { mcp: Boolean(env.FEST_MCP_URL), server: Boolean(env.UNTAPPD_SESSION_COOKIE) },
+    ...(token ? { agentActivity: (from: string, to: string) => readAgentActivity({ token, repo: env.GITHUB_REPO }, from, to) } : {}),
   };
 }
 
@@ -146,6 +157,10 @@ export function buildDailyReport(db: DB, now: Date, dateKey: string, opts: Statu
       installsBefore: shiftDate(dateKey, -INSTALL_RETENTION_DAYS),
     });
   } catch { /* the next day's run retries */ }
+  // Agent runs keep as long as the snapshots. Same silence as above on failure.
+  try {
+    pruneAgentRuns(db, `${shiftDate(dateKey, -STATUS_RULES.snapshotRetentionDays)}T00:00:00.000Z`);
+  } catch { /* the next day's run retries */ }
   // The pause is a channel-health fact (🔴 Канали), so the users section shows activity only.
   const bugReportLine = opts.repo && inputs.bugReports
     ? buildBugReportLine(inputs.bugReports.summary, null, opts.repo)
@@ -156,6 +171,7 @@ export function buildDailyReport(db: DB, now: Date, dateKey: string, opts: Statu
     subsystems: evaluation.subsystems,
     footers: [...evaluation.footers, EVENTS_FOOTER, NOT_MEASURED_FOOTER],
     events: inputs.triage.line ? [inputs.triage.line] : [],
+    agents: agentLines(inputs.agents, TRACKED_AGENTS),
     users: buildUserLines(inputs.metrics, bugReportLine),
     trends: computeTrends(dateKey, inputs.metrics, inputs.history),
   });
@@ -185,12 +201,20 @@ export async function dailyStatus(deps: DailyStatusDeps): Promise<void> {
     log.debug({ dateKey, lastSentDate }, 'daily-status: outside window or already sent');
     return;
   }
+  // Async, so read before the synchronous report; a failure is a value the report colours.
+  let agentsGithub: Avail<Record<AgentId, AgentCounts>> | undefined;
+  if (deps.agentActivity && markerReadable) {
+    const { from, to } = previousWarsawDay(now);
+    try { agentsGithub = await deps.agentActivity(from, to); } catch (e) {
+      agentsGithub = { ok: false, reason: (e instanceof Error ? e.message : String(e)).slice(0, 120) };
+    }
+  }
   let text: string;
   try {
     if (!markerReadable) throw new Error('daily-status: last-sent marker unreadable');
     text = buildDailyReport(db, now, dateKey, {
       repo: deps.repo, testDiagnosticsPath: deps.testDiagnosticsPath, testDiagnosticsUid: deps.testDiagnosticsUid,
-      hostPatchPath: deps.hostPatchPath, hostPatchUid: deps.hostPatchUid, festEyes: deps.festEyes,
+      hostPatchPath: deps.hostPatchPath, hostPatchUid: deps.hostPatchUid, festEyes: deps.festEyes, agentsGithub,
     });
   } catch (e) {
     // The report itself broke. Say so once per Warsaw day instead of going silent; the delivery

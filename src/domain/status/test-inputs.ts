@@ -55,6 +55,10 @@ export function greenInputs(overrides: Partial<StatusInputs> = {}): StatusInputs
     upstream: GREEN_UPSTREAM,
     runtimeNode: '24.21.0',
     fest: null,
+    agents: {
+      runs: { ok: true, value: { claude: 2, agy: 0 } },
+      github: { ok: true, value: { claude: { specs: 0, prs: 1, decisions: 0, closed: 1 }, agy: { specs: 0, prs: 0, decisions: 0, closed: 0 } } },
+    },
     ...overrides,
   };
 }

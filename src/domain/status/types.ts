@@ -1,10 +1,12 @@
 import type { StatusMetrics } from '../../storage/stats';
 import type { BugReportSummary } from '../bug-report-types';
 import type { HandlerFailureGroup } from '../../storage/handler_failures';
+import type { AgentId } from '../agents';
+import type { AgentCounts } from '../agent-activity';
 
 // Daily status traffic light (spec 2026-10-06-daily-status-traffic-light-design.md).
 export type Colour = 'green' | 'yellow' | 'red';
-export type SubsystemId = 'taps' | 'untappd' | 'orphans' | 'channels' | 'fest' | 'infra';
+export type SubsystemId = 'taps' | 'untappd' | 'orphans' | 'channels' | 'fest' | 'agents' | 'infra';
 
 export interface Evaluation {
   subsystem: SubsystemId;
@@ -83,6 +85,14 @@ export interface StatusInputs {
   upstream: HostUpstream;           // #469 stage 2: Node/litestream releases, fetched daily
   runtimeNode: string;             // process.versions.node of the bot (spec 2026-10-11 §10)
   fest: FestInputs | null;         // null = no current or upcoming fest
+  agents: AgentsInputs;            // spec 2026-12-12-agent-daily-metrics: the previous Warsaw day
+}
+
+// What the agents did in the previous Warsaw day: runs from agent_runs, the rest from GitHub. The two
+// sources fail separately, so each is its own Avail.
+export interface AgentsInputs {
+  runs: Avail<Record<AgentId, number>>;
+  github: Avail<Record<AgentId, AgentCounts>>;
 }
 
 // Upstream facts the host is judged against (#469 stage 2), fetched daily by jobs/host-upstream.
