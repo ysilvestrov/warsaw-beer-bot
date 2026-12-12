@@ -1,4 +1,4 @@
-import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
+import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
 
 test('lowercases and strips diacritics', () => {
   expect(normalizeName('Atak Chmielu — Imperial')).toBe('atak chmielu');
@@ -727,5 +727,38 @@ describe('<N>Y anniversary token expansion (#953)', () => {
 
   test('leaves cleanSearchQuery unchanged for <N>Y inputs', () => {
     expect(cleanSearchQuery('Moersleutel Brewery', '10Y Recovery 40°')).toBe('Moersleutel 10Y Recovery');
+  });
+});
+
+describe('Roman calendar years MMXâ€“MMXXIX (#961)', () => {
+  test.each([
+    ['MMX', '2010'],
+    ['mmxvi', '2016'],
+    ['MMXXV', '2025'],
+    ['MMXXIX', '2029'],
+  ])('parseRomanCalendarYear(%s) -> %s', (token, expected) => {
+    expect(parseRomanCalendarYear(token)).toBe(expected);
+  });
+
+  test.each(['MMXXX', 'MM', 'IV', 'MMXXL', 'mmxxv-foo', '2025', ''])('parseRomanCalendarYear(%s) -> null', (token) => {
+    expect(parseRomanCalendarYear(token)).toBeNull();
+  });
+
+  test('stripRomanCalendarYears drops only MMXâ€“MMXXIX tokens', () => {
+    expect(stripRomanCalendarYears('petits fruits rouges du jardin mmxxv')).toBe('petits fruits rouges du jardin');
+    expect(stripRomanCalendarYears('mmxxx')).toBe('mmxxx');
+    expect(stripRomanCalendarYears('mmxxv')).toBe('');
+  });
+
+  test('keeps normalizeName and normalizeBrewery unchanged (#961 spec)', () => {
+    expect(normalizeName('Petits Fruits Rouges Du Jardin MMXXV')).toBe('petits fruits rouges du jardin mmxxv');
+    expect(normalizeBrewery('MMXXV Brewery')).toBe('mmxxv');
+  });
+
+  test('stripQueryTokenNoise strips standalone MMXâ€“MMXXIX without #, keeps MMXXX and #MMXXV', () => {
+    expect(stripQueryTokenNoise('Petits Fruits Rouges Du Jardin MMXXV')).toBe('Petits Fruits Rouges Du Jardin');
+    expect(stripQueryTokenNoise('BrewDog MMXXX')).toBe('BrewDog MMXXX');
+    expect(stripQueryTokenNoise('Series #MMXXV')).toBe('Series #MMXXV');
+    expect(stripQueryTokenNoise('mmxxv-foo')).toBe('mmxxv-foo');
   });
 });
