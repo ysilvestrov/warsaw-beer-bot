@@ -868,6 +868,8 @@ export async function lookupBeer(
     const norm = baseNormalize(stripSearchNoise(head));
     return norm === '' ? null : norm;
   };
+  // The row's own targets: a #271/#353 retry shortens `name`, and its head must not stand in for the row's name.
+  const rowTargets = identityName === name ? targetNames : fuzzyTargets(identityName, brewery);
   const seriesVariantAbvRescue = (tie: ScoredTie | null): SearchResult | null => {
     if (tie === null || tie.tied.length < 2) return null;
     if (abv == null || !Number.isFinite(abv)) return null;
@@ -875,20 +877,23 @@ export async function lookupBeer(
     const heads = tie.tied.map(seriesHeadOf);
     const head = heads[0];
     if (head === null || heads.some((h) => h !== head)) return null;
-    if (!targetNames.some((target) => !target.exactOnly && target.value === head)) return null;
-    const abvHits = new Map<number, SearchResult>();
-    for (const result of tie.strictPool) {
-      if (seriesHeadOf(result) !== head) continue;
-      if (
-        result.abv == null ||
-        !Number.isFinite(result.abv) ||
-        result.abv <= 0 ||
-        Math.abs(result.abv - abv) > ABV_TOLERANCE
-      ) continue;
-      abvHits.set(result.bid, result);
+    // One series is one brewery: the strict gate also admits leading-prefix brewery overlaps.
+    const seriesBrewery = normalizeBrewery(tie.tied[0].brewery_name);
+    if (tie.tied.some((result) => normalizeBrewery(result.brewery_name) !== seriesBrewery)) return null;
+    if (!rowTargets.some((target) => !target.exactOnly && target.value === head)) return null;
+    // Every beer of the pool whose name starts with the head is a possible variant, even when a code in its
+    // tail (`AB:20`) hides the colon head; each must carry a known ABV, or uniqueness is not proven.
+    const variants = tie.strictPool.filter((result) =>
+      seriesHeadOf(result) === head || baseNormalize(stripSearchNoise(result.beer_name)).startsWith(`${head} `));
+    if (variants.some((result) => result.abv == null || !Number.isFinite(result.abv) || result.abv <= 0)) return null;
+    // A competitor counts with a float margin (`7.9 - 7.6` is 0.3000000000000007); the winner needs the plain tolerance.
+    const near = new Map<number, SearchResult>();
+    for (const result of variants) {
+      if (Math.abs((result.abv as number) - abv) <= ABV_TOLERANCE + 1e-9) near.set(result.bid, result);
     }
-    if (abvHits.size !== 1) return null;
-    const [winner] = abvHits.values();
+    if (near.size !== 1) return null;
+    const [winner] = near.values();
+    if (Math.abs((winner.abv as number) - abv) > ABV_TOLERANCE) return null;
     if (!tie.tied.some((result) => result.bid === winner.bid)) return null;
     if (isAlcoholClassMismatch(abv, identityName, winner)) return null;
     return winner;
