@@ -459,8 +459,12 @@ describe('applyVerdicts', () => {
   it('a round trip to another issue and back does not revive a proof a negative verdict masked', () => {
     const db = fresh();
     orphanWithIssue(db, 1, 576);
-    applyVerdicts(db, { ...fileFor([seenRescued(1, NONE)]), probed_at: '2026-09-02T10:00:00.000Z' }, '2026-09-02T10:10:00.000Z');
-    applyVerdicts(db, { ...fileFor([seenUnrescued(1, NONE)]), probed_at: '2026-09-02T10:20:00.000Z' }, '2026-09-02T10:30:00.000Z');
+    // The setup must land: a proof, then a newer negative masking it (AI review of PR #1090, round 2, №6).
+    const proved = applyVerdicts(db, { ...fileFor([seenRescued(1, NONE)]), probed_at: '2026-09-02T10:00:00.000Z' }, '2026-09-02T10:10:00.000Z');
+    const masked = applyVerdicts(db, { ...fileFor([seenUnrescued(1, NONE)]), probed_at: '2026-09-02T10:20:00.000Z' }, '2026-09-02T10:30:00.000Z');
+    expect({ proved: proved.rescuedMarked, masked: masked.marked, row: markerOf(db, 1) }).toEqual({
+      proved: 1, masked: 1, row: { unrescued_at: '2026-09-02T10:30:00.000Z', unrescued_issue: 576, rescued_issue: 576 },
+    });
     expect(setEnrichFailureReview(db, 1, 'matcher_bug', 'away', '2026-09-02T10:40:00Z', 600)).toBe('written');
     expect(setEnrichFailureReview(db, 1, 'matcher_bug', 'back', '2026-09-02T10:50:00Z', 576)).toBe('written');
     expect({ row: markerOf(db, 1), proof: hasCurrentRescueProof(db, 1, 576) }).toEqual({
