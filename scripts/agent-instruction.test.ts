@@ -1025,3 +1025,29 @@ test.each([
   const r = spawnSync('jq', ['-rs', '--arg', 'login', 'ysilvestrov', '--arg', 'app', 'claude', reopenJq], { input: pages.map((p) => JSON.stringify(p)).join('\n'), encoding: 'utf8' });
   expect([r.status, r.stdout]).toEqual([0, out]);
 });
+
+// spec 2026-12-12-agent-daily-metrics: every run marks its start once, and that mark never stops it.
+const RUN_START = '. /tmp/wbb-agent/env.sh && cd /home/user/wbb-main && npm run -s data-agent -- run-start --agent claude > /tmp/wbb-agent/run-start.json 2> /tmp/wbb-agent/run-start.err; echo "exit $?"';
+
+test('the run mark is called exactly once, as claude, from the main tree', () => {
+  expect(instruction.split(RUN_START).length - 1).toBe(1);
+  expect(instruction.match(/data-agent -- run-start/g)).toEqual(['data-agent -- run-start']);
+});
+
+test('the run mark comes after step 4 (npm ci) and before the choice of work', () => {
+  const step4 = instruction.indexOf('4. **Дерево `main`**');
+  const mark = instruction.indexOf(RUN_START);
+  const choice = instruction.indexOf('## 3. Вибір роботи');
+  expect([step4 < mark, mark < choice]).toEqual([true, true]);
+});
+
+test('the production writes are three, run-start among them; the old count is gone', () => {
+  expect(instruction).not.toContain('рівно дві речі');
+  expect(instruction).toContain('у прод пишеш рівно три речі');
+  expect(instruction).toContain('і `run-start --agent claude` — один рядок обліку прогону, лише кроком 4а');
+});
+
+test('neither the stop rule nor the refusal table applies to the run mark', () => {
+  expect(instruction).toContain('немає в таблиці розділу 12 (крім кроку 4а розділу 2: його код не зупиняє ніколи)');
+  expect(instruction).toContain('`run-start`\n(розділ 2, крок 4а) цій таблиці не підкоряється зовсім: будь-який його код — прогін триває.');
+});

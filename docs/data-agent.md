@@ -25,21 +25,23 @@
 
 `wbb-data-agent` — окремий процес (`dist/data-agent/index.js`, юніт `deploy/wbb-data-agent.service`)
 під власним користувачем ОС `wbb-data-agent`. Він стоїть біля прод-БД і дає агентові, що працює
-поза прод-нодою, шість іменованих операцій (skills) через A2A v1.0: `snapshot`, `search`,
-`adjudicate`, `closeout`, `apply`, `decide`. Слухає `127.0.0.1:<DATA_AGENT_PORT>`; назовні — через наявний тунель
+поза прод-нодою, сім іменованих операцій (skills) через A2A v1.0: `snapshot`, `search`,
+`adjudicate`, `closeout`, `apply`, `decide`, `run-start`. Слухає `127.0.0.1:<DATA_AGENT_PORT>`; назовні — через наявний тунель
 Cloudflare на окремому хостнеймі.
 
 Чого він не вміє — за побудовою, а не за домовленістю:
 
-- **Писати в `bot.db`, окрім двох шляхів.** Основний хендл БД — `readonly: true`. Пишуть у `bot.db`
-  рівно дві операції, `apply` і `decide`: кожна окремим хендлом, який живе лише один її виклик.
+- **Писати в `bot.db`, окрім трьох шляхів.** Основний хендл БД — `readonly: true`. Пишуть у `bot.db`
+  рівно три операції, `apply`, `decide` і `run-start`: кожна окремим хендлом, який живе лише один її виклик.
+  `run-start` пише лише один рядок `agent_runs` (`agent`, час сервісу) — облік старту прогону агента для
+  щоденного статусу; ім'я агента — слово викликача (токен спільний).
   `apply` пише лише маркери вердикту, який цей самий сервер видав (`adjudicate`) і який ще свіжий та
   виміряний тим самим кодом. `decide` ставить лише пін наявним `pinMatch` або переносить названі
   рядки `enrich_failures` з одного `orphan-triage` issue на інше — і лише те, що людина погодила
   мерджем файла `decisions/<id>.json` у `main` і що досі відповідає стану БД, Untappd (пін) чи GitHub
   (перемап) (§5.2). Це межа коду, а не ОС: щойно хост видав сервісу право запису в `bot.db`, ОС дозволяє
-  процесові будь-який запис у цю БД, а викликач із токеном досягає лише `apply` і `decide`. Без прав
-  на запис, виданих на хості, обидві чесно відмовляють `db_not_writable`. Решту сервіс записує лише
+  процесові будь-який запис у цю БД, а викликач із токеном досягає лише `apply`, `decide` і `run-start`. Без прав
+  на запис, виданих на хості, усі три чесно відмовляють `db_not_writable`. Решту сервіс записує лише
   у свою теку стану.
 - **Виконувати довільне.** Немає SQL-skill-а, немає виконання коду викликача; запит, що не
   називає зареєстрований skill, отримує `unknown skill`. Набір skills складається лише в
@@ -139,7 +141,7 @@ Smoke-тест можна запускати одразу після `deploy.sh`
 wbb-data-agent` і умова `ConditionPathExists`); рівно один процес data-agent (`pgrep`, будь-який
 користувач); env-файл читається від імені сервісу (`sudo -u wbb-data-agent cat`, токен не
 друкується), ключ, якого немає, звіт називає відсутнім, а не порожнім; `/healthz`; 401 без токена;
-картка агента називає рівно `adjudicate,apply,closeout,decide,search,snapshot`; `bot-db-grant` — користувач
+картка агента називає рівно `adjudicate,apply,closeout,decide,run-start,search,snapshot`; `bot-db-grant` — користувач
 сервісу читає `bot.db`, **може** писати `bot.db` і кожен наявний `-wal`/`-shm` і **не може** писати
 теку (`test -w` ззовні юніта, не запис; збій каже перезапустити `sudo bash
 deploy/install-data-agent.sh`); публічна адреса — https і відповідає; зліпок через CLI;
@@ -293,6 +295,7 @@ npm run -s data-agent -- <команда> …
 | `npm run -s data-agent -- closeout --issue <n>` | `{"issueNumber":…,"rows":[{"beerId":…,"state":"rescued"\|"inactive"\|"blocked","reason":"…"}],"repairs":[{"orphanBeerId":…,"targetBid":…}],"ready":…,"codeRevision":…}` |
 | `npm run -s data-agent -- apply --verdict <verdictId>` | відповідь `apply` (нижче) |
 | `npm run -s data-agent -- decide --id <decisionId>` | відповідь `decide` (нижче) |
+| `npm run -s data-agent -- run-start --agent <claude\|agy>` | `{"runId":…,"agent":"claude"\|"agy","startedAt":"<ISO, годинник сервісу>"}` — один рядок `agent_runs`; повторний виклик пише ще один |
 | `npm run -s data-agent -- deployed --contains <commit>` | `{"revision":"<sha>"\|null,"contains":true\|false\|null,"settled":true\|false\|null,"uptimeSeconds":<ціле>\|null}` — усі чотири ключі завжди, у цьому порядку; код виходу несе відповідь (§5.3) |
 | `npm run -s data-agent -- deployed --same-code <commit>` | `{"revision":"<sha>"\|null,"sameCode":true\|false\|null,"settled":true\|false\|null,"uptimeSeconds":<ціле>\|null,"shipping":[<шлях>…]\|null}`, плюс `"shippingTruncated":true`, коли шляхів більше за 20; код виходу несе відповідь (§5.3) |
 
@@ -528,7 +531,7 @@ npm run -s data-agent -- <команда> …
 | 1 | нічого | недоступний сервіс чи тунель, дедлайн 15 хв, задача невідома (рестарт сервісу або витіснення), `skill failed: <id>`, `unknown skill`, невірна контрольна сума зліпка |
 | 2 | нічого | неправильний виклик (причина першим рядком stderr, далі usage) або не задано `DATA_AGENT_URL` |
 | 10 | `{"refused":"invalid_input"}` | сервер не прийняв форму входу (розбіжність версій клієнта й сервера або `--limit` > 200) |
-| 11 | `{"refused":"busy"}` | той самий skill уже працює (одночасно: `snapshot` 1, `adjudicate` 1, `apply` 1, `decide` 1, `search` 4, `closeout` 4); для `apply` і `decide` ще й `bot.db` у цю мить заблоковано записом бота — нічого не записано; для `apply` відмова миттєва (у WAL, у якому працює `bot.db`; в іншому режимі журналу його COMMIT може чекати до 1 с), `decide` спершу чекає блокування запису до 1 с (транзакція `IMMEDIATE`, тайм-аут хендла запису), той самий `verdictId`/`decisionId` можна надіслати знову |
+| 11 | `{"refused":"busy"}` | той самий skill уже працює (одночасно: `snapshot` 1, `adjudicate` 1, `apply` 1, `decide` 1, `run-start` 2, `search` 4, `closeout` 4); для `apply`, `decide` і `run-start` ще й `bot.db` у цю мить заблоковано записом бота — нічого не записано; для `apply` відмова миттєва (у WAL, у якому працює `bot.db`; в іншому режимі журналу його COMMIT може чекати до 1 с), `decide` спершу чекає блокування запису до 1 с (транзакція `IMMEDIATE`, тайм-аут хендла запису), той самий `verdictId`/`decisionId` можна надіслати знову |
 | 12 | `{"refused":"circuit_open"}` | спільний запобіжник Untappd бота або власний запобіжник сервісу розімкнений |
 | 13 | `{"refused":"budget_exhausted"}` | у класу немає слотів (для `adjudicate` — не вистачає на один рядок і дві канарки) |
 | 14 | `{"refused":"canary_failed"}` | канарка `adjudicate` не пройшла: пошук Untappd схоже зламаний; вердиктів немає |
@@ -536,7 +539,7 @@ npm run -s data-agent -- <команда> …
 | 16 | `{"refused":"unknown_verdict"}` | лише `apply`: цей сервер не видавав такого `verdictId` (чужий id або файл уже прибрано) |
 | 17 | `{"refused":"stale_verdict"}` | лише `apply`: файл вердиктів старший за 4 години від `probedAt` або з майбутнього |
 | 18 | `{"refused":"revision_mismatch"}` | лише `apply`: ревізія коду у файлі не збігається з ревізією сервісу, або одну з них невідомо (сервіс передеплоєно після проби) |
-| 19 | `{"refused":"db_not_writable"}` | лише `apply` і `decide`: сервісу не дозволено писати в `bot.db` (права на хості не видано чи зламано) або файл БД замінено після старту сервісу; нічого не записано |
+| 19 | `{"refused":"db_not_writable"}` | лише `apply`, `decide` і `run-start`: сервісу не дозволено писати в `bot.db` (права на хості не видано чи зламано) або файл БД замінено після старту сервісу; нічого не записано |
 | 20 | `{"revision":"<sha>","contains":false,"settled":null,…}` | лише `deployed`: коміт є на `origin/main`, але працюючий код його **не містить** — фікс ще не задеплоєно; для `--same-code` — `"sameCode":false`: код інший (між `R` і `M` є шлях, що деплоїться, або вони на різних лініях історії) |
 | 21 | `{"revision":…,"contains":null\|true,"settled":null,…}` (для `--same-code` — `"sameCode":null\|true`) | лише `deployed`: **не доведено** ні так, ні ні (зокрема коміт не на `origin/main`), або код є, а придатного `uptimeSeconds` нема (див. вище) |
 | 22 | `{"revision":"<sha>","contains":true,"settled":false,"uptimeSeconds":<N<1200>}` (для `--same-code` — `"sameCode":true`) | лише `deployed`: фікс задеплоєно (чи код той самий), але ще не устоявся — чекати названі секунди |
