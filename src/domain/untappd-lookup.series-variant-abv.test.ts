@@ -106,6 +106,36 @@ describe('#964 series variant picked by ABV on a tie', () => {
     expect((await lookup([...LIVE_POOL, ...filler], 8)).kind).toBe('not_found');
   });
 
+  test('a competitor on the float edge of the tolerance blocks the pick', async () => {
+    // 7.9 - 7.6 is 0.3000000000000007 in double: both variants are within 0.3 of the row, so nothing is unique.
+    expect((await lookup([{ ...GALAXY, abv: 7.5 }, { ...NELSON, abv: 7.9 }], 7.6)).kind).toBe('not_found');
+  });
+
+  test('a tied variant with unknown ABV blocks the pick', async () => {
+    expect((await lookup([GALAXY, { ...NELSON, abv: null }], 8)).kind).toBe('not_found');
+  });
+
+  test('a variant whose code hides its colon head still counts as a competitor', async () => {
+    const coded = r(7650820, 'More Than A Hundred Percent: Mosaic, Simcoe, Strata, Nectaron AB:20', 8, 'IPA - New England / Hazy', 20);
+    expect((await lookup([GALAXY, NELSON, coded], 8)).kind).toBe('not_found');
+  });
+
+  test('tied beers of two breweries are not one series', async () => {
+    const otherBrewery = { ...NELSON, abv: 6, brewery_name: 'Gwarek Collective' };
+    const blocked = await lookup([GALAXY, otherBrewery], 8);
+    expect(blocked.kind).toBe('not_found');
+  });
+
+  test('a retry that shortened the row name does not make the head the row name', async () => {
+    // The row names the Nelson variant; its own query finds nothing, and the #271 comma-tail retry searches the head.
+    const row = 'More Than a Hundred Percent, Nelson Sauvin, Sabro & Motueka';
+    const out = await lookupBeer({
+      brewery: BREWERY, name: row, abv: 8,
+      search: { search: async (query: string) => (query.includes('Nelson') ? [] : LIVE_POOL) },
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
   test('a tie the #746 colon-prefix rescue resolves keeps its pick', async () => {
     // The row name is the tail of both candidates; the heads differ, so only #746 can pick, by ABV.
     const a = r(7650810, 'More Than A: Hundred Percent', 8, 'IPA - New England / Hazy', 29);
