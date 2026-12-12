@@ -613,6 +613,18 @@ describe('dailyStatus: agents', () => {
     expect([sent[0].split('\n')[0].includes('2026-10-06 09:02'), clock.length]).toEqual([true, 0]);
   });
 
+  test('a clock that fails after the GitHub wait is a failed report: the fallback goes out (AI review)', async () => {
+    const db = emptyDb();
+    const clock = [() => new Date('2026-10-06T07:00:00Z'), (): Date => { throw new Error('clock gone'); }];
+    const sent: string[] = [];
+    await dailyStatus({
+      db, log: silentLog, ...missingMonitor, notifyAdmin: async (m) => { sent.push(m); },
+      now: () => clock.shift()!(),
+      agentActivity: async () => ({ ok: true, value: { claude: counts(0, 0), agy: counts(0, 0) } }),
+    });
+    expect(sent).toEqual(['🔴 Статус бота — 2026-10-06 09:00 · звіт не зібрано: Error: clock gone']);
+  });
+
   test('runs older than the snapshot retention are pruned by the report', () => {
     const db = emptyDb();
     recordAgentRun(db, 'claude', '2026-07-07T23:59:59.999Z');
