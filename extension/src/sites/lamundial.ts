@@ -66,13 +66,14 @@ const SLUG_OVERRIDES: Readonly<Record<string, { brewery?: string; name?: string;
   },
   // Untappd bid 7615396: the shop name splits on "x" server-side and matched
   // "TDH Mosaic Cryo x Enigma DIPA" exactly; the Untappd name returns a safe miss.
+  // Revisit once #1082 is closed: the shop name may then match safely on its own.
   'arpus-tdh-cryo-mosaic-x-nectaron-x-krush-hazy-ipa': {
     brewery: 'Ārpus Brewing Co.',
     name: 'Alus Ārpus TDH Cryo Mosaic X Nectaron X Krush IPA',
   },
   // Untappd bid 7615410. TEMPORARY: even the exact Untappd name is split on "x" by the
   // server's NAME_COLLAB_SEP and matches "TDH Galaxy X Citra X Nelson Sauvin DIPA"
-  // (bid 6791133). Remove once the server stops splitting hop lists on "x".
+  // (bid 6791133). Remove once #1082 is closed.
   'arpus-tdh-cryo-citra-x-riwaka-x-superdelic-x-nelson-sauvin-x-hyperboost-strata-hazy-dipa': {
     skip: true,
   },
