@@ -9,6 +9,7 @@ import { DECISION_ID_RE } from '../../src/domain/decision-file';
 import {
   assertSafeCwd,
   buildDeployedArgs,
+  buildRunStartArgs,
   createAppJwt,
   isAllowedAgentBranch,
   isAllowedGitHubRequest,
@@ -265,6 +266,18 @@ server.tool(
       return textResult(err instanceof Error ? err.message : String(err), true);
     }
     const res = await runDataAgent(args, cwd);
+    return textResult(res, res.exitCode !== 0);
+  },
+);
+
+server.tool(
+  'run_start',
+  'Mark the start of an AGY run in agent_runs via wbb-data-agent A2A',
+  {
+    cwd: z.string().optional().describe('Repo or worktree path (defaults to WBB_REPO_DIR or cwd)'),
+  },
+  async ({ cwd }) => {
+    const res = await runDataAgent(buildRunStartArgs(), cwd);
     return textResult(res, res.exitCode !== 0);
   },
 );

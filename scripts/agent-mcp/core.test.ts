@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from 'vitest';
 import {
   assertSafeCwd,
   buildDeployedArgs,
+  buildRunStartArgs,
   createAppJwt,
   isAllowedAgentBranch,
   isAllowedGitHubRequest,
@@ -159,5 +160,11 @@ describe('buildDeployedArgs', () => {
   test('throws when neither or both are provided', () => {
     expect(() => buildDeployedArgs(undefined, undefined)).toThrow();
     expect(() => buildDeployedArgs(sha, sha)).toThrow();
+  });
+});
+
+describe('buildRunStartArgs', () => {
+  test('always pins --agent agy', () => {
+    expect(buildRunStartArgs()).toEqual(['run-start', '--agent', 'agy']);
   });
 });
