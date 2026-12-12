@@ -70,12 +70,14 @@ export async function readAgentActivity(
     }
 
     // `since` filters by updated_at, so an older comment edited inside the window comes back too:
-    // the window is checked on created_at here.
+    // the window is checked on created_at here. GitHub documents `since` as "updated after", so it
+    // asks from a second earlier: a comment made exactly at `from` must reach the local check.
+    const since = new Date(fromMs - 1000).toISOString();
     const closed = Object.fromEntries(AGENT_IDS.map((a) => [a, new Set<number>()])) as Record<AgentId, Set<number>>;
     for (let page = 1; ; page += 1) {
       if (page > MAX_PAGES) throw new Error(`коментарі понад ${MAX_PAGES} сторінок`);
       const comments = await get<RawComment[]>(
-        `${base}/issues/comments?since=${encodeURIComponent(from)}&per_page=${PAGE}&page=${page}`,
+        `${base}/issues/comments?since=${encodeURIComponent(since)}&per_page=${PAGE}&page=${page}`,
       );
       for (const c of comments) {
         if (!inWindow(c.created_at)) continue;

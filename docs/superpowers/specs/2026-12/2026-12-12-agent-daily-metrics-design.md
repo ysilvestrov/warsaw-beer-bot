@@ -185,7 +185,8 @@ CREATE INDEX idx_agent_runs_started ON agent_runs(started_at);
      `spec-2`, `spec-3` — специфікація; рівно `decision` чи `decision-<k>` (`k` = 2…99) — рішення;
      будь-що інше — PR. Інструкція забороняє лише **перше** слово `<slug>` `spec`/`decision`, тож
      `claude/issue-964-parser-design-spec` — фікс.
-2. `issues/comments?since=<from>&per_page=100`, усі сторінки. Закриття: `created_at` у вікні, тіло
+2. `issues/comments?since=<from − 1 с>&per_page=100` (GitHub бере «оновлені після» `since`, тож коментар рівно
+   на `from` інакше випав би ще на сервері), усі сторінки. Закриття: `created_at` у вікні, тіло
    починається `**triage-fixer: закриття**`, автор — запис агента (`claude`: власник +
    `OWNER` + `app claude`; `agy`: `wbb-triage-fixer[bot]` + `app wbb-triage-fixer`). Кожне issue
    рахується раз на агента.

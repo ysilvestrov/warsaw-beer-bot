@@ -8,7 +8,8 @@ const BASE = `https://api.github.com/repos/${REPO}`;
 const FROM = '2026-12-10T23:00:00.000Z';
 const TO = '2026-12-11T23:00:00.000Z';
 const pullsUrl = (page: number) => `${BASE}/pulls?state=all&sort=created&direction=desc&per_page=100&page=${page}`;
-const commentsUrl = (page: number) => `${BASE}/issues/comments?since=${encodeURIComponent(FROM)}&per_page=100&page=${page}`;
+// A second before `from`: GitHub's `since` is "updated after" (cross-review of the PR).
+const commentsUrl = (page: number) => `${BASE}/issues/comments?since=${encodeURIComponent('2026-12-10T22:59:59.000Z')}&per_page=100&page=${page}`;
 
 const BOT = 'wbb-triage-fixer[bot]';
 
@@ -146,7 +147,8 @@ test('a full page that reaches a PR older than the window stops the walk without
 });
 
 test('a closing comment created exactly at `from` is inside the window', async () => {
-  const gh = fakeGithub({ [pullsUrl(1)]: [], [commentsUrl(1)]: [closing('2026-12-10T23:00:00Z', 896, 'claude')] });
+  // Also a comment a second before `from`, which the earlier `since` brings back: still out.
+  const gh = fakeGithub({ [pullsUrl(1)]: [], [commentsUrl(1)]: [closing('2026-12-10T22:59:59Z', 700, 'claude'), closing('2026-12-10T23:00:00Z', 896, 'claude')] });
   expect(await readAgentActivity({ token: 't', repo: REPO, fetchImpl: gh.fetchImpl }, FROM, TO)).toEqual({
     ok: true, value: { claude: { specs: 0, prs: 0, decisions: 0, closed: 1 }, agy: { specs: 0, prs: 0, decisions: 0, closed: 0 } },
   });

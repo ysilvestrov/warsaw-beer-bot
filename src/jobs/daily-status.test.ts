@@ -472,7 +472,7 @@ describe('dailyStatusEnvDeps', () => {
     }
     expect(seen).toEqual([
       ['https://api.github.com/repos/someone/fork/pulls?state=all&sort=created&direction=desc&per_page=100&page=1', 'Bearer ghp_x'],
-      [`https://api.github.com/repos/someone/fork/issues/comments?since=${encodeURIComponent('2026-10-04T22:00:00.000Z')}&per_page=100&page=1`, 'Bearer ghp_x'],
+      [`https://api.github.com/repos/someone/fork/issues/comments?since=${encodeURIComponent('2026-10-04T21:59:59.000Z')}&per_page=100&page=1`, 'Bearer ghp_x'],
     ]);
   });
   it('tells the status which fest eyes are configured (#885)', () => {
