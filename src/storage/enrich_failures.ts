@@ -360,13 +360,19 @@ export function setEnrichFailureReview(
     return 'refused_unproved_absence';
   }
 
+  // #1087: an unrescued marker names a (verdict, issue) pair — moving the row to another issue (or
+  // to none) takes the marker with it, as decide-remap and the CLAUDE.md recipe already do. Not a
+  // trigger: contract-lint reads an UPDATE in a trigger body as a contract migration.
   const info = db
     .prepare(
       `UPDATE enrich_failures
-         SET review_class = ?, review_note = ?, reviewed_at = ?, issue_number = ?
+         SET review_class = ?, review_note = ?, reviewed_at = ?,
+             unrescued_at    = CASE WHEN issue_number IS ? THEN unrescued_at    ELSE NULL END,
+             unrescued_issue = CASE WHEN issue_number IS ? THEN unrescued_issue ELSE NULL END,
+             issue_number = ?
        WHERE beer_id = ?`,
     )
-    .run(reviewClass, note, atIso, issueNumber, beerId);
+    .run(reviewClass, note, atIso, issueNumber, issueNumber, issueNumber, beerId);
   return info.changes > 0 ? 'written' : 'no_row';
 }
 

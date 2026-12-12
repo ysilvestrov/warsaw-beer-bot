@@ -405,6 +405,35 @@ describe('markUnrescued / clearUnrescued / listLockedRows (#558)', () => {
     expect(rows.map((r) => [r.beer_id, r.unrescued_issue])).toEqual([[1, 558], [2, null]]);
   });
 
+  // #1087: a marker names a (verdict, issue) pair. Re-triage onto another issue made 35 foreign
+  // markers on prod; the write that moves the row must take the marker with it.
+  it('setEnrichFailureReview onto another issue clears the marker', () => {
+    const db = freshDb();
+    orphanWithIssue(db, 1, 558);
+    markUnrescued(db, 1, 558, '2026-09-02T10:00:00Z');
+    expect(setEnrichFailureReview(db, 1, 'matcher_bug', 'moved', '2026-09-03T00:00:00Z', 600)).toBe('written');
+    expect(db.prepare('SELECT issue_number, unrescued_at, unrescued_issue, review_class FROM enrich_failures WHERE beer_id = 1').get())
+      .toEqual({ issue_number: 600, unrescued_at: null, unrescued_issue: null, review_class: 'matcher_bug' });
+  });
+
+  it('setEnrichFailureReview onto the same issue keeps the marker', () => {
+    const db = freshDb();
+    orphanWithIssue(db, 1, 558);
+    markUnrescued(db, 1, 558, '2026-09-02T10:00:00Z');
+    expect(setEnrichFailureReview(db, 1, 'matcher_bug', 'reworded', '2026-09-03T00:00:00Z', 558)).toBe('written');
+    expect(db.prepare('SELECT issue_number, unrescued_at, unrescued_issue FROM enrich_failures WHERE beer_id = 1').get())
+      .toEqual({ issue_number: 558, unrescued_at: '2026-09-02T10:00:00Z', unrescued_issue: 558 });
+  });
+
+  it('setEnrichFailureReview to no issue clears the marker', () => {
+    const db = freshDb();
+    orphanWithIssue(db, 1, 558);
+    markUnrescued(db, 1, 558, '2026-09-02T10:00:00Z');
+    expect(setEnrichFailureReview(db, 1, 'not_a_beer', null, '2026-09-03T00:00:00Z')).toBe('written');
+    expect(db.prepare('SELECT issue_number, unrescued_at, unrescued_issue FROM enrich_failures WHERE beer_id = 1').get())
+      .toEqual({ issue_number: null, unrescued_at: null, unrescued_issue: null });
+  });
+
   it('clearUnrescued removes the marker without touching the rest of the row', () => {
     const db = freshDb();
     orphanWithIssue(db, 1, 558);
