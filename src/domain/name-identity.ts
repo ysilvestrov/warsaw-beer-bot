@@ -1,4 +1,4 @@
-import { baseNormalize, normalizeBrewery, normalizeName } from './normalize';
+import { baseNormalize, normalizeBrewery, normalizeName, stripRomanCalendarYears } from './normalize';
 import { ABV_TOLERANCE, stripBreweryFromName } from './matcher';
 import { extractGrade } from './czech-grade';
 
@@ -51,7 +51,7 @@ function hasIdentity(norm: string, breweryNorm: string): boolean {
  * on the hot path have it in hand and re-normalizing per candidate is wasted work.
  */
 export function nameIdentity(rawName: string, breweryNorm: string): NameIdentity {
-  const filtered = normalizeName(rawName);
+  const filtered = stripRomanCalendarYears(normalizeName(rawName));
   if (hasIdentity(filtered, breweryNorm)) {
     return { value: stripBreweryFromName(filtered, breweryNorm), restored: false };
   }

@@ -190,6 +190,30 @@ export function extractAnniversaryYears(s: string): string[] {
   return [...new Set([...s.matchAll(ANNIVERSARY_YEAR)].map((m) => m[1]))].sort();
 }
 
+// #961: Standalone Roman calendar year tokens in MMX–MMXXIX (2010–2029).
+// MMXXX (2030) and beyond are deliberately excluded because non-year beer names use them.
+const ROMAN_CALENDAR_YEAR_TOKEN = /^mm(x|xx)(ix|iv|v?i{0,3})$/i;
+export const ROMAN_CALENDAR_YEAR = /(?<![\p{L}\p{N}])(mm(?:xx|x)(?:ix|iv|v?i{0,3})?)(?![\p{L}\p{N}])/giu;
+
+/** Parses a standalone Roman calendar year token in MMX–MMXXIX (2010–2029) to a 4-digit year string. */
+export function parseRomanCalendarYear(token: string): string | null {
+  const m = ROMAN_CALENDAR_YEAR_TOKEN.exec(token);
+  if (!m) return null;
+  const tens = m[1].length === 1 ? 10 : 20;
+  const onesStr = m[2].toLowerCase();
+  const ones =
+    onesStr === 'ix' ? 9
+      : onesStr === 'iv' ? 4
+        : onesStr.startsWith('v') ? 5 + onesStr.length - 1
+          : onesStr.length;
+  return String(2000 + tens + ones);
+}
+
+/** Removes standalone Roman calendar year tokens (MMX–MMXXIX) from an already-normalized name string. */
+export function stripRomanCalendarYears(norm: string): string {
+  return norm.split(' ').filter((t) => t && parseRomanCalendarYear(t) === null).join(' ');
+}
+
 export function normalizeName(s: string): string {
   const tokens = baseNormalize(expandAnniversaryYearAbbrev(preserveDecimalIdentifiers(stripSearchNoise(s))))
     .split(' ')
@@ -272,6 +296,7 @@ export function stripQueryTokenNoise(s: string): string {
   return s
     .replace(/(?<!\d)\.|\.(?!\d)/g, '')
     .replace(/(?<!#)\b(?:19|20)\d{2}\b/g, ' ')
+    .replace(/(?<![\p{L}\p{N}#-])mm(?:xx|x)(?:ix|iv|v?i{0,3})?(?![\p{L}\p{N}-])/giu, ' ')
     .replace(/(\p{L})%(?=\d)/gu, '$1% ')
     .replace(/\s+/g, ' ')
     .trim();

@@ -107,3 +107,21 @@ describe('the vintage partition still sees what it always saw (#505 / #504)', ()
     expect(extractYear('Funky Fluid Tribute To Billie 2024')).toBe(2024);
   });
 });
+
+describe('Roman calendar years in nameIdentity (#961)', () => {
+  test('strips MMXXV from nameIdentity while preserving normalizeName', () => {
+    expect(normalizeName('Petits Fruits Rouges Du Jardin MMXXV')).toBe('petits fruits rouges du jardin mmxxv');
+    expect(ident('Petits Fruits Rouges Du Jardin MMXXV', 'Nano Brasserie SPO')).toEqual({
+      value: 'petits fruits rouges du jardin',
+      restored: false,
+    });
+  });
+
+  test('preserves MMXXX outside 2010–2029', () => {
+    expect(ident('MMXXX', 'BrewDog')).toEqual({ value: 'mmxxx', restored: false });
+  });
+
+  test('falls back to restored: true when the name is only a Roman calendar year', () => {
+    expect(ident('MMXXV', 'Browar Testowy')).toEqual({ value: 'mmxxv', restored: true });
+  });
+});
