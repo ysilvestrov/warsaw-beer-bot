@@ -708,7 +708,7 @@ describe('Roman calendar years MMX–MMXXIX (#961)', () => {
       numbers: [], soft: [], grades: [], versions: [], years: [], hasLetters: true,
     });
     expect(readNameDigits('Series #MMXXV')).toEqual({
-      numbers: [], soft: [], grades: [], versions: [], years: [], hasLetters: true,
+      numbers: ['2025'], soft: [], grades: [], versions: [], years: [], hasLetters: true,
     });
   });
 
@@ -716,6 +716,8 @@ describe('Roman calendar years MMX–MMXXIX (#961)', () => {
     ['Petits Fruits Rogues Du Jardin MMXXV', 'Petits Fruits Rouges Du Jardin (2025)', 'same'],
     ['Petits Fruits Rogues Du Jardin MMXXV', 'Petits Fruits Rouges Du Jardin MMXXIV', 'different'],
     ['Petits Fruits Rogues Du Jardin', 'Petits Fruits Rouges Du Jardin MMXXV', 'year-fallback'],
+    ['Garden Series #MMXXV', 'Garden Series #MMXXIV', 'different'],
+    ['Garden Series #MMXXV', 'Garden Series #2025', 'same'],
   ])('%s / %s -> %s', (a, b, expected) => {
     expect(digitIdentity(readNameDigits(a), readNameDigits(b))).toBe(expected);
   });
