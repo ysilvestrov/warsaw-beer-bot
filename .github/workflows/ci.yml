@@ -255,6 +255,44 @@ jobs:
             *) echo "::error::could not audit production dependencies (exit $code)"; exit 1 ;;
           esac
 
+  # A pull request from a fork must let maintainers push to its branch (spec
+  # docs/superpowers/specs/2026-12/2026-12-12-fork-maintainer-edits-design.md): a fix before the
+  # merge (the spec's status line, a link, a conflict) is one push, not a follow-up PR on main.
+  # The flag is read LIVE from the API, not from the event payload: a re-run sees the original
+  # payload, and "Re-run failed jobs" after the contributor enables the option must turn green.
+  # Toggling the option raises no documented pull_request event, so nothing re-runs by itself.
+  # The rest comes from the payload: a PR's head repository and its owner do not change.
+  # Plain node 24, no npm ci: scripts/ci is dependency-free ESM (its own package.json).
+  maintainer-edits:
+    name: maintainer-edits
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/ci
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Maintainers can push to the branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_OWNER_TYPE: ${{ github.event.pull_request.head.repo.owner.type }}
+        # An API failure leaves CAN_MODIFY empty, which the script reads as unknown -> red.
+        run: |
+          CAN_MODIFY=$(gh api "repos/$BASE_REPO/pulls/$PR_NUMBER" --jq .maintainer_can_modify) || CAN_MODIFY=
+          export CAN_MODIFY
+          node scripts/ci/maintainer-edits.ts
+
   # Single stable name for branch protection and auto-merge to depend on.
   # `if: always()` so this job runs even when `build` failed — otherwise a
   # failed matrix leg would leave the required check *pending* forever and
@@ -263,20 +301,29 @@ jobs:
   # runtime on a PR too, so skipped is not accepted — with one exception: a decisions-only PR
   # (see `scope`), where `image` must be exactly skipped. A `scope` that did not succeed is red:
   # nothing may pass on an unknown scope.
+  # `maintainer-edits` must succeed on a pull request (it passes PRs that are not from a fork
+  # by itself) and be exactly skipped on any other event.
   ci:
     name: ci
     runs-on: ubuntu-latest
-    needs: [scope, build, image]
+    needs: [scope, build, image, maintainer-edits]
     if: always()
     steps:
       - name: Report results
         env:
+          EVENT: ${{ github.event_name }}
           SCOPE: ${{ needs.scope.result }}
           DECISIONS_ONLY: ${{ needs.scope.outputs.decisions_only }}
           BUILD: ${{ needs.build.result }}
           IMAGE: ${{ needs.image.result }}
+          EDITS: ${{ needs.maintainer-edits.result }}
         run: |
-          echo "scope: $SCOPE (decisions only: $DECISIONS_ONLY); build: $BUILD; image: $IMAGE"
+          echo "scope: $SCOPE (decisions only: $DECISIONS_ONLY); build: $BUILD; image: $IMAGE; maintainer-edits: $EDITS"
+          if [ "$EVENT" = pull_request ]; then
+            [ "$EDITS" = success ] || exit 1
+          else
+            [ "$EDITS" = skipped ] || exit 1
+          fi
           [ "$SCOPE" = success ] || exit 1
           [ "$BUILD" = success ] || exit 1
           if [ "$DECISIONS_ONLY" = true ]; then
