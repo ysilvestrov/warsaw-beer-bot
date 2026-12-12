@@ -638,9 +638,9 @@ describe('a refused lookup truncates the run at its row', () => {
     return id;
   };
 
-  test('refused during the 2nd row: only the 1st is stored, the trailing marked row is dropped too', async () => {
+  test('refused during the 2nd row: only the 1st is stored, the 3rd is never reached', async () => {
     // Daily 5, one call a row: affords three. Canary 4 left; row 1 (one rung, matched) 3; row 2's
-    // first two rungs leave 1, so its third is refused; row 3 is marked; the closing canary takes 1.
+    // first two rungs leave 1, so its third is refused; row 3 is never reached; the closing canary takes 1.
     const ids: number[] = [];
     const f = fixture({
       budget: 5, callsPerRow: 1,
@@ -658,10 +658,11 @@ describe('a refused lookup truncates the run at its row', () => {
     });
   });
 
-  test('a marked row before the refused one is kept, and the refusal still lands on the right row', async () => {
-    // Row 1 is marked (no lookup); row 2 is the first lookup (one rung, nothing found); row 3 is
-    // the second lookup, refused at its third rung. Lookup index 1 is the third verdict, not the
-    // second. (All three are new beers, so their ids follow this order.)
+  test('a marked row is looked up like any other: it pays its calls and the refusal lands on the third row', async () => {
+    // Daily 5, one call a row. Canary 4 left; row 1 (marked, one rung, nothing found) 3; row 2 (one
+    // rung, nothing found) 2; row 3 starts (2 ≥ callsPerRow + 1), its first rung leaves 1, its second
+    // is refused. Lookup index 2 is the third verdict. (All three are new beers, so their ids follow
+    // this order.)
     const ids: number[] = [];
     const f = fixture({
       budget: 5, callsPerRow: 1,
@@ -669,11 +670,11 @@ describe('a refused lookup truncates the run at its row', () => {
     });
     const data = completedData(await f.dispatch({ issue: 699 }));
     expect({
-      verdicts: f.store.load(data.verdictId as string)!.verdicts.map((v) => [v.beer_id, v.verdict]),
+      verdicts: f.store.load(data.verdictId as string)!.verdicts.map((v) => [v.beer_id, v.verdict, v.unrescued_issue]),
       probed: data.probed, tally: data.tally, remaining: data.rowsRemaining, next: data.nextAfterBeerId,
     }).toEqual({
-      verdicts: [[ids[0], 'already_marked'], [ids[1], 'unrescued']],
-      probed: 2, tally: { rescued: 0, unrescued: 1, inconclusive: 0, already_marked: 1 }, remaining: 1, next: ids[1],
+      verdicts: [[ids[0], 'unrescued', 699], [ids[1], 'unrescued', null]],
+      probed: 2, tally: { rescued: 0, unrescued: 2, inconclusive: 0, already_marked: 0 }, remaining: 1, next: ids[1],
     });
   });
 

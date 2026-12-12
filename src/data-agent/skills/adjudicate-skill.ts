@@ -87,15 +87,11 @@ const answer = (value: AdjudicateAnswer): SkillOutcome => ({
  * is paged by `beer_id`: `nextAfterBeerId` names where the next run starts (null only when no row
  * remains), and a row that disappears between two runs moves no other row across the cursor.
  */
-// The verdicts before the row of the refused lookup. The probe calls `lookup` once for every row
-// that is not `already_marked` and for no other (probeIssueRows), in order, so lookup i is the
-// i-th verdict that is not `already_marked`. That row and everything after it go, a marked row
-// after it too: the cursor must not pass the refused row.
+// The verdicts before the row of the refused lookup. The probe calls `lookup` once for every row it
+// reports, in order (probeIssueRows; since #1087 no row is skipped), so lookup i is verdict i. That
+// row and everything after it go: the cursor must not pass the refused row.
 function keptBefore(verdicts: Verdict[], refusedAt: number | null): Verdict[] {
-  if (refusedAt === null) return verdicts;
-  let lookup = -1;
-  const cut = verdicts.findIndex((v) => v.verdict !== 'already_marked' && (lookup += 1) === refusedAt);
-  return cut === -1 ? verdicts : verdicts.slice(0, cut);
+  return refusedAt === null ? verdicts : verdicts.slice(0, refusedAt);
 }
 
 export function adjudicateSkill(deps: {

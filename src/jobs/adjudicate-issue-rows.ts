@@ -15,6 +15,12 @@ interface VerdictBase {
   // перепробуваний, має нулі в обох — і наступний ре-арм не змінює в них нічого. Монотонний
   // лічильник ловить сам факт ре-арму, а не його побічний ефект.
   rearm_count: number;
+  // #1087: маркер `unrescued`, який бачила проба. `apply` замінює маркер лише тоді, коли поточний
+  // дорівнює цьому: інакше негативний вимір, записаний між пробою й застосуванням, переписав би
+  // старіший вердикт. Необов'язкові, бо файли старіших релізів їх не мають; та проба позначених
+  // рядків не пробувала, тож відсутнє поле означає `null`.
+  unrescued_at?: string | null;
+  unrescued_issue?: number | null;
 }
 
 export type Verdict =
@@ -88,8 +94,7 @@ export interface ProbeDeps {
   limit?: number;
   // Лише рядки з `beer_id > afterBeerId` (курсор сторінки data-agent-а); undefined — як завжди.
   afterBeerId?: number;
-  // Питається перед кожним рядком, який піде в лукап (не перед `already_marked` — той нічого не
-  // коштує). `false` — ітерація зупиняється: недосягнуті рядки просто відсутні у файлі, а
+  // Питається перед кожним рядком (кожен іде в лукап, #1087). `false` — ітерація зупиняється: недосягнуті рядки просто відсутні у файлі, а
   // закривна канарка біжить як завжди. Без хука — як завжди.
   beforeRow?: () => boolean;
   now?: () => Date;
@@ -162,14 +167,14 @@ export async function probeIssueRows(
   const rows = deps.db
     .prepare(
       `SELECT b.id, b.brewery, b.name, b.abv, b.untappd_lookup_at, b.untappd_lookup_count,
-              b.rearm_count, ef.unrescued_at, ef.real_failure_count
+              b.rearm_count, ef.unrescued_at, ef.unrescued_issue, ef.real_failure_count
          ${filter.sql}
         ORDER BY b.id`,
     )
     .all(...filter.params) as {
       id: number; brewery: string; name: string; abv: number | null;
       untappd_lookup_at: string | null; untappd_lookup_count: number; rearm_count: number;
-      unrescued_at: string | null; real_failure_count: number;
+      unrescued_at: string | null; unrescued_issue: number | null; real_failure_count: number;
     }[];
 
   const selected = deps.limit === undefined ? rows : rows.slice(0, deps.limit);
@@ -180,13 +185,8 @@ export async function probeIssueRows(
       beer_id: row.id, brewery: row.brewery, name: row.name,
       lookup_count: row.untappd_lookup_count, lookup_at: row.untappd_lookup_at,
       rearm_count: row.rearm_count,
+      unrescued_at: row.unrescued_at, unrescued_issue: row.unrescued_issue,
     };
-    // Уже вирішений рядок не варто пробувати вдруге — це чиста витрата квоти, а вердикт
-    // від неї не зміниться (маркер знімає лише явний ре-арм).
-    if (row.unrescued_at !== null) {
-      verdicts.push({ ...base, verdict: 'already_marked' });
-      continue;
-    }
     if (deps.beforeRow !== undefined && !deps.beforeRow()) break;
     const outcome = await deps.lookup({ brewery: row.brewery, name: row.name, abv: row.abv });
     await sleep(sleepMs);

@@ -9,7 +9,7 @@ import {
 } from '../storage/enrich_failures';
 import { getJobState, setJobState } from '../storage/job_state';
 import { isCircuitOpen } from '../domain/untappd-circuit';
-import { countIssueRows, listIssueRowMarkers, probeIssueRows, type ProbeOutcome } from './adjudicate-issue-rows';
+import { countIssueRows, listIssueRowMarkers, probeIssueRows, tallyVerdicts, type ProbeOutcome } from './adjudicate-issue-rows';
 
 const log = pino({ level: 'silent' });
 
@@ -108,7 +108,8 @@ describe('probeIssueRows', () => {
         probed_at: '2026-09-02T10:00:00.000Z',
         verdicts: [{
           beer_id: 1, brewery: 'Mad Brew', name: 'Row 1', verdict: 'unrescued',
-          lookup_count: 1, lookup_at: '2026-08-30T02:11:07.000Z', rearm_count: 0
+          lookup_count: 1, lookup_at: '2026-08-30T02:11:07.000Z', rearm_count: 0,
+          unrescued_at: null, unrescued_issue: null,
         }],
       },
     });
@@ -195,14 +196,29 @@ describe('probeIssueRows', () => {
     expect(slept).toEqual([500, 500]);       // one per probed row, none skipped
   });
 
-  it('reports an already-marked row without probing it again', async () => {
+  // #1087: маркер — запис останнього виміру, а не пропуск. Свій, чужий і жоден пробуються
+  // однаково, а вердикт несе рівно той маркер, який бачила проба: `apply` замінить лише його.
+  it('probes a row whatever its marker, and the verdict carries the marker it saw', async () => {
     const db = fresh();
-    orphanWithIssue(db, 1, 576);
+    for (const id of [1, 2, 3]) orphanWithIssue(db, id, 576);
     markUnrescued(db, 1, 576, '2026-09-01T00:00:00Z');
+    markUnrescued(db, 2, 334, '2026-09-28T15:30:05.643Z');
     const lookup = vi.fn(notFound);
-    const out = await probeIssueRows({ db, log, lookup, canary: okCanary }, 576);
-    expect(out.status === 'ok' && out.file.verdicts[0].verdict).toBe('already_marked');
-    expect(lookup).not.toHaveBeenCalled();     // a settled row costs no quota
+    const out = await probeIssueRows({ db, log, lookup, canary: okCanary, sleep: async () => {} }, 576);
+    const file = (out as Extract<ProbeOutcome, { status: 'ok' }>).file;
+    expect({
+      seen: file.verdicts.map((v) => [v.beer_id, v.verdict, v.unrescued_at, v.unrescued_issue]),
+      lookups: lookup.mock.calls.length,
+      tally: tallyVerdicts(file.verdicts),
+    }).toEqual({
+      seen: [
+        [1, 'unrescued', '2026-09-01T00:00:00Z', 576],
+        [2, 'unrescued', '2026-09-28T15:30:05.643Z', 334],
+        [3, 'unrescued', null, null],
+      ],
+      lookups: 3,
+      tally: { rescued: 0, unrescued: 3, inconclusive: 0, already_marked: 0 },
+    });
   });
 
   // #558 review finding #5, reasserted here: the row query's `ef.retired_at IS NULL` and
@@ -270,7 +286,7 @@ describe('probeIssueRows with afterBeerId, and countIssueRows', () => {
     await probeIssueRows({ db, log, lookup: notFound, canary: okCanary, sleep: noSleep }, 576);
     expect(prepare.mock.calls.map((c) => c[0])).toEqual([
       `SELECT b.id, b.brewery, b.name, b.abv, b.untappd_lookup_at, b.untappd_lookup_count,
-              b.rearm_count, ef.unrescued_at, ef.real_failure_count
+              b.rearm_count, ef.unrescued_at, ef.unrescued_issue, ef.real_failure_count
          FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id
         WHERE ef.issue_number = ?
           AND ef.retired_at IS NULL
@@ -407,16 +423,16 @@ describe('probeIssueRows with beforeRow', () => {
     expect(out).toEqual({ status: 'canary_failed', at: 'after' });
   });
 
-  it('is never asked about an already-marked row, which costs nothing', async () => {
+  it('is asked before a marked row like before any other', async () => {
     const beforeRow = vi.fn(() => true);
     const out = await probeIssueRows(
       { db: threeRows((db) => markUnrescued(db, 1, 576, '2026-09-01T00:00:00Z')), log, lookup: notFound, canary: okCanary, beforeRow, sleep: noSleep }, 576,
     );
     expect({ verdicts: verdictsOf(out), hookCalls: beforeRow.mock.calls.length })
-      .toEqual({ verdicts: [[1, 'already_marked'], [2, 'unrescued'], [3, 'unrescued']], hookCalls: 2 });
+      .toEqual({ verdicts: [[1, 'unrescued'], [2, 'unrescued'], [3, 'unrescued']], hookCalls: 3 });
   });
 
-  it('an already-marked row after the stop is not reported either: iteration has ended', async () => {
+  it('a marked row after the stop is not reported either: iteration has ended', async () => {
     const db = fresh();
     for (const id of [1, 2]) orphanWithIssue(db, id, 576);
     markUnrescued(db, 2, 576, '2026-09-01T00:00:00Z');
