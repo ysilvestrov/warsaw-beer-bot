@@ -56,7 +56,9 @@ export async function readAgentActivity(
         Authorization: `Bearer ${cfg.token}`, Accept: 'application/vnd.github+json',
         'User-Agent': 'warsaw-beer-bot-status', 'X-GitHub-Api-Version': '2022-11-28',
       },
-      signal: AbortSignal.timeout(Math.min(cfg.timeoutMs ?? 30_000, left)),
+      // AbortSignal.timeout takes whole milliseconds only (a fraction throws ERR_OUT_OF_RANGE), and
+      // performance.now() is fractional.
+      signal: AbortSignal.timeout(Math.ceil(Math.min(cfg.timeoutMs ?? 30_000, left))),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json() as Promise<T>;
