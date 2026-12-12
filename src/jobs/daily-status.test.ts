@@ -602,6 +602,17 @@ describe('dailyStatus: agents', () => {
     expect(attempts.length).toBe(2);
   });
 
+  test('the report reads the clock again after the GitHub wait (AI review): its stamp is the later time', async () => {
+    const db = emptyDb();
+    const clock = [new Date('2026-10-06T07:00:00Z'), new Date('2026-10-06T07:02:00Z')];
+    const sent: string[] = [];
+    await dailyStatus({
+      db, log: silentLog, now: () => clock.shift()!, ...missingMonitor, notifyAdmin: async (m) => { sent.push(m); },
+      agentActivity: async () => ({ ok: true, value: { claude: counts(0, 0), agy: counts(0, 0) } }),
+    });
+    expect([sent[0].split('\n')[0].includes('2026-10-06 09:02'), clock.length]).toEqual([true, 0]);
+  });
+
   test('runs older than the snapshot retention are pruned by the report', () => {
     const db = emptyDb();
     recordAgentRun(db, 'claude', '2026-07-07T23:59:59.999Z');
