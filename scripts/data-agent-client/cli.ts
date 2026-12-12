@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
+import { AGENT_IDS, isAgentId, type AgentId } from '../../src/domain/agents';
 import { DECISION_ID_RE } from '../../src/domain/decision-file';
 import { createDataAgentClient, readServiceRevision, type ClientRefusal, type DataAgentClient, type SkillResult } from './client';
 
@@ -17,6 +18,7 @@ const USAGE = [
   '  npm run -s data-agent -- closeout --issue <n>',
   '  npm run -s data-agent -- apply --verdict <verdictId>',
   '  npm run -s data-agent -- decide --id <decisionId>   (<YYYY-MM-DD>-pin-<beer_id> | <YYYY-MM-DD>-remap-<from>-<to>)',
+  '  npm run -s data-agent -- run-start --agent <claude|agy>',
   '  npm run -s data-agent -- deployed --contains <commit>   (the full 40-digit lowercase sha)',
   '    exit 0 deployed and settled, 20 not deployed, 21 not proven, 22 deployed but not settled yet',
   '  npm run -s data-agent -- deployed --same-code <commit>   (the full 40-digit lowercase sha)',
@@ -31,6 +33,7 @@ export type CliArgs =
   | { command: 'closeout'; issue: number }
   | { command: 'apply'; verdictId: string }
   | { command: 'decide'; decisionId: string }
+  | { command: 'run-start'; agent: AgentId }
   | { command: 'deployed'; contains: string }
   | { command: 'deployed'; sameCode: string }
   | { command: 'usage'; reason: string };
@@ -121,6 +124,7 @@ const COMMANDS: Record<string, Record<string, FlagSpec>> = {
   closeout: { '--issue': { required: true } },
   apply: { '--verdict': { required: true } },
   decide: { '--id': { required: true } },
+  'run-start': { '--agent': { required: true } },
   deployed: { '--contains': { required: false }, '--same-code': { required: false } },
 };
 
@@ -170,6 +174,11 @@ function parseArgs(argv: string[]): Exclude<CliArgs, { command: 'usage' }> {
       // The server checks the same pattern; checked here so a wrong id costs no request.
       if (!DECISION_ID_RE.test(text('--id'))) throw new UsageError(`${DECISION_RULE}: ${shown(text('--id'))}`);
       return { command, decisionId: text('--id') };
+    }
+    case 'run-start': {
+      // The server checks the same list; checked here so a wrong name costs no request.
+      if (!isAgentId(text('--agent'))) throw new UsageError(`--agent must be one of ${AGENT_IDS.join(', ')}: ${shown(text('--agent'))}`);
+      return { command, agent: text('--agent') as AgentId };
     }
     case 'deployed': {
       if (flags.has('--contains') && flags.has('--same-code')) throw new UsageError('--contains and --same-code cannot be used together');
@@ -358,6 +367,7 @@ const payloadFor = (args: Exclude<CliArgs, { command: 'usage' | 'deployed' }>): 
     case 'closeout': return { skill: 'closeout', issue: args.issue };
     case 'apply': return { skill: 'apply', verdictId: args.verdictId };
     case 'decide': return { skill: 'decide', decisionId: args.decisionId };
+    case 'run-start': return { skill: 'run-start', agent: args.agent };
     case 'adjudicate': {
       const { command, ...input } = args;
       return { skill: command, ...input };

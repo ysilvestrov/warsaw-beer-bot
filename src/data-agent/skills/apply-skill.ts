@@ -34,7 +34,8 @@ export interface ApplyAnswer {
 }
 
 // SQLite's extended codes share the primary code as a prefix (SQLITE_READONLY_DBMOVED, …).
-function refusalOf(err: unknown): RefusalReason | null {
+// Shared by every skill that writes through a short-lived handle (`apply`, `run-start`).
+export function sqliteRefusal(err: unknown): RefusalReason | null {
   const code = (err as { code?: unknown } | null)?.code;
   if (typeof code !== 'string') return null;
   if (code.startsWith('SQLITE_READONLY') || code.startsWith('SQLITE_CANTOPEN')) return 'db_not_writable';
@@ -106,7 +107,7 @@ export function applySkill(deps: {
         if (!deps.sameDatabase()) return replaced();
         report = applyVerdicts(db, file, appliedAt);
       } catch (err) {
-        const reason = refusalOf(err);
+        const reason = sqliteRefusal(err);
         if (reason === null) throw err;
         return refuse(reason);
       } finally {
