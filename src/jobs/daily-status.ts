@@ -233,10 +233,10 @@ async function assembleAndSend(
   // The clock again after the wait: the local sources (canary, breakers) may have written meanwhile,
   // and against the tick's own time a fresh stamp would read as "from the future". The date stays the
   // tick's: it is the date this run claimed.
-  const reportNow = deps.agentActivity && markerReadable ? (deps.now ?? (() => new Date()))() : now;
   let text: string;
   try {
     if (!markerReadable) throw new Error('daily-status: last-sent marker unreadable');
+    const reportNow = deps.agentActivity ? (deps.now ?? (() => new Date()))() : now;
     text = buildDailyReport(db, reportNow, dateKey, {
       repo: deps.repo, testDiagnosticsPath: deps.testDiagnosticsPath, testDiagnosticsUid: deps.testDiagnosticsUid,
       hostPatchPath: deps.hostPatchPath, hostPatchUid: deps.hostPatchUid, festEyes: deps.festEyes, agentsGithub,

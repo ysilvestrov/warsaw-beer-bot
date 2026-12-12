@@ -34,7 +34,8 @@ export async function readAgentActivity(
   const owner = cfg.repo.split('/')[0];
   const fromMs = Date.parse(from);
   const toMs = Date.parse(to);
-  const now = cfg.now ?? Date.now;
+  // Elapsed time, not wall time: a clock step during the read must not stretch or cut the budget.
+  const now = cfg.now ?? (() => performance.now());
   const deadline = now() + (cfg.deadlineMs ?? TOTAL_DEADLINE_MS);
   // A timestamp that does not parse is unreadable data, never "inside the window" (NaN fails every
   // comparison, so a plain range check would let it through).
