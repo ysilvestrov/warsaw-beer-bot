@@ -288,14 +288,17 @@ describe('applyVerdicts', () => {
     expect(report).toMatchObject({ marked: 0, alreadyMarked: 0, skipped: [{ beer_id: 999999, reason: 'missing' }] });
   });
 
-  // #1087: what a probe of row `id` writes, with the marker it saw.
-  const seen = (id: number, verdict: 'unrescued' | 'rescued', marker: { at: string; issue: number } | null): Verdict =>
-    (verdict === 'rescued'
-      ? { beer_id: id, brewery: 'Mad Brew', name: `Row ${id}`, verdict, lookup_count: 0, lookup_at: null, rearm_count: 0,
-        bid: 3615616, abv: null, real_failure_count: 1,
-        unrescued_at: marker?.at ?? null, unrescued_issue: marker?.issue ?? null }
-      : { beer_id: id, brewery: 'Mad Brew', name: `Row ${id}`, verdict, lookup_count: 0, lookup_at: null, rearm_count: 0,
-        unrescued_at: marker?.at ?? null, unrescued_issue: marker?.issue ?? null });
+  // #1087: what a probe of row `id` writes, with the marker it saw (`NONE` when it saw none).
+  type Seen = { at: string | null; issue: number | null };
+  const NONE: Seen = { at: null, issue: null };
+  const seenUnrescued = (id: number, marker: Seen): Verdict => ({
+    beer_id: id, brewery: 'Mad Brew', name: `Row ${id}`, verdict: 'unrescued', lookup_count: 0, lookup_at: null, rearm_count: 0,
+    unrescued_at: marker.at, unrescued_issue: marker.issue,
+  });
+  const seenRescued = (id: number, marker: Seen): Verdict => ({
+    beer_id: id, brewery: 'Mad Brew', name: `Row ${id}`, verdict: 'rescued', lookup_count: 0, lookup_at: null, rearm_count: 0,
+    bid: 3615616, abv: null, real_failure_count: 1, unrescued_at: marker.at, unrescued_issue: marker.issue,
+  });
   const markerOf = (db: ReturnType<typeof fresh>, id: number) => db.prepare(
     'SELECT unrescued_at, unrescued_issue, rescued_issue FROM enrich_failures WHERE beer_id = ?',
   ).get(id);
@@ -305,7 +308,7 @@ describe('applyVerdicts', () => {
     const db = fresh();
     orphanWithIssue(db, 1, 576);
     markUnrescued(db, 1, OLD.issue, OLD.at);
-    const report = applyVerdicts(db, fileFor([seen(1, 'rescued', OLD)]), '2026-09-02T11:00:00.000Z');
+    const report = applyVerdicts(db, fileFor([seenRescued(1, OLD)]), '2026-09-02T11:00:00.000Z');
     expect({
       report, row: markerOf(db, 1), proof: hasCurrentRescueProof(db, 1, 576), ready: inspectOrphanIssue(db, 576).ready,
     }).toEqual({
@@ -320,10 +323,23 @@ describe('applyVerdicts', () => {
     const db = fresh();
     orphanWithIssue(db, 1, 576);
     markUnrescued(db, 1, 576, '2026-09-02T10:30:00.000Z');
-    const report = applyVerdicts(db, fileFor([seen(1, 'rescued', null)]), '2026-09-02T11:00:00.000Z');
+    const report = applyVerdicts(db, fileFor([seenRescued(1, NONE)]), '2026-09-02T11:00:00.000Z');
     expect({ report, row: markerOf(db, 1) }).toEqual({
       report: { marked: 0, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [{ beer_id: 1, reason: 'lookup_moved' }] },
       row: { unrescued_at: '2026-09-02T10:30:00.000Z', unrescued_issue: 576, rescued_issue: null },
+    });
+  });
+
+  // Markers are written and cleared as a pair, but a hand-written UPDATE can move one half: the
+  // issue alone differing from what the probe saw is a moved marker too.
+  it('a marker whose issue alone differs from what the probe saw is lookup_moved', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    markUnrescued(db, 1, 334, OLD.at);
+    const report = applyVerdicts(db, fileFor([seenUnrescued(1, OLD)]), '2026-09-02T11:00:00.000Z');
+    expect({ report, row: markerOf(db, 1) }).toEqual({
+      report: { marked: 0, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [{ beer_id: 1, reason: 'lookup_moved' }] },
+      row: { unrescued_at: OLD.at, unrescued_issue: 334, rescued_issue: null },
     });
   });
 
@@ -331,7 +347,7 @@ describe('applyVerdicts', () => {
     const db = fresh();
     orphanWithIssue(db, 1, 576);
     markUnrescued(db, 1, OLD.issue, OLD.at);
-    const report = applyVerdicts(db, fileFor([seen(1, 'unrescued', OLD)]), '2026-09-02T11:00:00.000Z');
+    const report = applyVerdicts(db, fileFor([seenUnrescued(1, OLD)]), '2026-09-02T11:00:00.000Z');
     expect({ report, row: markerOf(db, 1) }).toEqual({
       report: { marked: 0, alreadyMarked: 1, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [] },
       row: { unrescued_at: '2026-09-02T11:00:00.000Z', unrescued_issue: 576, rescued_issue: null },
@@ -343,7 +359,7 @@ describe('applyVerdicts', () => {
     orphanWithIssue(db, 1, 576);
     const FOREIGN = { at: '2026-09-28T15:30:05.643Z', issue: 334 };
     markUnrescued(db, 1, FOREIGN.issue, FOREIGN.at);
-    const report = applyVerdicts(db, fileFor([seen(1, 'unrescued', FOREIGN)]), '2026-09-02T11:00:00.000Z');
+    const report = applyVerdicts(db, fileFor([seenUnrescued(1, FOREIGN)]), '2026-09-02T11:00:00.000Z');
     expect({ report, row: markerOf(db, 1) }).toEqual({
       report: { marked: 1, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [] },
       row: { unrescued_at: '2026-09-02T11:00:00.000Z', unrescued_issue: 576, rescued_issue: null },
@@ -355,8 +371,8 @@ describe('applyVerdicts', () => {
     const db = fresh();
     orphanWithIssue(db, 1, 576);
     markUnrescued(db, 1, OLD.issue, OLD.at);
-    const negative = applyVerdicts(db, fileFor([seen(1, 'unrescued', OLD)]), '2026-09-02T11:00:00.000Z');
-    const positive = applyVerdicts(db, fileFor([seen(1, 'rescued', OLD)]), '2026-09-02T11:05:00.000Z');
+    const negative = applyVerdicts(db, fileFor([seenUnrescued(1, OLD)]), '2026-09-02T11:00:00.000Z');
+    const positive = applyVerdicts(db, fileFor([seenRescued(1, OLD)]), '2026-09-02T11:05:00.000Z');
     expect({ negative: negative.alreadyMarked, positive, row: markerOf(db, 1), proof: hasCurrentRescueProof(db, 1, 576) }).toEqual({
       negative: 1,
       positive: { marked: 0, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [{ beer_id: 1, reason: 'lookup_moved' }] },
@@ -369,7 +385,7 @@ describe('applyVerdicts', () => {
     const db = fresh();
     orphanWithIssue(db, 1, 576);
     orphanWithIssue(db, 2, 576);
-    const file = fileFor([seen(1, 'unrescued', null), seen(2, 'rescued', null)]);
+    const file = fileFor([seenUnrescued(1, NONE), seenRescued(2, NONE)]);
     applyVerdicts(db, file, '2026-09-02T11:00:00.000Z');
     const after = db.prepare('SELECT * FROM enrich_failures ORDER BY beer_id').all();
     const second = applyVerdicts(db, file, '2026-09-02T11:05:00.000Z');
