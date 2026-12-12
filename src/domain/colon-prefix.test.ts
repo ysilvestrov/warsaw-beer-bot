@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { extractColonTails, isColonPrefixTailMatch } from './colon-prefix';
+import { extractColonHead, extractColonTails, isColonPrefixTailMatch } from './colon-prefix';
 
 describe('extractColonTails', () => {
   it('extracts the tail after a colon and whitespace', () => {
@@ -79,5 +79,24 @@ describe('isColonPrefixTailMatch', () => {
     expect(isColonPrefixTailMatch('6:15', 'Series: 6:15')).toBe(false);
     expect(isColonPrefixTailMatch('AB:20', 'Series: AB:20')).toBe(false);
     expect(isColonPrefixTailMatch('Subseries: 7:45', 'Series: Subseries: 7:45')).toBe(false);
+  });
+});
+
+describe('extractColonHead (#964)', () => {
+  it('returns the segment before the first colon', () => {
+    expect(extractColonHead('More Than A Hundred Percent: Galaxy, Citra & El Dorado')).toBe('More Than A Hundred Percent');
+    expect(extractColonHead('Carles: Gelato: Sangria')).toBe('Carles');
+  });
+
+  it('rejects timestamps and codes', () => {
+    expect(extractColonHead('6:15 Lager')).toBeNull();
+    expect(extractColonHead('AB:20')).toBeNull();
+  });
+
+  it('rejects a name without a colon or with an empty segment', () => {
+    expect(extractColonHead('Pilsner Urquell')).toBeNull();
+    expect(extractColonHead('')).toBeNull();
+    expect(extractColonHead(': Pils')).toBeNull();
+    expect(extractColonHead('Classic: ')).toBeNull();
   });
 });

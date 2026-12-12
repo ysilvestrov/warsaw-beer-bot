@@ -21,11 +21,12 @@ import {
   type BeerSearch,
 } from '../sources/untappd/search';
 import { HttpError } from '../sources/http';
+import { ALGOLIA_HITS_PER_PAGE } from '../sources/untappd/algolia';
 import { isBlockStatus } from '../sources/untappd/block';
 import { dominantCandidate } from './rating-dominance';
 import { nameIdentity, candidateIdentity, identityAllowsApprox, type NameIdentity } from './name-identity';
 import { isMovedLetterName } from './moved-letter';
-import { isColonPrefixTailMatch, extractColonTails } from './colon-prefix';
+import { isColonPrefixTailMatch, extractColonTails, extractColonHead } from './colon-prefix';
 import { digitIdentity, readNameDigits, type NameDigits } from './digit-identity';
 import { seriesBannerBrand } from './series-banner';
 import { styleGateFor } from './style-veto';
@@ -229,6 +230,26 @@ function pickScoredCandidate(
   if (top.length === 1) return top[0];
   if (top.some((result) => result.rating_count === undefined)) return null;
   return dominantCandidate(top, abv);
+}
+
+// #964: the distinct candidates sharing the top score — the tie a terminal not_found ended on.
+function topScoredResults(matches: ScoredCandidate[]): SearchResult[] {
+  const bestByBid = new Map<number, ScoredCandidate>();
+  for (const match of matches) {
+    const existing = bestByBid.get(match.result.bid);
+    if (!existing || match.score > existing.score) bestByBid.set(match.result.bid, match);
+  }
+  const unique = Array.from(bestByBid.values());
+  if (unique.length === 0) return [];
+  const topScore = Math.max(...unique.map((match) => match.score));
+  return unique.filter((match) => match.score === topScore).map((match) => match.result);
+}
+
+// #964: a scored tie matchAgainst ended on, with the strict pool (after #636) and the raw response size of that query.
+interface ScoredTie {
+  tied: SearchResult[];
+  strictPool: SearchResult[];
+  rawCount: number;
 }
 
 function editDistance(a: string, b: string): number {
@@ -737,6 +758,8 @@ export async function lookupBeer(
   const refusedStrictPools: SearchResult[] = [];
   // The rescue decides at most once per lookup: a match judge() proposed and a caller vetoed is not revived.
   let rescueDecided = false;
+  // #964: the scored tie the latest matchAgainst call ended on with a terminal not_found, or null.
+  let lastTie: ScoredTie | null = null;
   // #746: Untappd names with serial/line prefix through a colon (<prefix>: <tail>) when
   // the menu/tap gives only the tail. Refusal refinement on strict pools only.
   const colonPrefixRescue = (pool: SearchResult[]): SearchResult | null => {
@@ -836,6 +859,40 @@ export async function lookupBeer(
     }
     return hits.size === 1 ? [...hits.values()][0] : null;
   };
+  // #964: a tie between variants of one series `<head>: <tail>` whose head is the input name. Popularity cannot
+  // break it (#487), but the input ABV can when exactly one variant of that series in an untruncated response
+  // carries it and that variant is in the tie. Runs last, after every other refusal refinement.
+  const seriesHeadOf = (result: SearchResult): string | null => {
+    const head = extractColonHead(result.beer_name);
+    if (head === null) return null;
+    const norm = baseNormalize(stripSearchNoise(head));
+    return norm === '' ? null : norm;
+  };
+  const seriesVariantAbvRescue = (tie: ScoredTie | null): SearchResult | null => {
+    if (tie === null || tie.tied.length < 2) return null;
+    if (abv == null || !Number.isFinite(abv)) return null;
+    if (tie.rawCount >= ALGOLIA_HITS_PER_PAGE) return null;
+    const heads = tie.tied.map(seriesHeadOf);
+    const head = heads[0];
+    if (head === null || heads.some((h) => h !== head)) return null;
+    if (!targetNames.some((target) => !target.exactOnly && target.value === head)) return null;
+    const abvHits = new Map<number, SearchResult>();
+    for (const result of tie.strictPool) {
+      if (seriesHeadOf(result) !== head) continue;
+      if (
+        result.abv == null ||
+        !Number.isFinite(result.abv) ||
+        result.abv <= 0 ||
+        Math.abs(result.abv - abv) > ABV_TOLERANCE
+      ) continue;
+      abvHits.set(result.bid, result);
+    }
+    if (abvHits.size !== 1) return null;
+    const [winner] = abvHits.values();
+    if (!tie.tied.some((result) => result.bid === winner.bid)) return null;
+    if (isAlcoholClassMismatch(abv, identityName, winner)) return null;
+    return winner;
+  };
   // Refinement of a refusal only: a matched outcome passes through untouched.
   const judge = (results: SearchResult[]): LookupOutcome | null => {
     const outcome = matchAgainst(results);
@@ -846,7 +903,8 @@ export async function lookupBeer(
     const rescued =
       colonPrefixRescue(refusedStrictPools) ??
       movedLetterRescue(refusedStrictPools) ??
-      styleAleSuffixRescue(refusedStrictPools);
+      styleAleSuffixRescue(refusedStrictPools) ??
+      seriesVariantAbvRescue(lastTie);
     if (!rescued) return outcome;
     rescueDecided = true;
     return { kind: 'matched', result: rescued };
@@ -859,6 +917,7 @@ export async function lookupBeer(
   // rather than a `continue` whose meaning depends on how many loops happen to enclose it.
   function matchAgainst(unfiltered: SearchResult[]): LookupOutcome | null {
     lastStrictPool = [];
+    lastTie = null;
     // #636: every stage below reads a normalized name with no digits, so a candidate of another number or
     // vintage (`Dr.Hazy #7` → `Dr. Hazy #4`, proved live) would pass them all. One filter here, before any pool:
     // `different` never; `number-fallback` (a number only Untappd writes) only when no better tier of its series —
@@ -1126,7 +1185,9 @@ export async function lookupBeer(
         const boundaryHit = collabTokenBoundaryRescue({ brewery, name, abv }, strictPool);
         if (boundaryHit) return { kind: 'matched', result: boundaryHit };
         const collabHit = collabCoBrewerTiebreak({ brewery, name, abv }, nearMatches);
-        return collabHit ? { kind: 'matched', result: collabHit } : notFound();
+        if (collabHit) return { kind: 'matched', result: collabHit };
+        lastTie = { tied: topScoredResults(nearMatches), strictPool, rawCount: unfiltered.length };
+        return notFound();
       }
     }
 
@@ -1154,11 +1215,11 @@ export async function lookupBeer(
           abv,
         );
         if (fuzzyHit) return { kind: 'matched', result: fuzzyHit };
-        const collabHit = collabCoBrewerTiebreak(
-          { brewery, name, abv },
-          matches.map((match) => ({ result: match.item, score: match.score })),
-        );
-        return collabHit ? { kind: 'matched', result: collabHit } : notFound();
+        const scored = matches.map((match) => ({ result: match.item, score: match.score }));
+        const collabHit = collabCoBrewerTiebreak({ brewery, name, abv }, scored);
+        if (collabHit) return { kind: 'matched', result: collabHit };
+        lastTie = { tied: topScoredResults(scored), strictPool, rawCount: unfiltered.length };
+        return notFound();
       }
     }
 
@@ -1500,6 +1561,7 @@ export async function lookupBeer(
     ? null
     : (colonPrefixRescue(refusedStrictPools) ??
       movedLetterRescue(refusedStrictPools) ??
-      styleAleSuffixRescue(refusedStrictPools));
+      styleAleSuffixRescue(refusedStrictPools) ??
+      seriesVariantAbvRescue(lastTie));
   return rescued ? { kind: 'matched', result: rescued } : notFound();
 }
