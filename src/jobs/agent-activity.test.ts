@@ -170,3 +170,36 @@ test('a comment listing longer than 20 full pages is unread', async () => {
   expect(await readAgentActivity({ token: 't', repo: REPO, fetchImpl: gh.fetchImpl }, FROM, TO))
     .toEqual({ ok: false, reason: 'коментарі понад 20 сторінок' });
 });
+
+test('a PR that a new PR pushed onto the next page is counted once (AI review)', async () => {
+  const fill = Array.from({ length: 99 }, (_, k) => pr(2000 - k, '2026-12-11T12:00:00Z', 'feature/x', 1));
+  const shifted = pr(1901, '2026-12-11T11:00:00Z', 'agy/issue-961-spec', 961, BOT);
+  const gh = fakeGithub({
+    [pullsUrl(1)]: [...fill, shifted],
+    [pullsUrl(2)]: [shifted, pr(1900, '2026-12-10T12:00:00Z', 'feature/y', 1)],
+    [commentsUrl(1)]: [],
+  });
+  expect(await readAgentActivity({ token: 't', repo: REPO, fetchImpl: gh.fetchImpl }, FROM, TO)).toEqual({
+    ok: true, value: { claude: { specs: 0, prs: 0, decisions: 0, closed: 0 }, agy: { specs: 1, prs: 0, decisions: 0, closed: 0 } },
+  });
+});
+
+test('a PR whose created_at does not parse makes the data unreadable, not a count (AI review)', async () => {
+  const gh = fakeGithub({ [pullsUrl(1)]: [pr(1099, '', 'agy/issue-961-spec', 961, BOT)], [commentsUrl(1)]: [] });
+  expect(await readAgentActivity({ token: 't', repo: REPO, fetchImpl: gh.fetchImpl }, FROM, TO))
+    .toEqual({ ok: false, reason: 'некоректний час ""' });
+});
+
+test('the whole read has one deadline: past it, no further request is made (AI review)', async () => {
+  let t = 0;
+  const gh = fakeGithub({
+    [pullsUrl(1)]: [pr(1099, '2026-12-11T13:15:00Z', 'claude/issue-964-colon-series-abv', 964)],
+    [`${BASE}/issues/1099`]: claudeRecord,
+    [commentsUrl(1)]: [],
+  });
+  const slow = (async (input: string | URL | Request, init?: RequestInit) => { t += 70_000; return gh.fetchImpl(input, init); }) as typeof fetch;
+  expect(await readAgentActivity({ token: 't', repo: REPO, fetchImpl: slow, deadlineMs: 120_000, now: () => t }, FROM, TO))
+    .toEqual({ ok: false, reason: 'GitHub: понад 120 с' });
+  // 70 s, then 140 s: the comments request would start past the deadline and is never made.
+  expect(gh.calls).toEqual([pullsUrl(1), `${BASE}/issues/1099`]);
+});

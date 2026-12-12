@@ -20,7 +20,7 @@ export const CLOSING_HEADER = '**triage-fixer: закриття**';
 // The agent branch pattern of docs/agent/triage-fixer.md (Терміни, «гілка агента»), after the
 // `<agent>/issue-<N>-` prefix: a decision branch, a spec branch, or a fix slug whose first word is
 // neither `spec` nor `decision` — each with its attempt suffix.
-const BRANCH_RE = /^(claude|agy)\/issue-([0-9]+)-(decision(?:-(?:[2-9]|[1-9][0-9]))?|(?:spec|[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*){1,3})(?:-[23])?)$/;
+const BRANCH_RE = /^(claude|agy)\/issue-([1-9][0-9]{0,8})-(decision(?:-(?:[2-9]|[1-9][0-9]))?|(?:spec|[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*){1,3})(?:-[23])?)$/;
 const SPEC_RE = /^spec(?:-[23])?$/;
 const DECISION_RE = /^decision(?:-(?:[2-9]|[1-9][0-9]))?$/;
 const FORBIDDEN_FIRST_WORD_RE = /^(?:spec|decision)-/;
@@ -85,7 +85,8 @@ export function recordAgent(rec: RawRecord, owner: string): AgentId | null {
 
 /** An agent's closing comment: whose, and on which issue; else null. */
 export function closingComment(c: RawComment, owner: string): { agent: AgentId; issue: number } | null {
-  if (!(c.body ?? '').startsWith(CLOSING_HEADER)) return null;
+  // The header is the whole first line, as the instruction's template writes it.
+  if (firstLine(c.body) !== CLOSING_HEADER) return null;
   const agent = recordAgent(c, owner);
   const issue = Number(c.issue_url.split('/').pop());
   return agent === null || !Number.isInteger(issue) || issue < 1 ? null : { agent, issue };

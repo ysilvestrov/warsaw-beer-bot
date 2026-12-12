@@ -20,6 +20,8 @@ test.each([
 });
 
 test.each([
+  'claude/issue-0-spec',
+  'claude/issue-1234567890-spec',
   'claude/issue-1-decision-1',
   'claude/issue-1-decision-100',
   'claude/issue-964-spec-4',
@@ -104,6 +106,7 @@ test.each([
   ['the header quoted later in the body', comment({ body: 'Цитую:\n**triage-fixer: закриття**' })],
   ['the owner by hand', comment({ performed_via_github_app: null })],
   ['an empty body', comment({ body: null })],
+  ['the header followed by more text on its line', comment({ body: '**triage-fixer: закриття** скасовано\n…' })],
 ])('not a closing comment: %s', (_why, c) => {
   expect(closingComment(c, OWNER)).toBeNull();
 });
