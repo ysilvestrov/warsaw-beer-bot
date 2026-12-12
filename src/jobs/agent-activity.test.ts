@@ -133,3 +133,38 @@ test('every request carries the token', async () => {
   await readAgentActivity({ token: 'secret', repo: REPO, fetchImpl }, FROM, TO);
   expect(seen).toEqual(['Bearer secret', 'Bearer secret']);
 });
+
+test('a full page that reaches a PR older than the window stops the walk without reading the next page', async () => {
+  const page1 = [
+    ...Array.from({ length: 99 }, (_, k) => pr(3000 - k, '2026-12-11T12:00:00Z', 'feature/x', 1)),
+    pr(2901, '2026-12-10T22:59:59Z', 'agy/issue-961-spec', 961, BOT),
+  ];
+  const gh = fakeGithub({ [pullsUrl(1)]: page1, [commentsUrl(1)]: [] });
+  const got = await readAgentActivity({ token: 't', repo: REPO, fetchImpl: gh.fetchImpl }, FROM, TO);
+  expect(got).toEqual({ ok: true, value: { claude: { specs: 0, prs: 0, decisions: 0, closed: 0 }, agy: { specs: 0, prs: 0, decisions: 0, closed: 0 } } });
+  expect(gh.calls).toEqual([pullsUrl(1), commentsUrl(1)]);
+});
+
+test('a closing comment created exactly at `from` is inside the window', async () => {
+  const gh = fakeGithub({ [pullsUrl(1)]: [], [commentsUrl(1)]: [closing('2026-12-10T23:00:00Z', 896, 'claude')] });
+  expect(await readAgentActivity({ token: 't', repo: REPO, fetchImpl: gh.fetchImpl }, FROM, TO)).toEqual({
+    ok: true, value: { claude: { specs: 0, prs: 0, decisions: 0, closed: 1 }, agy: { specs: 0, prs: 0, decisions: 0, closed: 0 } },
+  });
+});
+
+test('a PR listing longer than 20 full pages is unread, and page 21 is never requested', async () => {
+  const full = Array.from({ length: 100 }, (_, k) => pr(5000 - k, '2026-12-11T12:00:00Z', 'feature/x', 1));
+  const routes = Object.fromEntries(Array.from({ length: 21 }, (_, k) => [pullsUrl(k + 1), full]));
+  const gh = fakeGithub(routes);
+  expect(await readAgentActivity({ token: 't', repo: REPO, fetchImpl: gh.fetchImpl }, FROM, TO))
+    .toEqual({ ok: false, reason: 'PR понад 20 сторінок' });
+  expect(gh.calls).toEqual(Array.from({ length: 20 }, (_, k) => pullsUrl(k + 1)));
+});
+
+test('a comment listing longer than 20 full pages is unread', async () => {
+  const full = Array.from({ length: 100 }, () => ({ ...closing('2026-12-11T08:00:00Z', 1, 'owner'), body: 'інше' }));
+  const routes = Object.fromEntries([[pullsUrl(1), []], ...Array.from({ length: 21 }, (_, k) => [commentsUrl(k + 1), full])]);
+  const gh = fakeGithub(routes);
+  expect(await readAgentActivity({ token: 't', repo: REPO, fetchImpl: gh.fetchImpl }, FROM, TO))
+    .toEqual({ ok: false, reason: 'коментарі понад 20 сторінок' });
+});

@@ -115,7 +115,9 @@ export const NOT_MEASURED_FOOTER = 'не виміряно: помилки /match
 const FALLBACK_SENT_KEY = 'daily_status_fallback_sent';
 // Warsaw date a fallback was delivered in this process; covers a DB that cannot hold the marker.
 let fallbackSentInProcess: string | null = null;
-export function resetDailyStatusFallbackForTests(): void { fallbackSentInProcess = null; }
+// Warsaw date whose report is being assembled or sent in this process (see dailyStatus).
+let reportInFlight: string | null = null;
+export function resetDailyStatusFallbackForTests(): void { fallbackSentInProcess = null; reportInFlight = null; }
 
 function buildUserLines(m: StatusMetrics, bugReportLine: string | null): string[] {
   return [
@@ -201,6 +203,25 @@ export async function dailyStatus(deps: DailyStatusDeps): Promise<void> {
     log.debug({ dateKey, lastSentDate }, 'daily-status: outside window or already sent');
     return;
   }
+  // Duplicate guard: the GitHub read below is async (seconds, up to its timeouts), and the startup
+  // catch-up and the cron tick can both pass the "not sent yet" check meanwhile. One run per Warsaw
+  // date in this process; released when the run ends, sent or not, so a later tick can retry.
+  if (reportInFlight === dateKey) {
+    log.debug({ dateKey }, 'daily-status: a run for this date is already in flight');
+    return;
+  }
+  reportInFlight = dateKey;
+  try {
+    await assembleAndSend(deps, notifyAdmin, now, dateKey, markerReadable);
+  } finally {
+    if (reportInFlight === dateKey) reportInFlight = null;
+  }
+}
+
+async function assembleAndSend(
+  deps: DailyStatusDeps, notifyAdmin: (msg: string) => Promise<void>, now: Date, dateKey: string, markerReadable: boolean,
+): Promise<void> {
+  const { db, log } = deps;
   // Async, so read before the synchronous report; a failure is a value the report colours.
   let agentsGithub: Avail<Record<AgentId, AgentCounts>> | undefined;
   if (deps.agentActivity && markerReadable) {

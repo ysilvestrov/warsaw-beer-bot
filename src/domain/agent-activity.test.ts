@@ -107,3 +107,15 @@ test.each([
 ])('not a closing comment: %s', (_why, c) => {
   expect(closingComment(c, OWNER)).toBeNull();
 });
+
+test('the repository and the owner compare case-insensitively (GITHUB_REPO typed in another case)', () => {
+  expect(classifyPull(pull({ ref: 'claude/issue-964-spec' }), 'YSilvestrov/Warsaw-Beer-Bot'))
+    .toEqual({ agent: 'claude', kind: 'spec', needsRecordCheck: true });
+  expect(recordAgent({ user: { login: OWNER }, author_association: 'OWNER', performed_via_github_app: { slug: 'claude' } }, 'YSilvestrov'))
+    .toBe('claude');
+});
+
+test('a closing comment whose issue_url does not end in an issue number is not counted', () => {
+  expect(closingComment(comment({ issue_url: `https://api.github.com/repos/${REPO}/issues/` }), OWNER)).toBeNull();
+  expect(closingComment(comment({ issue_url: `https://api.github.com/repos/${REPO}/issues/abc` }), OWNER)).toBeNull();
+});
