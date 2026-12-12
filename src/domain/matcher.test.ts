@@ -1766,3 +1766,16 @@ describe('#953 abbreviated <N>Y anniversary tokens in matchPrepared', () => {
       .toBeNull();
   });
 });
+
+describe('Roman calendar years and SPO alias (#961)', () => {
+  test('extractYear reads MMX–MMXXIX and ignores MMXXX / #MMXXV', () => {
+    expect(extractYear('Petits Fruits Rouges Du Jardin MMXXV')).toBe(2025);
+    expect(extractYear('BrewDog MMXXX')).toBeNull();
+    expect(extractYear('Series #MMXXV')).toBeNull();
+  });
+
+  test('SPO Brewery matches Nano Brasserie SPO via curated alias', () => {
+    expect(breweryAliases('SPO Brewery')).toContain('nano spo');
+    expect(breweryAliasesMatch(breweryAliases('SPO Brewery'), breweryAliases('Nano Brasserie SPO'))).toBe(true);
+  });
+});

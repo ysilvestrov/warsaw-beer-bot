@@ -159,6 +159,8 @@ const ALIAS_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['cydr royal', 'royal apple'],                          // 192 Cydr Jabłko -> Royal Apple Cydr Jabłkowy (bid 5965384, 5.0% vs 4.5%) (#832)
   // Single-character brewery typo (#918), proven by a live replay against the orphan's candidates.
   ['berquell', 'bergquell lobau'],                     // 68135 Erdbeer -> Bergquell Erdbeer Porter (bid 46157, 4.2% vs 4.0%)
+  // #961: SPO Brewery -> Nano Brasserie SPO (Petits Fruits Rouges Du Jardin MMXXV, bid 6433389, 5.7%).
+  ['spo', 'nano spo'],
 ];
 
 // normForm -> directly-paired forms. Built once at module load.
