@@ -1,7 +1,7 @@
 # CI вимагає «Allow edits by maintainers» у PR із форків
 
 Дата: 2026-12-12
-Статус: чекає на затвердження
+Статус: затверджено 2026-12-12
 Spec-review: codex/gpt-6.1-sol @ 664bb94 (author: claude) — 2 findings: 2 fixed, 0 rejected
 
 ## Для власника
