@@ -57,6 +57,8 @@ export interface RawComment extends RawRecord {
 }
 
 const firstLine = (body: string | null): string => (body ?? '').split('\n')[0].replace(/\r$/, '');
+// GitHub logins and repository names are case-insensitive; GITHUB_REPO may be typed in any case.
+const same = (a: string | undefined, b: string): boolean => a !== undefined && a.toLowerCase() === b.toLowerCase();
 
 /**
  * A pull that is an agent PR as far as the pull object can tell: an agent branch in this repository,
@@ -66,17 +68,17 @@ const firstLine = (body: string | null): string => (body ?? '').split('\n')[0].r
  */
 export function classifyPull(pr: RawPull, repo: string): { agent: AgentId; kind: PrKind; needsRecordCheck: boolean } | null {
   const branch = agentBranch(pr.head.ref);
-  if (branch === null || pr.head.repo?.full_name !== repo) return null;
+  if (branch === null || !same(pr.head.repo?.full_name, repo)) return null;
   if (firstLine(pr.body) !== `triage-fixer: PR агента для issue #${branch.issue}`) return null;
   const owner = repo.split('/')[0];
   if (branch.agent === 'agy') return pr.user?.login === AGY_LOGIN ? { agent: 'agy', kind: branch.kind, needsRecordCheck: false } : null;
-  return pr.user?.login === owner ? { agent: 'claude', kind: branch.kind, needsRecordCheck: true } : null;
+  return same(pr.user?.login, owner) ? { agent: 'claude', kind: branch.kind, needsRecordCheck: true } : null;
 }
 
 /** Whose record this is: the owner through the `claude` app, or AGY's bot through its app; else null. */
 export function recordAgent(rec: RawRecord, owner: string): AgentId | null {
   const app = rec.performed_via_github_app?.slug;
-  if (rec.user?.login === owner && rec.author_association === 'OWNER' && app === CLAUDE_APP) return 'claude';
+  if (same(rec.user?.login, owner) && rec.author_association === 'OWNER' && app === CLAUDE_APP) return 'claude';
   if (rec.user?.login === AGY_LOGIN && app === AGY_APP) return 'agy';
   return null;
 }

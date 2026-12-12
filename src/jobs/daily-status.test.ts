@@ -454,10 +454,26 @@ describe('dailyStatusEnvDeps', () => {
     expect(dailyStatusEnvDeps(loadEnv(base))).toEqual({ repo: 'ysilvestrov/warsaw-beer-bot', testDiagnosticsUid: undefined, festEyes: { mcp: false, server: false } });
   });
   it('reads the agents from GitHub only when a token is configured', () => {
-    expect([
-      typeof dailyStatusEnvDeps(loadEnv({ ...base, GITHUB_TOKEN: 'ghp_x' })).agentActivity,
-      'agentActivity' in dailyStatusEnvDeps(loadEnv(base)),
-    ]).toEqual(['function', false]);
+    expect('agentActivity' in dailyStatusEnvDeps(loadEnv(base))).toBe(false);
+  });
+  it('with a token, reads the configured repository with that token', async () => {
+    const seen: [string, string | null][] = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      seen.push([url, new Headers(init?.headers).get('authorization')]);
+      return new Response('[]', { status: 200 });
+    });
+    try {
+      const deps = dailyStatusEnvDeps(loadEnv({ ...base, GITHUB_TOKEN: 'ghp_x', GITHUB_REPO: 'someone/fork' }));
+      expect(await deps.agentActivity!('2026-10-04T22:00:00.000Z', '2026-10-05T22:00:00.000Z')).toEqual({
+        ok: true, value: { claude: { specs: 0, prs: 0, decisions: 0, closed: 0 }, agy: { specs: 0, prs: 0, decisions: 0, closed: 0 } },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(seen).toEqual([
+      ['https://api.github.com/repos/someone/fork/pulls?state=all&sort=created&direction=desc&per_page=100&page=1', 'Bearer ghp_x'],
+      [`https://api.github.com/repos/someone/fork/issues/comments?since=${encodeURIComponent('2026-10-04T22:00:00.000Z')}&per_page=100&page=1`, 'Bearer ghp_x'],
+    ]);
   });
   it('tells the status which fest eyes are configured (#885)', () => {
     expect(dailyStatusEnvDeps(loadEnv({ ...base, FEST_MCP_URL: 'https://mcp.example/mcp', UNTAPPD_SESSION_COOKIE: 'c' })).festEyes)
@@ -544,6 +560,46 @@ describe('dailyStatus: agents', () => {
       '🟡 Агенти', '  • нема даних: GitHub — socket hang up',
     ]);
     expect(lines).toContain('  • Claude: PR — нема даних (1 run)');
+  });
+
+  test('an unreadable agent_runs table is «нема даних», not a lost report', () => {
+    const db = emptyDb();
+    db.exec('DROP TABLE agent_runs');
+    const report = buildDailyReport(db, now(), '2026-10-06', missingMonitor);
+    expect(report.split('\n').filter((l) => l.includes('прогони') || l.startsWith('  • Claude:'))).toEqual([
+      '  • нема даних: прогони — таблицю прогонів не прочитано',
+      '  • Claude: PR — нема даних (runs — нема даних)',
+    ]);
+  });
+
+  test('two overlapping runs for the same morning send one report (the GitHub read is slow)', async () => {
+    const db = emptyDb();
+    const sent: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reads = 0;
+    const deps = {
+      db, log: silentLog, now, ...missingMonitor, notifyAdmin: async (m: string) => { sent.push(m); },
+      agentActivity: async () => { reads += 1; await gate; return { ok: true as const, value: { claude: counts(0, 0), agy: counts(0, 0) } }; },
+    };
+    const first = dailyStatus(deps);
+    await dailyStatus(deps);
+    release();
+    await first;
+    expect([reads, sent.length, getJobState(db, 'daily_status_last_sent')]).toEqual([1, 1, '2026-10-06']);
+  });
+
+  test('a run that failed to send releases the date: the next tick retries', async () => {
+    const db = emptyDb();
+    const attempts: string[] = [];
+    const deps = {
+      db, log: silentLog, now, ...missingMonitor,
+      notifyAdmin: async (m: string) => { attempts.push(m); throw new Error('telegram down'); },
+      agentActivity: async () => ({ ok: true as const, value: { claude: counts(0, 0), agy: counts(0, 0) } }),
+    };
+    await dailyStatus(deps);
+    await dailyStatus(deps);
+    expect(attempts.length).toBe(2);
   });
 
   test('runs older than the snapshot retention are pruned by the report', () => {
