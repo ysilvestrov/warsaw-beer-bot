@@ -22,6 +22,9 @@
     "scripts/autodeploy/**/*",
     // Migration contract lint (spec 2026-10-11 §6.5).
     "scripts/migrations/**/*",
+    // Fork PRs must allow maintainer edits (spec 2026-12-12). ESM via scripts/ci/package.json:
+    // plain `node` 24 runs it in CI without `npm ci`.
+    "scripts/ci/**/*",
     "scripts/ai-review/**/*",
     "scripts/cws-client.ts",
     "scripts/cws-client.test.ts",
