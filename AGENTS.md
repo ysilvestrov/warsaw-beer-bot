@@ -131,10 +131,9 @@ sudo -u warsaw-beer-bot bash -lc "sqlite3 /var/lib/warsaw-beer-bot/bot.db \
   \"UPDATE enrich_failures SET issue_number = <sub>, unrescued_at = NULL, unrescued_issue = NULL WHERE beer_id IN (<ids>)\""
 ```
 
-The same `UPDATE` clears the `unrescued` marker: the marker names a (verdict, issue) pair, and the
-probe (`probeIssueRows`) skips any marked row whichever issue marked it — left in place, the row would
-never be probed under its new issue and would block that issue's closeout. Since the triage fixer
-applies its own verdicts (stage 3a), markers appear after every fix.
+The same `UPDATE` clears the `unrescued` marker: the marker names a (verdict, issue) pair, and a
+foreign marker on a row of the new issue is a false line in the status (`unrescuedRows`). It no
+longer stops the probe (#1087), and `apply` replaces it with the first verdict on that row.
 
 Move only the rows the sub-issue actually covers, one row at a time in judgement — never a blanket
 `WHERE issue_number = <parent>` sweep onto a single child. A row whose sub-issue you cannot name
@@ -201,15 +200,17 @@ If the canary fails on either side of the probe, the whole run is discarded rath
 in part — the tool refuses to write anything for that run, so a partial set of markers can
 never exist.
 
-Each row ends in exactly one of four verdicts:
+Each row ends in exactly one of three verdicts (a fourth, `already_marked`, survives only in
+older files):
 
 - the probe found the beer (`rescued`) — leave the row alone, the enrich cron will link it;
 - the probe found nothing (`unrescued`) — the row is marked `unrescued_at`, so closing the issue
   no longer hands it a free backoff reset for lookups that cannot succeed;
 - the probe was transient or blocked (`inconclusive`) — write nothing. A network failure is not
   a verdict;
-- the row already carried the marker before this probe (`already_marked`) — not probed again,
-  since only an explicit re-arm can change its fate.
+- `already_marked` is no longer produced (#1087): a marked row is probed like any other, and its
+  verdict carries the marker it saw, which `--apply` replaces only if it is still the current one
+  (otherwise `lookup_moved`).
 
 `--apply` re-checks each `unrescued` verdict against the row's *current* state before writing,
 and skips (rather than writing) a row that moved since the probe. Two of those skips need a
@@ -223,6 +224,8 @@ name individually keeps its current state.
 
 The marker is not a seal. The row stays in its pool with its existing backoff, and any
 explicit re-arm clears the marker — it asserts only "as of today, a free retry buys nothing".
+The marker is the last negative measurement: the next probe tries the row again, and an applied
+positive verdict clears it (#1087).
 
 ---
 

@@ -449,10 +449,14 @@ test('the session start makes sure setfacl and getfacl exist before any gate', (
   expect(instruction.indexOf(command)).toBeLessThan(instruction.indexOf('## 3. Вибір роботи'));
 });
 
-test('no-fix verdicts are not applied while a row may still turn out to be a defect', () => {
-  expect(instruction.replace(/\s+/g, ' ')).toContain(
-    'вердикти без фіксу не застосовуєш, якщо хоч один `unrescued` рядок твоєї проби — «не встановлено»',
-  );
+// #1087: the marker no longer hides a row from the next probe, so the reason to hold back no-fix
+// verdicts while a row is «не встановлено» is gone; the rule must not come back with its old cause.
+test('no-fix verdicts are not held back because a marker would hide a row', () => {
+  const flat = instruction.replace(/\s+/g, ' ');
+  expect({
+    rule: flat.includes('вердикти без фіксу не застосовуєш, якщо хоч один `unrescued` рядок'),
+    cause: flat.includes('Ціна маркера'),
+  }).toEqual({ rule: false, cause: false });
 });
 
 const npmScripts = [...new Set([...instruction.matchAll(/npm run -s ([a-z][a-z0-9:-]*)/g)].map((m) => m[1]))].sort();
