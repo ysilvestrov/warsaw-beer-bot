@@ -15,6 +15,7 @@ import { adjudicateSkill } from './skills/adjudicate-skill';
 import { applySkill } from './skills/apply-skill';
 import { closeoutSkill } from './skills/closeout-skill';
 import { decideSkill } from './skills/decide-skill';
+import { runStartSkill } from './skills/run-start-skill';
 import { readIssue } from './github-issue';
 import { searchSkill } from './skills/search-skill';
 import { snapshotSkill, sweepSnapshotDir } from './skills/snapshot-skill';
@@ -140,14 +141,16 @@ export async function startDataAgent(
       db: readDb, gate, store, log, callsPerRow: env.DATA_AGENT_ADJUDICATE_CALLS_PER_ROW, codeRevision: revision, applyWritable,
     }),
     closeoutSkill({ db: readDb, codeRevision: revision }),
-    // The two writers: a writable handle per call, never at startup. Without write access on the
-    // host the service starts as before and both refuse as db_not_writable.
+    // The writers: a writable handle per call, never at startup. Without write access on the
+    // host the service starts as before and each refuses as db_not_writable.
     applySkill({ openWritable: () => openWritableDb(env.DATABASE_PATH), sameDatabase, store, codeRevision: revision, log }),
     decideSkill({
       readDb, openWritable: () => openWritableDb(env.DATABASE_PATH), sameDatabase,
       prove: (id) => proveMerged(id, { fetch: githubFetch(GITHUB_TIMEOUT_MS) }),
       readIssue: (n) => readIssue(n, { fetch: githubFetch(GITHUB_TIMEOUT_MS) }), gate, codeRevision: revision, log,
     }),
+    // Bookkeeping, not data: one agent_runs row per run start (spec 2026-12-12-agent-daily-metrics).
+    runStartSkill({ openWritable: () => openWritableDb(env.DATABASE_PATH), sameDatabase, log }),
   ];
   const app = createDataAgentApp({
     token: env.DATA_AGENT_TOKEN, publicUrl: env.DATA_AGENT_PUBLIC_URL,

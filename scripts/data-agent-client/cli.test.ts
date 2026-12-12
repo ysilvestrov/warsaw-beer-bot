@@ -19,6 +19,7 @@ const USAGE = [
   '  npm run -s data-agent -- closeout --issue <n>',
   '  npm run -s data-agent -- apply --verdict <verdictId>',
   '  npm run -s data-agent -- decide --id <decisionId>   (<YYYY-MM-DD>-pin-<beer_id> | <YYYY-MM-DD>-remap-<from>-<to>)',
+  '  npm run -s data-agent -- run-start --agent <claude|agy>',
   '  npm run -s data-agent -- deployed --contains <commit>   (the full 40-digit lowercase sha)',
   '    exit 0 deployed and settled, 20 not deployed, 21 not proven, 22 deployed but not settled yet',
   '  npm run -s data-agent -- deployed --same-code <commit>   (the full 40-digit lowercase sha)',
@@ -35,6 +36,8 @@ test.each([
   [['apply', '--verdict', 'b3a1c0de-0000-4000-8000-000000000001'], { command: 'apply', verdictId: 'b3a1c0de-0000-4000-8000-000000000001' }],
   [['decide', '--id', '2026-12-05-pin-37895'], { command: 'decide', decisionId: '2026-12-05-pin-37895' }],
   [['decide', '--id', '2026-12-09-remap-511-1061'], { command: 'decide', decisionId: '2026-12-09-remap-511-1061' }],
+  [['run-start', '--agent', 'claude'], { command: 'run-start', agent: 'claude' }],
+  [['run-start', '--agent', 'agy'], { command: 'run-start', agent: 'agy' }],
   [['deployed', '--contains', 'abcdef0123456789abcdef0123456789abcdef01'], { command: 'deployed', contains: 'abcdef0123456789abcdef0123456789abcdef01' }],
   [['deployed', '--same-code', 'abcdef0123456789abcdef0123456789abcdef01'], { command: 'deployed', sameCode: 'abcdef0123456789abcdef0123456789abcdef01' }],
   [['search', '--query', '-- Experimental IPA'], { command: 'search', query: '-- Experimental IPA' }],
@@ -54,6 +57,9 @@ test.each([
   [['apply', '--verdict', 'v1', '--verdict', 'v2'], '--verdict given more than once'],
   [['apply', 'v1'], 'unexpected argument: "v1"'],
   [['decide'], 'missing required flag: --id'],
+  [['run-start'], 'missing required flag: --agent'],
+  [['run-start', '--agent', 'gemini'], '--agent must be one of claude, agy: "gemini"'],
+  [['run-start', '--agent', 'Claude'], '--agent must be one of claude, agy: "Claude"'],
   [['decide', '--id'], '--id needs a value'],
   [['decide', '--id', ''], '--id must be a decision id <YYYY-MM-DD>-pin-<beer_id> or <YYYY-MM-DD>-remap-<from>-<to>: ""'],
   [['decide', '--id', '../2026-12-05-pin-1'], '--id must be a decision id <YYYY-MM-DD>-pin-<beer_id> or <YYYY-MM-DD>-remap-<from>-<to>: "../2026-12-05-pin-1"'],
@@ -330,6 +336,7 @@ test.each([
   [['decide', '--id', '2026-12-09-remap-511-1061'], { skill: 'decide', decisionId: '2026-12-09-remap-511-1061' },
     { decisionId: '2026-12-09-remap-511-1061', kind: 'remap', result: 'applied', from: 511, to: 1061, moved: [37586], cleared: [],
       pullRequest: 1101, mergeCommit: '9a8b7c6d'.padEnd(40, 'c'), codeRevision: 'abcdef0123456789abcdef0123456789abcdef01' }],
+  [['run-start', '--agent', 'claude'], { skill: 'run-start', agent: 'claude' }, { runId: 12, agent: 'claude', startedAt: '2026-12-12T05:00:49.000Z' }],
 ])('%j sends %j and prints the data part unchanged', async (argv, payload, data) => {
   const c = fakeClient(answer([data]));
   const outcome = await runCommand(argv, c.deps);
