@@ -1151,6 +1151,21 @@ export const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
       ALTER TABLE api_usage ADD COLUMN install_requests INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    version: 53,
+    // Agent runs (spec 2026-12-12-agent-daily-metrics-design.md): one row per run start, written by
+    // the data-agent skill `run-start` with the service's clock; the daily status counts the previous
+    // Warsaw day per agent. The agent name is the caller's word (one token for both agents). A new
+    // table only: a code-only rollback does not read it. Idempotent.
+    sql: `
+      CREATE TABLE IF NOT EXISTS agent_runs (
+        id         INTEGER PRIMARY KEY,
+        agent      TEXT NOT NULL CHECK (agent IN ('claude', 'agy')),
+        started_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs (started_at);
+    `,
+  },
 ];
 
 export function migrate(db: DB): void {
