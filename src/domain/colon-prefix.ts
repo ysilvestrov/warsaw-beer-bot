@@ -37,3 +37,14 @@ export function isColonPrefixTailMatch(inputName: string, candidateBeerName: str
 
   return normalizedTails.some((t) => inputSides.includes(t));
 }
+
+/**
+ * #964 — the series head of an Untappd name `<head>: <tail>` (the first segment, so `Series: Sub: Name` gives
+ * `Series`), or null when the name has no such colon. Same exclusions as `extractColonTails`.
+ */
+export function extractColonHead(beerName: string): string | null {
+  if (CODE_OR_TIMESTAMP.test(beerName)) return null;
+  const parts = beerName.split(/:\s+/);
+  if (parts.length < 2 || parts.some((p) => p.trim().length === 0)) return null;
+  return parts[0].trim();
+}
