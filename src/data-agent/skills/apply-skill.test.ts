@@ -173,6 +173,7 @@ describe('applying a verdict file this service issued', () => {
     expect({ before, rescuedMarked: data(outcome).rescuedMarked, after }).toEqual({ before: false, rescuedMarked: 1, after: true });
   });
 
+  // #1087: the second run sees the marker the first one set, not the one its probe saw (none): lookup_moved, and nothing changes.
   test('applying the same id again marks nothing new and changes nothing', async () => {
     const f = fixture();
     const verdictId = f.store.save(f.file732());
@@ -183,7 +184,7 @@ describe('applying a verdict file this service issued', () => {
       counts: { marked: second.marked, alreadyMarked: second.alreadyMarked, rescuedMarked: second.rescuedMarked, rescuedAlreadyMarked: second.rescuedAlreadyMarked, skipped: second.skipped },
       unchanged: f.state(),
     }).toEqual({
-      counts: { marked: 0, alreadyMarked: 1, rescuedMarked: 0, rescuedAlreadyMarked: 1, skipped: [] },
+      counts: { marked: 0, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 1, skipped: [{ beerId: f.ids.unknown, reason: 'lookup_moved' }] },
       unchanged: afterFirst,
     });
   });

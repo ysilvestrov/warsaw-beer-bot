@@ -3,8 +3,9 @@ import { migrate } from '../storage/schema';
 import { rearmLookup, recordLookupNotFound } from '../storage/beers';
 import { seedBeer } from '../storage/seed-beer.testing';
 import {
-  recordEnrichFailure, setEnrichFailureReview, retireEnrichFailure, markUnrescued,
+  recordEnrichFailure, setEnrichFailureReview, retireEnrichFailure, markUnrescued, hasCurrentRescueProof,
 } from '../storage/enrich_failures';
+import { inspectOrphanIssue } from './orphan-closeout';
 import {
   parseVerdictFile, applyVerdicts, isVerdictFileStale, verdictFileAgeMs, formatAge,
   summarizeVerdictFile, STALE_VERDICT_FILE_MS,
@@ -263,16 +264,6 @@ describe('applyVerdicts', () => {
     expect(report.skipped).toEqual([{ beer_id: 1, reason: 'input_changed' }]);
   });
 
-  it('reports a row that was already marked rather than counting it as new', () => {
-    const db = fresh();
-    orphanWithIssue(db, 1, 576);
-    markUnrescued(db, 1, 576, '2026-09-01T00:00:00Z');
-    const report = applyVerdicts(db, fileFor([
-      { beer_id: 1, brewery: 'Mad Brew', name: 'Row 1', verdict: 'unrescued', lookup_count: 0, lookup_at: null , rearm_count: 0},
-    ]), '2026-09-02T11:00:00.000Z');
-    expect(report).toMatchObject({ marked: 0, alreadyMarked: 1, skipped: [] });
-  });
-
   it('rejects a malformed file rather than applying part of it', () => {
     expect(() => parseVerdictFile({ issue: 576 })).toThrow();
     expect(() => parseVerdictFile({ issue: 576, probed_at: 'x', verdicts: [{ beer_id: 1 }] })).toThrow();
@@ -295,6 +286,117 @@ describe('applyVerdicts', () => {
       { beer_id: 999999, brewery: 'Nobody', name: 'Nothing', verdict: 'unrescued', lookup_count: 0, lookup_at: null , rearm_count: 0},
     ]), '2026-09-02T11:00:00.000Z');
     expect(report).toMatchObject({ marked: 0, alreadyMarked: 0, skipped: [{ beer_id: 999999, reason: 'missing' }] });
+  });
+
+  // #1087: what a probe of row `id` writes, with the marker it saw.
+  const seen = (id: number, verdict: 'unrescued' | 'rescued', marker: { at: string; issue: number } | null): Verdict =>
+    (verdict === 'rescued'
+      ? { beer_id: id, brewery: 'Mad Brew', name: `Row ${id}`, verdict, lookup_count: 0, lookup_at: null, rearm_count: 0,
+        bid: 3615616, abv: null, real_failure_count: 1,
+        unrescued_at: marker?.at ?? null, unrescued_issue: marker?.issue ?? null }
+      : { beer_id: id, brewery: 'Mad Brew', name: `Row ${id}`, verdict, lookup_count: 0, lookup_at: null, rearm_count: 0,
+        unrescued_at: marker?.at ?? null, unrescued_issue: marker?.issue ?? null });
+  const markerOf = (db: ReturnType<typeof fresh>, id: number) => db.prepare(
+    'SELECT unrescued_at, unrescued_issue, rescued_issue FROM enrich_failures WHERE beer_id = ?',
+  ).get(id);
+  const OLD = { at: '2026-09-01T00:00:00Z', issue: 576 };
+
+  it('rescued over the marker the probe saw: clears it and writes current proof (#485)', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    markUnrescued(db, 1, OLD.issue, OLD.at);
+    const report = applyVerdicts(db, fileFor([seen(1, 'rescued', OLD)]), '2026-09-02T11:00:00.000Z');
+    expect({
+      report, row: markerOf(db, 1), proof: hasCurrentRescueProof(db, 1, 576), ready: inspectOrphanIssue(db, 576).ready,
+    }).toEqual({
+      report: { marked: 0, alreadyMarked: 0, rescuedMarked: 1, rescuedAlreadyMarked: 0, skipped: [] },
+      row: { unrescued_at: null, unrescued_issue: null, rescued_issue: 576 },
+      proof: true,
+      ready: true,
+    });
+  });
+
+  it('rescued whose probe saw no marker, over a marker set since: lookup_moved, nothing written', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    markUnrescued(db, 1, 576, '2026-09-02T10:30:00.000Z');
+    const report = applyVerdicts(db, fileFor([seen(1, 'rescued', null)]), '2026-09-02T11:00:00.000Z');
+    expect({ report, row: markerOf(db, 1) }).toEqual({
+      report: { marked: 0, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [{ beer_id: 1, reason: 'lookup_moved' }] },
+      row: { unrescued_at: '2026-09-02T10:30:00.000Z', unrescued_issue: 576, rescued_issue: null },
+    });
+  });
+
+  it('unrescued over its own issue\'s marker: counted as already marked, time refreshed to the apply', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    markUnrescued(db, 1, OLD.issue, OLD.at);
+    const report = applyVerdicts(db, fileFor([seen(1, 'unrescued', OLD)]), '2026-09-02T11:00:00.000Z');
+    expect({ report, row: markerOf(db, 1) }).toEqual({
+      report: { marked: 0, alreadyMarked: 1, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [] },
+      row: { unrescued_at: '2026-09-02T11:00:00.000Z', unrescued_issue: 576, rescued_issue: null },
+    });
+  });
+
+  it('unrescued over a foreign issue\'s marker: replaced by this issue\'s, counted as marked', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    const FOREIGN = { at: '2026-09-28T15:30:05.643Z', issue: 334 };
+    markUnrescued(db, 1, FOREIGN.issue, FOREIGN.at);
+    const report = applyVerdicts(db, fileFor([seen(1, 'unrescued', FOREIGN)]), '2026-09-02T11:00:00.000Z');
+    expect({ report, row: markerOf(db, 1) }).toEqual({
+      report: { marked: 1, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [] },
+      row: { unrescued_at: '2026-09-02T11:00:00.000Z', unrescued_issue: 576, rescued_issue: null },
+    });
+  });
+
+  // Spec review #1: both probes saw the same marker; the newer negative one is applied first.
+  it('an older positive verdict applied after a newer negative one is lookup_moved: no proof', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    markUnrescued(db, 1, OLD.issue, OLD.at);
+    const negative = applyVerdicts(db, fileFor([seen(1, 'unrescued', OLD)]), '2026-09-02T11:00:00.000Z');
+    const positive = applyVerdicts(db, fileFor([seen(1, 'rescued', OLD)]), '2026-09-02T11:05:00.000Z');
+    expect({ negative: negative.alreadyMarked, positive, row: markerOf(db, 1), proof: hasCurrentRescueProof(db, 1, 576) }).toEqual({
+      negative: 1,
+      positive: { marked: 0, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 0, skipped: [{ beer_id: 1, reason: 'lookup_moved' }] },
+      row: { unrescued_at: '2026-09-02T11:00:00.000Z', unrescued_issue: 576, rescued_issue: null },
+      proof: false,
+    });
+  });
+
+  it('applying the same file twice changes nothing the second time', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    orphanWithIssue(db, 2, 576);
+    const file = fileFor([seen(1, 'unrescued', null), seen(2, 'rescued', null)]);
+    applyVerdicts(db, file, '2026-09-02T11:00:00.000Z');
+    const after = db.prepare('SELECT * FROM enrich_failures ORDER BY beer_id').all();
+    const second = applyVerdicts(db, file, '2026-09-02T11:05:00.000Z');
+    expect({ second, unchanged: db.prepare('SELECT * FROM enrich_failures ORDER BY beer_id').all() }).toEqual({
+      second: { marked: 0, alreadyMarked: 0, rescuedMarked: 0, rescuedAlreadyMarked: 1, skipped: [{ beer_id: 1, reason: 'lookup_moved' }] },
+      unchanged: after,
+    });
+  });
+
+  it('a file without the marker fields parses, and they read as null', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    markUnrescued(db, 1, OLD.issue, OLD.at);
+    const old = parseVerdictFile(fileFor([
+      { beer_id: 1, brewery: 'Mad Brew', name: 'Row 1', verdict: 'unrescued', lookup_count: 0, lookup_at: null, rearm_count: 0 },
+    ]));
+    expect(applyVerdicts(db, old, '2026-09-02T11:00:00.000Z').skipped).toEqual([{ beer_id: 1, reason: 'lookup_moved' }]);
+  });
+
+  it.each([
+    ['unrescued_issue', 'x', /unrescued_issue/],
+    ['unrescued_issue', 1.5, /unrescued_issue/],
+    ['unrescued_at', 7, /unrescued_at/],
+    ['unrescued_at', 'not-a-date', /unrescued_at/],
+  ])('rejects a verdict whose %s is %j', (field, value, message) => {
+    const v = { beer_id: 1, brewery: 'Mad Brew', name: 'Row 1', verdict: 'unrescued', lookup_count: 0, lookup_at: null, rearm_count: 0, [field]: value };
+    expect(() => parseVerdictFile(fileFor([v as Verdict]))).toThrow(message);
   });
 });
 

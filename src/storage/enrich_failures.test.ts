@@ -368,15 +368,19 @@ describe('markUnrescued / clearUnrescued / listLockedRows (#558)', () => {
     expect(row.unrescued_issue).toBe(558);
   });
 
-  it('is idempotent: a second mark neither overwrites the timestamp nor reports a change', () => {
+  // #1087: the marker is the last negative measurement. Whether it may be replaced is decided by
+  // the caller (applyVerdicts compares it with the marker its probe saw), not by this write.
+  it('overwrites an existing marker: the caller decides whether it may', () => {
     const db = freshDb();
     orphanWithIssue(db, 1, 558);
     markUnrescued(db, 1, 558, '2026-09-02T10:00:00Z');
-    expect(markUnrescued(db, 1, 999, '2026-09-03T10:00:00Z')).toBe(false);
-    const row = db.prepare('SELECT unrescued_at, unrescued_issue FROM enrich_failures WHERE beer_id = 1')
-      .get() as { unrescued_at: string; unrescued_issue: number };
-    expect(row.unrescued_at).toBe('2026-09-02T10:00:00Z');
-    expect(row.unrescued_issue).toBe(558);
+    expect(markUnrescued(db, 1, 999, '2026-09-03T10:00:00Z')).toBe(true);
+    const row = db.prepare('SELECT unrescued_at, unrescued_issue FROM enrich_failures WHERE beer_id = 1').get();
+    expect(row).toEqual({ unrescued_at: '2026-09-03T10:00:00Z', unrescued_issue: 999 });
+  });
+
+  it('reports false for a beer with no failure row', () => {
+    expect(markUnrescued(freshDb(), 404, 558, '2026-09-02T10:00:00Z')).toBe(false);
   });
 
   it('never writes retired_at', () => {
