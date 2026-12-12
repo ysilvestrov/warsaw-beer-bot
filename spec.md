@@ -3492,6 +3492,17 @@ Browser/extension relay не гейтиться цими breaker-ами: бло�
   `image` для нього пропускаються, лишається лінтер рішень, а `ci` вимагає, щоб `image` був саме
   `skipped`, а `scope` — `success`. Це економія, а не замок: «лише `decisions/`» перед виконанням
   рішення доводить сам data-agent. Кожен push у `main` проходить повний CI. Артефакт Actions `wbb-release-*` більше не публікується.
+- **PR із форка дозволяє правки мейнтейнера (спека
+  `docs/superpowers/specs/2026-12/2026-12-12-fork-maintainer-edits-design.md`).** Job
+  `maintainer-edits` у `ci.yml` входить в агрегат `ci`: на `pull_request` він мусить бути `success`,
+  на `push` — саме `skipped`. PR, чия голова в самому репо (власник, Dependabot), проходить без
+  перевірки; PR із форка особистого акаунта проходить, лише коли `maintainer_can_modify` — `true`.
+  Значення читається живим запитом `GET pulls/{n}` під час запуску, а не з payload події: перезапуск
+  бачить старий payload, а перемикання прапорця не породжує задокументованої події, тож після
+  ввімкнення прапорця потрібен «Re-run failed jobs» або новий пуш. Форк організації, де GitHub
+  прапорця не пропонує, проходить із `::notice::`; видалений форк або непрочитане значення — червоні.
+  Зелений результат стверджує прапорець лише на момент запуску. Рішення приймає
+  `scripts/ci/maintainer-edits.ts` (ESM без залежностей, запускається голим `node` 24).
 - **Runtime artifact (історія; спека
   `docs/superpowers/specs/2026-10/2026-10-08-wbb-artifact-deployment-design.md`, замінена спекою
   2026-10-11; код `deploy/release/` лишається до плану переходу).** Колись на кожен push у `main` job `package` у `.github/workflows/ci.yml`
