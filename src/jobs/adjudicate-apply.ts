@@ -134,16 +134,22 @@ export function applyVerdicts(db: DB, file: VerdictFile, atIso: string): ApplyRe
       }
       // #1087 (cross-review of the PR): a positive verdict clears the marker back to what an older
       // negative probe saw — none — so the check above alone would let that older file apply again
-      // and cancel the newer proof. A negative verdict applies only if its probe is strictly newer
-      // than the probe of the positive proof the row carries.
-      if (v.verdict === 'unrescued' && row.rescued_probed_at !== null
-        && Date.parse(file.probed_at) <= Date.parse(row.rescued_probed_at)) {
-        skip('lookup_moved'); continue;
+      // and cancel the newer proof. So a verdict never applies over a positive proof whose probe is
+      // newer: a negative needs a strictly newer probe (a tie is not newer), and a positive may not
+      // move the proof's probe time back (AI review of PR #1090, №1), or a negative probed between
+      // the two would pass this check. A positive of the same probe goes on to markRescued, which
+      // reports the identical proof as already marked.
+      if (row.rescued_probed_at !== null) {
+        const proofProbe = Date.parse(row.rescued_probed_at);
+        const thisProbe = Date.parse(file.probed_at);
+        if (v.verdict === 'unrescued' ? thisProbe <= proofProbe : thisProbe < proofProbe) {
+          skip('lookup_moved'); continue;
+        }
       }
       if (v.verdict === 'rescued') {
         // The marker the probe saw is older than this proof: clear it in the same transaction,
         // or markRescued (and hasCurrentRescueProof) would refuse the proof.
-        if (row.unrescued_at !== null) clearUnrescued(db, v.beer_id);
+        if (row.unrescued_at !== null || row.unrescued_issue !== null) clearUnrescued(db, v.beer_id);
         const marked = markRescued(db, {
           beerId: v.beer_id, issueNumber: file.issue, bid: v.bid,
           brewery: v.brewery, name: v.name, abv: v.abv,

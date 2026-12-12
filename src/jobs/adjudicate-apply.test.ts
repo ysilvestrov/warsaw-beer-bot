@@ -421,6 +421,53 @@ describe('applyVerdicts', () => {
     expect(report.skipped).toEqual([{ beer_id: 1, reason: 'lookup_moved' }]);
   });
 
+  // AI review of PR #1090, №1: an older positive file must not move the proof's probe time back,
+  // or a negative probed between the two would then pass the ordering check and mask the newer proof.
+  it('an older positive file applied after a newer one is lookup_moved: the proof keeps its probe time', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    applyVerdicts(db, { ...fileFor([seenRescued(1, NONE)]), probed_at: '2026-09-02T10:20:00.000Z' }, '2026-09-02T10:30:00.000Z');
+    const older = applyVerdicts(db, { ...fileFor([seenRescued(1, NONE)]), probed_at: '2026-09-02T10:00:00.000Z' }, '2026-09-02T10:35:00.000Z');
+    const between = applyVerdicts(db, { ...fileFor([seenUnrescued(1, NONE)]), probed_at: '2026-09-02T10:10:00.000Z' }, '2026-09-02T10:40:00.000Z');
+    expect({
+      older: older.skipped, between: between.skipped,
+      probedAt: db.prepare('SELECT rescued_probed_at FROM enrich_failures WHERE beer_id = 1').get(),
+      proof: hasCurrentRescueProof(db, 1, 576),
+    }).toEqual({
+      older: [{ beer_id: 1, reason: 'lookup_moved' }],
+      between: [{ beer_id: 1, reason: 'lookup_moved' }],
+      probedAt: { rescued_probed_at: '2026-09-02T10:20:00.000Z' },
+      proof: true,
+    });
+  });
+
+  // AI review of PR #1090, №5: half a marker (only the issue, from a hand edit) is still the marker
+  // the probe saw, and a rescue clears all of it.
+  it('rescued over a marker that has only its issue clears the issue too', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    db.prepare('UPDATE enrich_failures SET unrescued_issue = 334 WHERE beer_id = 1').run();
+    const report = applyVerdicts(db, fileFor([seenRescued(1, { at: null, issue: 334 })]), '2026-09-02T11:00:00.000Z');
+    expect({ rescued: report.rescuedMarked, row: markerOf(db, 1), proof: hasCurrentRescueProof(db, 1, 576) }).toEqual({
+      rescued: 1, row: { unrescued_at: null, unrescued_issue: null, rescued_issue: 576 }, proof: true,
+    });
+  });
+
+  // AI review of PR #1090, №2 (rejected): moving the row away and back clears the marker (#1087), but
+  // the trigger clear_rescue_on_retriage clears rescued_issue on the same move, so the masked proof
+  // does not come back.
+  it('a round trip to another issue and back does not revive a proof a negative verdict masked', () => {
+    const db = fresh();
+    orphanWithIssue(db, 1, 576);
+    applyVerdicts(db, { ...fileFor([seenRescued(1, NONE)]), probed_at: '2026-09-02T10:00:00.000Z' }, '2026-09-02T10:10:00.000Z');
+    applyVerdicts(db, { ...fileFor([seenUnrescued(1, NONE)]), probed_at: '2026-09-02T10:20:00.000Z' }, '2026-09-02T10:30:00.000Z');
+    expect(setEnrichFailureReview(db, 1, 'matcher_bug', 'away', '2026-09-02T10:40:00Z', 600)).toBe('written');
+    expect(setEnrichFailureReview(db, 1, 'matcher_bug', 'back', '2026-09-02T10:50:00Z', 576)).toBe('written');
+    expect({ row: markerOf(db, 1), proof: hasCurrentRescueProof(db, 1, 576) }).toEqual({
+      row: { unrescued_at: null, unrescued_issue: null, rescued_issue: null }, proof: false,
+    });
+  });
+
   it('applying the same file twice changes nothing the second time', () => {
     const db = fresh();
     orphanWithIssue(db, 1, 576);
