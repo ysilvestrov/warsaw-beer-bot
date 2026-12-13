@@ -1,0 +1,26 @@
+{
+  "kind": "pin",
+  "id": "2026-12-13-pin-52401",
+  "issue": 864,
+  "beer": {
+    "id": 52401,
+    "brewery": "Friedrfelser Brewery",
+    "name": "Pils",
+    "abv": 5.0
+  },
+  "links": [
+    {
+      "ontapRef": "Pils",
+      "breweryRef": "Friedrfelser Brewery"
+    }
+  ],
+  "target": {
+    "bid": 948030,
+    "brewery": "Schlossbrauerei Friedenfels",
+    "name": "Pils"
+  },
+  "outcome": {
+    "kind": "merged",
+    "canonicalId": 32455
+  }
+}
