@@ -161,6 +161,8 @@ const ALIAS_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['berquell', 'bergquell lobau'],                     // 68135 Erdbeer -> Bergquell Erdbeer Porter (bid 46157, 4.2% vs 4.0%)
   // #961: SPO Brewery -> Nano Brasserie SPO (Petits Fruits Rouges Du Jardin MMXXV, bid 6433389, 5.7%).
   ['spo', 'nano spo'],
+  // #970: Dobrusska Brewery (double-s from Czech Dobrušská) -> Rodinný pivovar Rampušák (Dobrušská 11, bid 654837, 4.4%).
+  ['dobrusska', 'rodinny rampusak'],
 ];
 
 // normForm -> directly-paired forms. Built once at module load.

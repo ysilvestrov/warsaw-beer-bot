@@ -4998,3 +4998,73 @@ describe('#953 abbreviated <N>Y anniversary tokens', () => {
     expect(out.kind).toBe('not_found');
   });
 });
+
+describe('#970 Dobrusska Brewery double-s alias rescue', () => {
+  test('matches Dobrusska Brewery / Dobrusska 11° (4.4%) to Rodinný pivovar Rampušák Dobrušská 11 (bid 654837)', async () => {
+    const search = fakeSearch(() => [
+      {
+        bid: 654837,
+        beer_name: 'Dobrušská 11',
+        brewery_name: 'Rodinný pivovar Rampušák',
+        style: 'Pilsner - Czech / Bohemian',
+        abv: 4.4,
+        global_rating: 3.42,
+        brewery_alias: ['rampusak dobruska', 'starocesky pivovarek'],
+        alias_alt: ['dobrusska jedenactka'],
+        rating_count: 1260,
+      },
+      {
+        bid: 5987923,
+        beer_name: 'Dobrušská 11 Nefiltrovaná',
+        brewery_name: 'Rodinný pivovar Rampušák',
+        style: 'Lager - Světlé (Czech Pale)',
+        abv: 4.4,
+        global_rating: 3.59,
+        brewery_alias: ['rampusak dobruska', 'starocesky pivovarek'],
+        alias_alt: [],
+        rating_count: 42,
+      },
+      {
+        bid: 445768,
+        beer_name: 'Rampušák 12',
+        brewery_name: 'Rodinný pivovar Rampušák',
+        style: 'Pilsner - Czech / Bohemian',
+        abv: 4.9,
+        global_rating: 3.45,
+        brewery_alias: ['rampusak dobruska', 'starocesky pivovarek'],
+        alias_alt: [],
+        rating_count: 1941,
+      },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Dobrusska Brewery',
+      name: 'Dobrusska 11°',
+      abv: 4.4,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 654837 } });
+  });
+
+  test('does not match Dobrusska 11° to a different beer from the same brewery when Dobrušská 11 is absent', async () => {
+    const search = fakeSearch(() => [
+      {
+        bid: 445768,
+        beer_name: 'Rampušák 12',
+        brewery_name: 'Rodinný pivovar Rampušák',
+        style: 'Pilsner - Czech / Bohemian',
+        abv: 4.9,
+        global_rating: 3.45,
+        brewery_alias: ['rampusak dobruska', 'starocesky pivovarek'],
+        alias_alt: [],
+        rating_count: 1941,
+      },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Dobrusska Brewery',
+      name: 'Dobrusska 11°',
+      abv: 4.4,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+});
