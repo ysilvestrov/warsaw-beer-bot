@@ -1,0 +1,26 @@
+{
+  "kind": "pin",
+  "id": "2026-12-13-pin-38853",
+  "issue": 801,
+  "beer": {
+    "id": 38853,
+    "brewery": "BAKALAR Brewery",
+    "name": "CERNOVAR 12°",
+    "abv": 4.8
+  },
+  "links": [
+    {
+      "ontapRef": "CERNOVAR 12°",
+      "breweryRef": "BAKALAR Brewery"
+    }
+  ],
+  "target": {
+    "bid": 204187,
+    "brewery": "Tradiční pivovar v Rakovníku",
+    "name": "Černovar Černý"
+  },
+  "outcome": {
+    "kind": "merged",
+    "canonicalId": 575
+  }
+}

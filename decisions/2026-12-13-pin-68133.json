@@ -1,0 +1,26 @@
+{
+  "kind": "pin",
+  "id": "2026-12-13-pin-68133",
+  "issue": 801,
+  "beer": {
+    "id": 68133,
+    "brewery": "Bakalar Brewery",
+    "name": "Bakalar 12°",
+    "abv": 4.9
+  },
+  "links": [
+    {
+      "ontapRef": "Bakalar 12°",
+      "breweryRef": "Bakalar Brewery"
+    }
+  ],
+  "target": {
+    "bid": 178401,
+    "brewery": "Tradiční pivovar v Rakovníku",
+    "name": "Bakalář Světlý ležák / Premium Lager"
+  },
+  "outcome": {
+    "kind": "merged",
+    "canonicalId": 36418
+  }
+}
