@@ -14,6 +14,7 @@ const KNOWN_HUBS = new Set([
   'cydrownia',
   'maryensztadt',
   'bergquell lobau',
+  'rodinny rampusak',
 ]);
 
 // KNOWN_HUBS is the single exemption authority for all three batch blocks below —
@@ -484,5 +485,26 @@ describe('Single-character brewery typo Berquell (#918)', () => {
   test('normalizes raw labels to alias keys (#918)', () => {
     expect(normalizeBrewery('Berquell Brewery')).toBe('berquell');
     expect(normalizeBrewery('Bergquell Brauerei Löbau')).toBe('bergquell lobau');
+  });
+});
+
+describe('Double-s Dobrusska brewery alias (#970)', () => {
+  test('resolves dobrusska <-> rodinny rampusak symmetrically', () => {
+    expect(aliasNeighbors('dobrusska')).toEqual(['rodinny rampusak']);
+    expect(aliasNeighbors('rodinny rampusak')).toContain('dobrusska');
+  });
+
+  test('rodinny rampusak is a hub of dobruska and dobrusska only', () => {
+    expect(aliasNeighbors('rodinny rampusak').sort()).toEqual(['dobruska', 'dobrusska']);
+  });
+
+  test('spokes of rodinny rampusak are not neighbours of each other', () => {
+    expect(aliasNeighbors('dobrusska')).not.toContain('dobruska');
+    expect(aliasNeighbors('dobruska')).toEqual(['rodinny rampusak']);
+  });
+
+  test('normalizes raw labels to alias keys (#970)', () => {
+    expect(normalizeBrewery('Dobrusska Brewery')).toBe('dobrusska');
+    expect(normalizeBrewery('Rodinný pivovar Rampušák')).toBe('rodinny rampusak');
   });
 });
