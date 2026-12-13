@@ -1,0 +1,29 @@
+{
+  "kind": "pin",
+  "id": "2026-12-13-pin-69013",
+  "issue": 864,
+  "beer": {
+    "id": 69013,
+    "brewery": "Gryfus x Piwoteka Brewery",
+    "name": "Zgryfus 17°",
+    "abv": 7.0
+  },
+  "links": [
+    {
+      "ontapRef": "Zgryfus 17°",
+      "breweryRef": "Gryfus Brewery"
+    },
+    {
+      "ontapRef": "Zgryfus 17°",
+      "breweryRef": "Gryfus x Piwoteka Brewery"
+    }
+  ],
+  "target": {
+    "bid": 6896759,
+    "brewery": "Browar Gryfus",
+    "name": "ZGRYFUS - Black IPA (2026)"
+  },
+  "outcome": {
+    "kind": "set"
+  }
+}
