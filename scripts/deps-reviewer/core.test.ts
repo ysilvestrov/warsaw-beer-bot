@@ -35,6 +35,10 @@ describe('renderMarker / parseMarker', () => {
   test('wrong field type gives null', () => {
     expect(parseMarker(MARKER_PREFIX + '{"head":1} -->')).toBeNull();
   });
+  test('a retry marker round-trips', () => {
+    const retry: Marker = { head: 'abc1234', checks: { ci: 'success' }, attempt: 'retry' };
+    expect(parseMarker(renderMarker(retry))).toEqual(retry);
+  });
   test('unknown attempt gives null', () => {
     expect(parseMarker(MARKER_PREFIX + '{"head":"a","checks":{},"attempt":"maybe"} -->')).toBeNull();
   });
@@ -98,6 +102,10 @@ describe('needsReview', () => {
   test('empty checks on both sides', () => {
     const prev: Marker = { head: 'h', checks: {}, attempt: 'none' };
     expect(needsReview(prev, 'h', {})).toBe(false);
+  });
+  test('a retry marker means review even with the same head and checks', () => {
+    const prev: Marker = { head: 'h', checks: { ci: 'success' }, attempt: 'retry' };
+    expect(needsReview(prev, 'h', { ci: 'success' })).toBe(true);
   });
 });
 
@@ -189,6 +197,9 @@ describe('fixEligible', () => {
   });
   test('neither CI failure nor breaking hit', () => {
     expect(fixEligible({ ...base, ciFailed: false, breakingHitsOurCode: false })).toBe(false);
+  });
+  test('a retry is eligible like none', () => {
+    expect(fixEligible({ ...base, attempt: 'retry' })).toBe(true);
   });
   test('previous attempt failed', () => {
     expect(fixEligible({ ...base, attempt: 'failed' })).toBe(false);

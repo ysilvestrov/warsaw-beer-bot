@@ -95,6 +95,13 @@ describe('state', () => {
     });
   });
 
+  test('a retry marker with the same head and checks means review and passes retry through', () => {
+    const retry = renderMarker({ head: HEAD, checks: { test: 'success' }, attempt: 'retry' });
+    expect(state('retry', pr(BRANCH), [comment(7, '2026-12-01T10:00:00Z', retry, agent)], GREEN)).toEqual({
+      action: 'review', commentId: 7, head: HEAD, ecosystem: 'root-npm', checks: { test: 'success' }, attempt: 'retry',
+    });
+  });
+
   test('no comments and no check runs: review with empty checks', () => {
     expect(state('empty', pr('dependabot/docker/node-26'), [], checks([]))).toEqual({
       action: 'review', commentId: null, head: HEAD, ecosystem: 'docker', checks: {}, attempt: 'none',
@@ -110,6 +117,13 @@ describe('marker', () => {
     expect(out).toEqual({
       marker: renderMarker({ head: HEAD, checks: { test: 'failure', build: 'pending' }, attempt: 'failed' }),
     });
+  });
+
+  test('accepts the retry attempt', () => {
+    const out = json(['marker', '--head', HEAD, '--checks-json', file('m-r.json', checks([
+      { name: 'test', conclusion: 'success' },
+    ])), '--attempt', 'retry']);
+    expect(out).toEqual({ marker: renderMarker({ head: HEAD, checks: { test: 'success' }, attempt: 'retry' }) });
   });
 });
 
@@ -138,6 +152,7 @@ describe('eligible', () => {
     [{ '--ecosystem': 'extension-npm' }, false],
     [{ '--kinds': 'minor,patch' }, false],
     [{ '--attempt': 'failed' }, false],
+    [{ '--attempt': 'retry' }, true],
   ])('%j gives %s', (over, expected) => {
     expect(eligible(over)).toEqual({ eligible: expected });
   });
@@ -205,7 +220,7 @@ describe('errors', () => {
     ['a missing required flag', () => ['bump', '--from', '1.0.0']],
     ['a flag given twice', () => ['bump', '--from', '1.0.0', '--from', '1.0.1', '--to', '2.0.0']],
     ['a flag without a value', () => ['bump', '--from', '1.0.0', '--to']],
-    ['an attempt that is not none, pr or failed', () => ['marker', '--head', HEAD, '--checks-json', validChecks(), '--attempt', 'maybe']],
+    ['an attempt that is not none, pr, failed or retry', () => ['marker', '--head', HEAD, '--checks-json', validChecks(), '--attempt', 'maybe']],
     ['a boolean that is not true or false', () => ['eligible', '--ecosystem', 'root-npm', '--kinds', 'major', '--ci-failed', 'yes', '--breaking', 'false', '--attempt', 'none']],
     ['a bump kind that does not exist', () => ['eligible', '--ecosystem', 'root-npm', '--kinds', 'huge', '--ci-failed', 'true', '--breaking', 'false', '--attempt', 'none']],
     ['an ecosystem that does not exist', () => ['eligible', '--ecosystem', 'pip', '--kinds', 'major', '--ci-failed', 'true', '--breaking', 'false', '--attempt', 'none']],
