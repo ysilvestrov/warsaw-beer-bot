@@ -32,8 +32,9 @@ function isMarker(v: unknown): v is Marker {
   return Object.values(checks).every((x) => typeof x === 'string');
 }
 
+/** The last marker in the body: the agent writes it on the last line, so text quoted above cannot forge it. */
 export function parseMarker(body: string): Marker | null {
-  const start = body.indexOf(MARKER_PREFIX);
+  const start = body.lastIndexOf(MARKER_PREFIX);
   if (start < 0) return null;
   const from = start + MARKER_PREFIX.length;
   const end = body.indexOf(MARKER_SUFFIX, from);
@@ -47,9 +48,18 @@ export function parseMarker(body: string): Marker | null {
   return isMarker(parsed) ? parsed : null;
 }
 
-export function checksState(runs: { name: string; conclusion: string | null }[]): Record<string, string> {
+/**
+ * One conclusion per check name. A rerun adds a run under the same name; the run with the highest id is
+ * the newest and wins, whatever the list order (the API lists newest first). Keys keep first appearance.
+ */
+export function checksState(runs: { id: number; name: string; conclusion: string | null }[]): Record<string, string> {
+  const newest = new Map<string, { id: number; conclusion: string | null }>();
+  for (const r of runs) {
+    const seen = newest.get(r.name);
+    if (seen === undefined || r.id > seen.id) newest.set(r.name, { id: r.id, conclusion: r.conclusion });
+  }
   const out: Record<string, string> = {};
-  for (const r of runs) out[r.name] = r.conclusion ?? 'pending';
+  for (const [name, r] of newest) out[name] = r.conclusion ?? 'pending';
   return out;
 }
 
@@ -88,7 +98,7 @@ export function bumpKind(from: string, to: string): BumpKind {
   return 'unknown';
 }
 
-const NETWORK_ERR = /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|npm error code E5\d\d/;
+const NETWORK_ERR = /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|npm error code E5\d\d|npm error code E(?:403|429)\b/;
 
 export function gateOutcome(gateStdout: string): GateOutcome {
   const lines = gateStdout.split('\n').map((l) => l.trim()).filter((l) => l !== '');
