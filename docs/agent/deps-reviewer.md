@@ -87,8 +87,8 @@
    command -v setfacl >/dev/null && command -v getfacl >/dev/null || apt-get install -y acl > /tmp/wbb-agent/acl.log 2>&1; command -v setfacl && command -v getfacl
    ```
 
-   Не вийшло — прогін триває, але виправлень (розділ 6) у ньому не пробуєш: такий PR отримує коментар
-   без спроби, а `attempt` лишається попереднім.
+   Не вийшло — прогін триває, але виправлень (розділ 6) у ньому не пробуєш (розділ 6, «Не в цьому
+   прогоні»).
 
 3. **`$AGENT_LOGIN`:**
 
@@ -100,7 +100,16 @@
    Ненульовий код — кінець прогону без жодної дії на GitHub: без логіна власні записи не відрізнити від
    чужих. Коміти підписує конфіг git середовища; власної ідентичності не задаєш.
 
-4. **Дерево `main` для CLI** — окремий worktree. CLI `npm run -s deps-reviewer -- …` запускаєш
+4. **Повна історія** (тести читають стан git; у неглибокому клоні вони могли б упасти не через код):
+
+   ```bash
+   cd /home/user/warsaw-beer-bot
+   if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch --unshallow origin; fi
+   ```
+
+   `git fetch --unshallow` на повному клоні — фатальна помилка, тому лише за умови вище.
+
+5. **Дерево `main` для CLI** — окремий worktree. CLI `npm run -s deps-reviewer -- …` запускаєш
    **лише** звідси, ніколи з дерева виправлення: там залежності саме ті, що ламаються.
 
    ```bash
@@ -110,7 +119,7 @@
 
    Попередження `npm warn install-scripts … not yet covered by allowScripts` — не помилка.
 
-5. **GitHub — лише `gh api` (REST).** `gh pr …` і `gh issue …` у хмарі дають 403. Ненульовий код
+6. **GitHub — лише `gh api` (REST).** `gh pr …` і `gh issue …` у хмарі дають 403. Ненульовий код
    `gh api` — пропусти цей PR (нічого в нього не пиши) і назви його у фінальному повідомленні сесії.
 
 CLI друкує рівно один рядок JSON і виходить з кодом 0; код 2 — неправильний виклик чи вхідний файл
@@ -259,8 +268,11 @@ prod чи dev — секція `dependencies` чи `devDependencies` у `package
 нашому коді й без попередньої спроби); для мажору в `extension/`, docker чи github-actions коментар
 пояснює, що ламається, — виправляє людина.
 
-`{"eligible": true}`, але спроб у цьому прогоні вже стільки, скільки дозволяє розділ 0, або ACL не
-встановились — **нічого не пишеш** у цей PR: наступний прогін побачить його як `review` і спробує.
+**Не в цьому прогоні:** `{"eligible": true}`, але спроб у цьому прогоні вже стільки, скільки дозволяє
+розділ 0, або ACL не встановились. Коментар пишеш звичайний (розділ 7) з рядком «Виправлення: не
+пробувалось у цьому прогоні: <причина>», вердикт «є питання», `attempt` — з `state`, а маркер — з
+`checks-retry-<n>.json` (як після `infra`, нижче): тоді наступний прогін побачить PR як `review` і
+спробує.
 
 Гілка вже є на `origin` (`git ls-remote origin refs/heads/claude/deps-<n>` щось друкує) — спроба вже
 була: є PR агента на ній (`gh api "repos/$REPO/pulls?state=all&head=ysilvestrov:claude/deps-<n>"`) —
@@ -276,6 +288,9 @@ prod чи dev — секція `dependencies` чи `devDependencies` у `package
    . /tmp/wbb-agent/env.sh && cd /home/user/warsaw-beer-bot && git worktree add -b claude/deps-<n> /home/user/wt-deps-<n> <head>
    . /tmp/wbb-agent/env.sh && cd /home/user/wt-deps-<n> && npm ci
    ```
+
+   Ненульовий код `npm ci` тут (напр. `ERESOLVE` від мажора) — ні вердикт, ні зупинка: роби кроки
+   2–4, а що це було — код чи інфраструктура — каже лише `gate-outcome`.
 
 2. Мінімальна правка нашого коду під нову версію (тест на зміну — за п. 5 блоку detent у
    `CLAUDE.md`; швидка перевірка — `npm test -- <файл>` і `npm run typecheck` у дереві). Не відкочуєш
@@ -356,6 +371,8 @@ prod чи dev — секція `dependencies` чи `devDependencies` у `package
      ```
 
 **Спроба вже була** (`attempt` з `state` = `pr`): нової не робиш, навіть після рібейсу Dependabot.
+Номер PR агента для вердикту й `<sha голови PR агента>` — з
+`gh api "repos/$REPO/pulls?state=all&head=ysilvestrov:claude/deps-<n>" --jq '.[] | {number, state, sha: .head.sha}'`.
 Якщо PR агента відкритий і голова Dependabot зрушила (`gh api repos/$REPO/compare/<head>...<sha голови PR агента> --jq .behind_by`
 більше 0) і в PR агента ще немає твого коментаря з цим `<head>` — коментар у PR агента: перший рядок
 `**deps-reviewer: база зрушила**`, далі «#<n> тепер на `<head>`; нової спроби не буде — гілку
