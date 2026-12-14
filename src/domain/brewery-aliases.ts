@@ -163,6 +163,8 @@ const ALIAS_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['spo', 'nano spo'],
   // #970: Dobrusska Brewery (double-s from Czech Dobrušská) -> Rodinný pivovar Rampušák (Dobrušská 11, bid 654837, 4.4%).
   ['dobrusska', 'rodinny rampusak'],
+  // #977: KAZIEMIERZ Brewery (extra e) -> Browar Kazimierz (Pilsiwko 0%, bid 6213803, alcohol-free).
+  ['kaziemierz', 'kazimierz'],
 ];
 
 // normForm -> directly-paired forms. Built once at module load.
