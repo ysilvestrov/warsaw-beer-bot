@@ -8,7 +8,7 @@
 export const MARKER_PREFIX = '<!-- deps-reviewer ';
 export const FIX_BRANCH_RE = /^claude\/deps-([1-9][0-9]*)$/;
 
-export type Attempt = 'none' | 'pr' | 'failed';
+export type Attempt = 'none' | 'pr' | 'failed' | 'retry';
 export type Marker = { head: string; checks: Record<string, string>; attempt: Attempt };
 export type Ecosystem = 'root-npm' | 'extension-npm' | 'docker' | 'github-actions' | 'unknown';
 export type BumpKind = 'major' | 'minor' | 'patch' | 'unknown';
@@ -16,7 +16,7 @@ export type GateOutcome = 'pass' | 'code' | 'infra';
 export type Reconcile = 'keep' | 'close-superseded' | 'close-merged';
 
 const MARKER_SUFFIX = ' -->';
-const ATTEMPTS: readonly string[] = ['none', 'pr', 'failed'];
+const ATTEMPTS: readonly string[] = ['none', 'pr', 'failed', 'retry'];
 
 export function renderMarker(m: Marker): string {
   return MARKER_PREFIX + JSON.stringify(m) + MARKER_SUFFIX;
@@ -54,7 +54,7 @@ export function checksState(runs: { name: string; conclusion: string | null }[])
 }
 
 export function needsReview(prev: Marker | null, head: string, checks: Record<string, string>): boolean {
-  if (prev === null || prev.head !== head) return true;
+  if (prev === null || prev.head !== head || prev.attempt === 'retry') return true;
   const a = Object.keys(prev.checks);
   const b = Object.keys(checks);
   if (a.length !== b.length) return true;
@@ -110,7 +110,7 @@ export function fixEligible(a: {
     a.ecosystem === 'root-npm' &&
     a.kinds.includes('major') &&
     (a.ciFailed || a.breakingHitsOurCode) &&
-    a.attempt === 'none'
+    (a.attempt === 'none' || a.attempt === 'retry')
   );
 }
 
