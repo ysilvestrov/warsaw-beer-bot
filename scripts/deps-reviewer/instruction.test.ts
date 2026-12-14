@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { SUBCOMMANDS } from './cli';
+import { COMMAND_FLAGS, SUBCOMMANDS } from './cli';
 import { FIX_BRANCH_RE, MARKER_PREFIX } from './core';
 
 // docs/agent/deps-reviewer.md is the whole of what the cloud session knows. A drift between it and the
@@ -21,6 +21,26 @@ const section = (title: string): string => {
 test('the instruction calls exactly the CLI subcommands, none missing and none extra', () => {
   const called = [...instruction.matchAll(/npm run -s deps-reviewer -- ([a-z-]+)/g)].map((m) => m[1]);
   expect([...new Set(called)].sort()).toEqual([...SUBCOMMANDS].sort());
+});
+
+/**
+ * Every CLI call in the instruction, as [subcommand, its --flags in order of appearance]. A call ends at a
+ * redirect, a pipe or `&&` (the marker line goes on into `jq`); `<true|false>` placeholders have no spaces
+ * around `|` and `>`, so they do not end it.
+ */
+const calls: [string, string[]][] = [...instruction.matchAll(/npm run -s deps-reviewer -- ([a-z-]+)([^\n]*)/g)].map((m) => [
+  m[1],
+  [...m[2].split(/\s(?:>|\||&&)\s/)[0].matchAll(/(?:^|\s)(--[a-z][a-z-]*)/g)].map((f) => f[1]),
+]);
+
+test('the flag check sees the six CLI calls of the instruction, in order', () => {
+  expect(calls.map(([cmd]) => cmd)).toEqual([
+    'reconcile', 'state', 'bump', 'eligible', 'gate-outcome', 'marker',
+  ]);
+});
+
+test.each(calls)('the instruction calls %s with exactly the flags the CLI takes', (cmd, flags) => {
+  expect([...flags].sort()).toEqual([...COMMAND_FLAGS[cmd]].sort());
 });
 
 test('the CLI exports its six subcommands', () => {
