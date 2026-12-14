@@ -91,11 +91,11 @@
 
    ```bash
    mkdir -p /tmp/wbb-agent/src
-   printf '%s\n' 'export PATH=/opt/wbb-python:/opt/node24/bin:$PATH' 'export AGENT_APP=claude' 'export REPO=ysilvestrov/warsaw-beer-bot' > /tmp/wbb-agent/env.sh
+   printf '%s\n' 'export PATH=/opt/wbb-python:/opt/node24/bin:$PATH' 'export AGENT_APP=claude' 'export REPO=ysilvestrov/warsaw-beer-bot' 'set -o pipefail' > /tmp/wbb-agent/env.sh
    . /tmp/wbb-agent/env.sh && node -v && python3 -V
    ```
 
-   Очікувано `v24.…` і `Python 3.12` чи новіше. Інакше — кінець прогону без жодної дії; у фінальному
+   `set -o pipefail` у цьому файлі обов'язковий: без нього збій `gh api … | jq …` ховається за кодом `jq` і дає порожній `[]` замість помилки. Очікувано `v24.…` і `Python 3.12` чи новіше. Інакше — кінець прогону без жодної дії; у фінальному
    повідомленні сесії назви вивід.
 
 2. **Утиліти ACL** (без них гейт червоний на чистому `main`):
@@ -140,7 +140,7 @@
    `npm error` (це й відповідь на пробу мережі, розділ «Робить людина»).
 
 6. **GitHub — лише `gh api` (REST).** `gh pr …` і `gh issue …` у хмарі дають 403. Ненульовий код
-   `gh api` (крім пошуку чейнджлогу, розділ 3: там збій — це «наступне джерело») — пропусти цей PR (нічого в нього не пиши) і назви його у фінальному повідомленні сесії.
+   `gh api` (крім пошуку чейнджлогу, розділ 3: там збій — це «наступне джерело») — пропусти цей PR (нічого в нього не пиши) і назви його у фінальному повідомленні сесії. Це стосується й конвеєрів `gh api … | jq …` (завдяки `pipefail` їхній код — код першої збійної ланки): ненульовий код означає «пропусти PR», а файл, який конвеєр встиг записати, не використовуєш ніколи.
 
 CLI друкує рівно один рядок JSON і виходить з кодом 0; код 2 — неправильний виклик чи вхідний файл
 (причина — у stderr). Код 2 — так само: цей PR пропускаєш без запису й називаєш у фінальному
@@ -222,7 +222,7 @@ PR агента збери у файл і для кожного збережи P
 . /tmp/wbb-agent/env.sh && jq --arg repo "$REPO" '[.[] | select(.user.login == "dependabot[bot]" and .head.repo.full_name == $repo) | .number] | sort | .[]' /tmp/wbb-agent/open-prs.json
 ```
 
-Для кожного `<n>` за зростанням — три файли й `state`:
+Для кожного `<n>` за зростанням — три файли й `state`. Ненульовий код будь-якої з перших трьох команд (зокрема конвеєра з `jq`) — пропусти цей PR, не запускай `state` на недописаних файлах:
 
 ```bash
 . /tmp/wbb-agent/env.sh && gh api repos/$REPO/pulls/<n> > /tmp/wbb-agent/pr-<n>.json
@@ -393,16 +393,18 @@ cd /home/user/wbb-main && grep -rnF -f /tmp/wbb-agent/apis-<n>.txt src/ scripts/
    явні шляхи в `git add`, `git -C /home/user/wt-deps-<n> commit -F /tmp/wbb-agent/msg.txt`. Після
    коміту `git -C /home/user/wt-deps-<n> status --porcelain` порожній: виводи гейта лежать лише в
    `/tmp/wbb-agent/`.
-4. Гейт — фоновою командою (запуск у фоні інструментом shell), спершу `rm -f /tmp/wbb-agent/gate.rc`:
+4. Гейт — фоновою командою (запуск у фоні інструментом shell), із файлами, унікальними для виклику: `<k>` — лічильник запусків гейта для цього PR у цьому прогоні (1, 2, …), тож жоден запуск не пише у файли іншого PR чи попереднього запуску. Спершу `rm -f /tmp/wbb-agent/gate-<n>-<k>.rc`:
 
    ```bash
-   . /tmp/wbb-agent/env.sh && cd /home/user/wt-deps-<n> && bash scripts/cloud-agent/gate.sh > /tmp/wbb-agent/gate.out 2> /tmp/wbb-agent/gate.err; echo "exit $?" > /tmp/wbb-agent/gate.rc
+   . /tmp/wbb-agent/env.sh && cd /home/user/wt-deps-<n> && { setsid bash -c 'bash scripts/cloud-agent/gate.sh > /tmp/wbb-agent/gate-<n>-<k>.out 2> /tmp/wbb-agent/gate-<n>-<k>.err; echo "exit $?" > /tmp/wbb-agent/gate-<n>-<k>.rc' & echo $! > /tmp/wbb-agent/gate-<n>-<k>.pid; }
    ```
+
+   `setsid` робить запуск лідером власної групи процесів, тож `$!` у `gate-<n>-<k>.pid` — і PID, і PGID усього дерева гейта.
 
    Чекаєш циклами з умовою (окремий `sleep` середовище блокує), не довше найдовшого очікування гейта:
 
    ```bash
-   for i in $(seq 1 10); do [ -s /tmp/wbb-agent/gate.rc ] && break; sleep 60; done; cat /tmp/wbb-agent/gate.rc
+   for i in $(seq 1 10); do [ -s /tmp/wbb-agent/gate-<n>-<k>.rc ] && break; sleep 60; done; cat /tmp/wbb-agent/gate-<n>-<k>.rc
    ```
 
    Помилки `npm ci` (`ENOTFOUND`, `ERESOLVE`, `E503`) ідуть у stderr, а маркер `GATE: …` — останнім
@@ -410,21 +412,21 @@ cd /home/user/wbb-main && grep -rnF -f /tmp/wbb-agent/apis-<n>.txt src/ scripts/
    маркера в stderr стоїть `gate ran in …`):
 
    ```bash
-   cat /tmp/wbb-agent/gate.err /tmp/wbb-agent/gate.out > /tmp/wbb-agent/gate.log
-   . /tmp/wbb-agent/env.sh && cd /home/user/wbb-main && npm run -s deps-reviewer -- gate-outcome --log /tmp/wbb-agent/gate.log
+   cat /tmp/wbb-agent/gate-<n>-<k>.err /tmp/wbb-agent/gate-<n>-<k>.out > /tmp/wbb-agent/gate-<n>-<k>.log
+   . /tmp/wbb-agent/env.sh && cd /home/user/wbb-main && npm run -s deps-reviewer -- gate-outcome --log /tmp/wbb-agent/gate-<n>-<k>.log
    ```
 
-   Гейт не завершився за ліміт — як `infra` з причиною «гейт не завершився».
+   Гейт не завершився за ліміт — **спершу зупини його**: `kill -TERM -- -$(cat /tmp/wbb-agent/gate-<n>-<k>.pid)`, за кілька секунд `kill -KILL -- -$(cat /tmp/wbb-agent/gate-<n>-<k>.pid)`, і переконайся, що групи більше немає (`kill -0 -- -$(cat /tmp/wbb-agent/gate-<n>-<k>.pid)` дає помилку). Лише після цього — до наступного PR чи запуску: недобитий гейт міг би дописати чужі файли чи змінити worktree. Далі — як `infra` з причиною «гейт не завершився» (файли `gate-<n>-<k>.*` цього запуску не читаєш).
 
 5. За `{"outcome": …}`:
 
    - **`pass` без правки** — `git -C /home/user/wt-deps-<n> rev-parse HEAD` дорівнює `<head>` (коміту
-     не було) і в `gate.err` є `gate tree: <head> clean`. Не пушиш і PR не відкриваєш: виправляти
+     не було) і в `gate-<n>-<k>.err` є `gate tree: <head> clean`. Не пушиш і PR не відкриваєш: виправляти
      нічого. У «Виправлення:» — «гейт зелений на голові Dependabot `<head>` без змін — червоний CI,
      ймовірно, флейк; перезапусти перевірку». `attempt` = `none` (і з `retry` теж): спробу не
      витрачено, а на тій самій голові з тими самими перевірками наступний прогін PR пропустить;
      перезапуск CI змінить висновки й відкриє рев'ю знову. Вердикт — за розділом 7 («є питання»).
-   - **`pass`** — і лише разом із рядком `gate tree: <sha> clean` у `gate.err`, де `<sha>` =
+   - **`pass`** — і лише разом із рядком `gate tree: <sha> clean` у `gate-<n>-<k>.err`, де `<sha>` =
      `git -C /home/user/wt-deps-<n> rev-parse HEAD` (інакше закоміть і запусти гейт знову). Перевір,
      що `git -C /home/user/wt-deps-<n> diff --name-only <head>..HEAD` не має жодного шляху під
      `.github/`. Пуш і PR:
@@ -459,9 +461,9 @@ cd /home/user/wbb-main && grep -rnF -f /tmp/wbb-agent/apis-<n>.txt src/ scripts/
 
    - **`code`** — гейт дійшов до коду й упав. Можна раз виправити й запустити гейт знову (межа —
      розділ 0); вирішує останній прогін. Гілку **не пушиш**. У коментарі — що ламається й чому, і хвіст
-     `gate.out` (не більше 40 рядків). `attempt` = `failed`, вердикт «виправити не вдалося».
+     `gate-<n>-<k>.out` (не більше 40 рядків). `attempt` = `failed`, вердикт «виправити не вдалося».
    - **`infra`** — спроба не відбулася (мережа, реєстр, `GATE: FAIL preflight`). Гілку не пушиш. У
-     коментарі рядок «спроба не відбулася: <перший рядок `gate.err`, що починається з `gate:` чи
+     коментарі рядок «спроба не відбулася: <перший рядок `gate-<n>-<k>.err`, що починається з `gate:` чи
      `npm error`>», `attempt` = `retry`, вердикт «є питання»: наступний прогін спробує знову.
 
 **Спроба вже була** (`attempt` з `state` = `pr`): нової не робиш, навіть після рібейсу Dependabot.
@@ -508,11 +510,10 @@ cd /home/user/wbb-main && grep -rnF -f /tmp/wbb-agent/apis-<n>.txt src/ scripts/
 2. `attempt` = `failed` (будь-який із двох шляхів у «Термінах») — «виправити не вдалося»;
    `attempt` = `pr`, а PR агента закрито без мерджу — «виправлення відхилено → #<P>» (розділ 6, «Спроба
    вже була»);
-3. хоч одна перевірка `pending`, `failure` чи `timed_out`, або є питання: ламка зміна для нашого коду
+3. хоч одна перевірка `pending`, `failure`, `timed_out`, `cancelled` чи `action_required`, `ci` відсутня на голові, або є питання: ламка зміна для нашого коду
    без права на виправлення (поза root npm, не мажор), `retry`, «не пробувалось», зелений гейт без
    правки (флейк), потрібен крок людини, `attempt` = `pr` без знайденого PR агента — «є питання»;
-4. інакше (усі перевірки завершені без `failure`/`timed_out`, ламких змін для нашого коду не знайдено;
-   сюди ж — PR агента вже змерджено) — «готово до мерджу».
+4. інакше — «готово до мерджу», але **лише за позитивним доказом**: обов'язкова перевірка `ci` (єдина required у branch protection, `.github/workflows/ci.yml`) присутня на голові з висновком `success`, жодна перевірка не `failure`/`timed_out`/`cancelled`/`action_required`/`pending`, ламких змін для нашого коду не знайдено (сюди ж — PR агента вже змерджено). `ci` відсутня, `cancelled` чи `action_required` — це «є питання» з названою причиною («`ci` відсутня на голові», «`ci` скасовано», «`ci` чекає дозволу»), ніколи не «готово».
 
 Дубль чи заміну іншим PR лише згадуєш — не закриваєш.
 
