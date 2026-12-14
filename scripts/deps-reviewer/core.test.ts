@@ -151,7 +151,7 @@ describe('gateOutcome', () => {
     ['npm error code ECONNRESET\nGATE: FAIL ci', 'infra'],
     ['npm error code ECONNREFUSED\nGATE: FAIL ci', 'infra'],
     ['npm error code E503\nGATE: FAIL ci', 'infra'],
-    ['npm error code E404\nGATE: FAIL ci', 'infra'],
+    ['npm error code E404\nGATE: FAIL ci', 'code'],
     ['npm error code E40\nGATE: FAIL ci', 'code'],
     ['GATE: FAIL ci', 'code'],
     ['GATE: PASS\nщось після', 'infra'],
