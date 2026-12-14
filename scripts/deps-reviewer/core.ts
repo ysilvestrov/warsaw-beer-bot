@@ -18,8 +18,9 @@ export type Reconcile = 'keep' | 'close-superseded' | 'close-merged';
 const MARKER_SUFFIX = ' -->';
 const ATTEMPTS: readonly string[] = ['none', 'pr', 'failed', 'retry'];
 
+/** `>` is written as `>`, so a check name such as `build --> publish` cannot close the HTML comment early. */
 export function renderMarker(m: Marker): string {
-  return MARKER_PREFIX + JSON.stringify(m) + MARKER_SUFFIX;
+  return MARKER_PREFIX + JSON.stringify(m).replace(/>/g, '\\u003e') + MARKER_SUFFIX;
 }
 
 function isMarker(v: unknown): v is Marker {
@@ -32,13 +33,16 @@ function isMarker(v: unknown): v is Marker {
   return Object.values(checks).every((x) => typeof x === 'string');
 }
 
-/** The last marker in the body: the agent writes it on the last line, so text quoted above cannot forge it. */
+/**
+ * The marker that ends the body: the agent writes it on the last line, so a marker quoted above, or in a
+ * comment that has no marker of its own at the end, is not read.
+ */
 export function parseMarker(body: string): Marker | null {
   const start = body.lastIndexOf(MARKER_PREFIX);
   if (start < 0) return null;
   const from = start + MARKER_PREFIX.length;
   const end = body.indexOf(MARKER_SUFFIX, from);
-  if (end < 0) return null;
+  if (end < 0 || body.slice(end + MARKER_SUFFIX.length).trim() !== '') return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(body.slice(from, end));
@@ -58,7 +62,7 @@ export function checksState(runs: { id: number; name: string; conclusion: string
     const seen = newest.get(r.name);
     if (seen === undefined || r.id > seen.id) newest.set(r.name, { id: r.id, conclusion: r.conclusion });
   }
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null); // a check named `__proto__` stays an own key
   for (const [name, r] of newest) out[name] = r.conclusion ?? 'pending';
   return out;
 }
@@ -80,7 +84,7 @@ export function ecosystemOf(headRef: string): Ecosystem {
 }
 
 function parseVersion(v: string): [number, number, number] | null {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(v);
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(v);
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
 
@@ -98,14 +102,17 @@ export function bumpKind(from: string, to: string): BumpKind {
   return 'unknown';
 }
 
-const NETWORK_ERR = /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|npm error code E5\d\d|npm error code E(?:403|429)\b/;
+/** npm 7+ writes `npm error code`, older npm `npm ERR! code`. */
+const NETWORK_ERR = /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|npm (?:error|ERR!) code E5\d\d|npm (?:error|ERR!) code E(?:403|429)\b/;
+/** The runner, not the code: a full disk fails any stage. */
+const RUNNER_ERR = /ENOSPC/;
 
 export function gateOutcome(gateStdout: string): GateOutcome {
   const lines = gateStdout.split('\n').map((l) => l.trim()).filter((l) => l !== '');
   const last = lines[lines.length - 1] ?? '';
   if (last === 'GATE: PASS') return 'pass';
-  if (/^GATE: FAIL (test|typecheck|build)$/.test(last)) return 'code';
-  if (last === 'GATE: FAIL ci') return NETWORK_ERR.test(gateStdout) ? 'infra' : 'code';
+  if (/^GATE: FAIL (test|typecheck|build)$/.test(last)) return RUNNER_ERR.test(gateStdout) ? 'infra' : 'code';
+  if (last === 'GATE: FAIL ci') return NETWORK_ERR.test(gateStdout) || RUNNER_ERR.test(gateStdout) ? 'infra' : 'code';
   return 'infra';
 }
 

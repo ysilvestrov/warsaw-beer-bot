@@ -18,8 +18,20 @@ import {
 const marker: Marker = { head: 'abc1234', checks: { ci: 'success', review: 'pending' }, attempt: 'none' };
 
 describe('renderMarker / parseMarker', () => {
-  test('round trip through surrounding text', () => {
-    expect(parseMarker('x\n' + renderMarker(marker) + '\ny')).toEqual(marker);
+  test('round trip: text above, the marker on the last line, trailing whitespace', () => {
+    expect(parseMarker('x\n' + renderMarker(marker) + '\n  \n')).toEqual(marker);
+  });
+  test('text after the marker: it is not the last line, so it is not read', () => {
+    expect(parseMarker('x\n' + renderMarker(marker) + '\ny')).toBeNull();
+  });
+  test('a comment that only quotes a marker in a fence, with no marker of its own at the end, gives null', () => {
+    expect(parseMarker('```\n' + renderMarker(marker) + '\n```\nрозбір без маркера')).toBeNull();
+  });
+  test('a check name containing the comment closer round-trips, and the rendered marker closes only at its end', () => {
+    const tricky: Marker = { head: 'abc1234', checks: { 'build --> publish': 'success' }, attempt: 'pr' };
+    const s = renderMarker(tricky);
+    expect(s.indexOf('-->')).toBe(s.length - 3);
+    expect(parseMarker(s)).toEqual(tricky);
   });
   test('rendered marker starts with the prefix and ends with the closer', () => {
     const s = renderMarker(marker);
@@ -94,6 +106,11 @@ describe('checksState', () => {
       ])),
     ).toEqual(['b', 'a']);
   });
+  test('a check named __proto__ is an own key and survives JSON', () => {
+    const out = checksState([{ id: 1, name: '__proto__', conclusion: 'success' }]);
+    expect(Object.keys(out)).toEqual(['__proto__']);
+    expect(JSON.stringify(out)).toBe('{"__proto__":"success"}');
+  });
 });
 
 describe('needsReview', () => {
@@ -157,6 +174,9 @@ describe('bumpKind', () => {
     ['', '1.0.0', 'unknown'],
     ['1.0.0', 'latest', 'unknown'],
     ['1.2.3', '1.2.3', 'unknown'],
+    ['1.2.3', '2.0.0-', 'unknown'],
+    ['1.2.3', '2.0.0+', 'unknown'],
+    ['1.2.3', '2.0.0-rc.1+build.5', 'major'],
   ])('%s -> %s is %s', (from, to, expected) => {
     expect(bumpKind(from, to)).toBe(expected);
   });
@@ -188,6 +208,12 @@ describe('gateOutcome', () => {
     ['GATE: FAIL ci', 'code'],
     ['GATE: PASS\nщось після', 'infra'],
     ['GATE: FAIL unknown-stage', 'infra'],
+    ['npm ERR! code E503\nGATE: FAIL ci', 'infra'],
+    ['npm ERR! code E429\nGATE: FAIL ci', 'infra'],
+    ['npm ERR! code ERESOLVE\nGATE: FAIL ci', 'code'],
+    ['npm error code ENOSPC\nGATE: FAIL ci', 'infra'],
+    ['Error: ENOSPC: no space left on device, write\nGATE: FAIL build', 'infra'],
+    ['Error: ENOSPC: no space left on device\nGATE: FAIL test', 'infra'],
   ])('%j is %s', (stdout, expected) => {
     expect(gateOutcome(stdout)).toBe(expected);
   });
