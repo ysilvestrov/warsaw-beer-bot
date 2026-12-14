@@ -5068,3 +5068,63 @@ describe('#970 Dobrusska Brewery double-s alias rescue', () => {
     expect(out.kind).toBe('not_found');
   });
 });
+
+describe('#977 KAZIEMIERZ brewery typo: alcohol-free Pilsiwko', () => {
+  const pilsiwko = {
+    bid: 3237326,
+    beer_name: 'Pilsiwko',
+    brewery_name: 'Browar Kazimierz',
+    style: 'Pilsner - German',
+    abv: 4.4,
+    global_rating: 3.32,
+    brewery_alias: [],
+    alias_alt: [],
+    rating_count: 1683,
+  };
+  const pilsiwko0 = {
+    bid: 6213803,
+    beer_name: 'Pilsiwko 0%',
+    brewery_name: 'Browar Kazimierz',
+    style: 'Pilsner - German',
+    abv: null,
+    global_rating: 3.32,
+    brewery_alias: [],
+    alias_alt: [],
+    rating_count: 50,
+  };
+  const koscierskie = {
+    bid: 5943573,
+    beer_name: 'Kościerskie Pilsiwko',
+    brewery_name: 'Browar Kazimierz',
+    style: 'Pilsner - Other',
+    abv: 4.4,
+    global_rating: null,
+    brewery_alias: [],
+    alias_alt: [],
+    rating_count: 9,
+  };
+
+  test('matches KAZIEMIERZ Brewery / Pilsiwko @ 0.0 to Browar Kazimierz Pilsiwko 0% (bid 6213803)', async () => {
+    const search = fakeSearch(() => [pilsiwko, pilsiwko0, koscierskie]);
+    const out = await lookupBeer({
+      brewery: 'KAZIEMIERZ Brewery',
+      name: 'Pilsiwko',
+      abv: 0,
+      style: 'BEZALKOHOLOWY PILS',
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 6213803 } });
+  });
+
+  test('does not match the alcohol-free tap to the 4.4% Pilsiwko when the 0% beer is absent', async () => {
+    const search = fakeSearch(() => [pilsiwko, koscierskie]);
+    const out = await lookupBeer({
+      brewery: 'KAZIEMIERZ Brewery',
+      name: 'Pilsiwko',
+      abv: 0,
+      style: 'BEZALKOHOLOWY PILS',
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+});

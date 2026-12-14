@@ -508,3 +508,15 @@ describe('Double-s Dobrusska brewery alias (#970)', () => {
     expect(normalizeBrewery('Rodinný pivovar Rampušák')).toBe('rodinny rampusak');
   });
 });
+
+describe('Brewery typo Kaziemierz (#977)', () => {
+  test('resolves kaziemierz <-> kazimierz symmetrically and 1:1', () => {
+    expect(aliasNeighbors('kaziemierz')).toEqual(['kazimierz']);
+    expect(aliasNeighbors('kazimierz')).toEqual(['kaziemierz']);
+  });
+
+  test('normalizes raw labels to alias keys (#977)', () => {
+    expect(normalizeBrewery('KAZIEMIERZ Brewery')).toBe('kaziemierz');
+    expect(normalizeBrewery('Browar Kazimierz')).toBe('kazimierz');
+  });
+});
