@@ -32,11 +32,11 @@ beforeAll(() => {
 
 const HEAD = 'a'.repeat(40);
 const pr = (ref: string, sha = HEAD) => ({ head: { sha, ref } });
-const checks = (runs: { name: string; conclusion: string | null }[]) => ({ total_count: runs.length, check_runs: runs });
-const GREEN = checks([{ name: 'test', conclusion: 'success' }]);
+const checks = (runs: { id: number; name: string; conclusion: string | null }[]) => ({ total_count: runs.length, check_runs: runs });
+const GREEN = checks([{ id: 1, name: 'test', conclusion: 'success' }]);
 const agent = { slug: 'claude' };
-const comment = (id: number, createdAt: string, body: string, app: { slug: string } | null) => ({
-  id, body, created_at: createdAt, performed_via_github_app: app,
+const comment = (id: number, createdAt: string, body: string, app: { slug: string } | null, association = 'OWNER') => ({
+  id, body, created_at: createdAt, performed_via_github_app: app, author_association: association,
 });
 const MARKED = renderMarker({ head: HEAD, checks: { test: 'success' }, attempt: 'pr' });
 
@@ -61,6 +61,22 @@ describe('state', () => {
   test('a marker from another app is not the agent state', () => {
     expect(state('other-app', pr(BRANCH), [comment(7, '2026-12-01T10:00:00Z', MARKED, { slug: 'dependabot' })], GREEN)).toEqual({
       action: 'review', commentId: null, head: HEAD, ecosystem: 'root-npm', checks: { test: 'success' }, attempt: 'none',
+    });
+  });
+
+  test.each(['COLLABORATOR', 'CONTRIBUTOR', 'NONE'])('a claude-app comment with author_association %s is not the agent state', (association) => {
+    expect(state(`assoc-${association}`, pr(BRANCH), [comment(7, '2026-12-01T10:00:00Z', MARKED, agent, association)], GREEN)).toEqual({
+      action: 'review', commentId: null, head: HEAD, ecosystem: 'root-npm', checks: { test: 'success' }, attempt: 'none',
+    });
+  });
+
+  test('check runs in the API order (newest first): the newest run of a name is its state', () => {
+    const runs = checks([
+      { id: 30, name: 'test', conclusion: 'success' },
+      { id: 10, name: 'test', conclusion: 'failure' },
+    ]);
+    expect(state('newest', pr(BRANCH), [comment(7, '2026-12-01T10:00:00Z', MARKED, agent)], runs)).toEqual({
+      action: 'skip', commentId: 7, head: HEAD, ecosystem: 'root-npm', checks: { test: 'success' }, attempt: 'pr',
     });
   });
 
@@ -89,7 +105,7 @@ describe('state', () => {
 
   test('a check that is still running is pending, and that differs from the success in the marker', () => {
     const out = state('pending', pr(BRANCH), [comment(7, '2026-12-01T10:00:00Z', MARKED, agent)],
-      checks([{ name: 'test', conclusion: null }]));
+      checks([{ id: 2, name: 'test', conclusion: null }]));
     expect(out).toEqual({
       action: 'review', commentId: 7, head: HEAD, ecosystem: 'root-npm', checks: { test: 'pending' }, attempt: 'pr',
     });
@@ -112,7 +128,7 @@ describe('state', () => {
 describe('marker', () => {
   test('prints the marker the agent puts in its comment', () => {
     const out = json(['marker', '--head', HEAD, '--checks-json', file('m-k.json', checks([
-      { name: 'test', conclusion: 'failure' }, { name: 'build', conclusion: null },
+      { id: 1, name: 'test', conclusion: 'failure' }, { id: 2, name: 'build', conclusion: null },
     ])), '--attempt', 'failed']);
     expect(out).toEqual({
       marker: renderMarker({ head: HEAD, checks: { test: 'failure', build: 'pending' }, attempt: 'failed' }),
@@ -121,7 +137,7 @@ describe('marker', () => {
 
   test('accepts the retry attempt', () => {
     const out = json(['marker', '--head', HEAD, '--checks-json', file('m-r.json', checks([
-      { name: 'test', conclusion: 'success' },
+      { id: 1, name: 'test', conclusion: 'success' },
     ])), '--attempt', 'retry']);
     expect(out).toEqual({ marker: renderMarker({ head: HEAD, checks: { test: 'success' }, attempt: 'retry' }) });
   });
@@ -164,6 +180,7 @@ describe('gate-outcome', () => {
     ['not ok\nGATE: FAIL test\n', 'code'],
     ['npm error code ERESOLVE\nGATE: FAIL ci\n', 'code'],
     ['npm error code ENOTFOUND\nGATE: FAIL ci\n', 'infra'],
+    ['npm error code E429\nGATE: FAIL ci\n', 'infra'],
     ['', 'infra'],
   ])('%j is %s', (log, outcome) => {
     expect(json(['gate-outcome', '--log', file('gate.log', log)])).toEqual({ outcome });
@@ -229,6 +246,7 @@ describe('errors', () => {
     ['a PR JSON without head.sha', () => ['state', '--pr-json', file('nosha.json', { head: { ref: 'x' } }), '--comments-json', validComments(), '--checks-json', validChecks()]],
     ['comments that are not a list', () => ['state', '--pr-json', validPr(), '--comments-json', file('notlist.json', {}), '--checks-json', validChecks()]],
     ['check runs without the check_runs list', () => ['state', '--pr-json', validPr(), '--comments-json', validComments(), '--checks-json', file('nocr.json', {})]],
+    ['a check run without a numeric id', () => ['state', '--pr-json', validPr(), '--comments-json', validComments(), '--checks-json', file('noid.json', { check_runs: [{ id: '7', name: 'test', conclusion: 'success' }] })]],
   ])('%s is exit 2 with a message and nothing on stdout', (_name, args) => {
     const res = run(args());
     expect({ status: res.status, stdout: res.stdout }).toEqual({ status: 2, stdout: '' });
