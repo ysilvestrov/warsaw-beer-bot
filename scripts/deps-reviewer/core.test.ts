@@ -51,15 +51,15 @@ describe('renderMarker / parseMarker', () => {
   test('unterminated marker gives null', () => {
     expect(parseMarker(MARKER_PREFIX + '{"head":"a","checks":{},"attempt":"none"}')).toBeNull();
   });
-  test('the first marker wins', () => {
-    const second: Marker = { head: 'def', checks: {}, attempt: 'failed' };
-    expect(parseMarker(renderMarker(marker) + '\n' + renderMarker(second))).toEqual(marker);
+  test('the last marker wins: a marker quoted above the real one cannot forge the state', () => {
+    const last: Marker = { head: 'def', checks: {}, attempt: 'failed' };
+    expect(parseMarker(renderMarker(marker) + '\n' + renderMarker(last))).toEqual(last);
   });
 });
 
 describe('checksState', () => {
   test('null conclusion is pending', () => {
-    expect(checksState([{ name: 'ci', conclusion: null }, { name: 'image', conclusion: 'success' }])).toEqual({
+    expect(checksState([{ id: 1, name: 'ci', conclusion: null }, { id: 2, name: 'image', conclusion: 'success' }])).toEqual({
       ci: 'pending',
       image: 'success',
     });
@@ -67,13 +67,32 @@ describe('checksState', () => {
   test('empty list gives empty object', () => {
     expect(checksState([])).toEqual({});
   });
-  test('duplicate names: the last wins', () => {
+  test('duplicate names in the API order (newest first): the run with the highest id wins', () => {
     expect(
       checksState([
-        { name: 'ci', conclusion: 'failure' },
-        { name: 'ci', conclusion: 'success' },
+        { id: 30, name: 'deploy-hold', conclusion: 'success' },
+        { id: 20, name: 'ci', conclusion: null },
+        { id: 10, name: 'deploy-hold', conclusion: 'failure' },
+        { id: 5, name: 'ci', conclusion: 'failure' },
+      ]),
+    ).toEqual({ 'deploy-hold': 'success', ci: 'pending' });
+  });
+  test('duplicate names in ascending order: the highest id still wins', () => {
+    expect(
+      checksState([
+        { id: 1, name: 'ci', conclusion: 'failure' },
+        { id: 2, name: 'ci', conclusion: 'success' },
       ]),
     ).toEqual({ ci: 'success' });
+  });
+  test('keys keep the order of first appearance', () => {
+    expect(
+      Object.keys(checksState([
+        { id: 3, name: 'b', conclusion: 'success' },
+        { id: 2, name: 'a', conclusion: 'success' },
+        { id: 1, name: 'b', conclusion: 'failure' },
+      ])),
+    ).toEqual(['b', 'a']);
   });
 });
 
@@ -159,6 +178,11 @@ describe('gateOutcome', () => {
     ['npm error code ECONNRESET\nGATE: FAIL ci', 'infra'],
     ['npm error code ECONNREFUSED\nGATE: FAIL ci', 'infra'],
     ['npm error code E503\nGATE: FAIL ci', 'infra'],
+    ['npm error code E403\nGATE: FAIL ci', 'infra'],
+    ['npm error code E429\nGATE: FAIL ci', 'infra'],
+    ['npm error code EHOSTUNREACH\nGATE: FAIL ci', 'infra'],
+    ['npm error errno EHOSTUNREACH\nGATE: FAIL ci', 'infra'],
+    ['npm error code E4030\nGATE: FAIL ci', 'code'],
     ['npm error code E404\nGATE: FAIL ci', 'code'],
     ['npm error code E40\nGATE: FAIL ci', 'code'],
     ['GATE: FAIL ci', 'code'],
