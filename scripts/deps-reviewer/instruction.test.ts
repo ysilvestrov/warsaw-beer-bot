@@ -25,10 +25,11 @@ test('the instruction calls exactly the CLI subcommands, none missing and none e
 
 /**
  * Every CLI call in the instruction, as [subcommand, its --flags in order of appearance]. A call ends at a
- * redirect, a pipe or `&&` (the marker line goes on into `jq`); `<true|false>` placeholders have no spaces
+ * redirect, a pipe or `&&` (the marker line goes on into `jq`), not at a backslash-continued line break; `<true|false>` placeholders have no spaces
  * around `|` and `>`, so they do not end it.
  */
-const calls: [string, string[]][] = [...instruction.matchAll(/npm run -s deps-reviewer -- ([a-z-]+)([^\n]*)/g)].map((m) => [
+const joined = instruction.replace(/\\\n/g, ' '); // a backslash-continued line is the same call
+const calls: [string, string[]][] = [...joined.matchAll(/npm run -s deps-reviewer -- ([a-z-]+)([^\n]*)/g)].map((m) => [
   m[1],
   [...m[2].split(/\s(?:>|\||&&)\s/)[0].matchAll(/(?:^|\s)(--[a-z][a-z-]*)/g)].map((f) => f[1]),
 ]);

@@ -97,6 +97,10 @@ function checksFrom(path: string): Record<string, string> {
   const json = readJson(path);
   const runs = isObject(json) ? json.check_runs : undefined;
   if (!Array.isArray(runs)) throw new UsageError(`${path} has no check_runs list`);
+  const total = isObject(json) ? json.total_count : undefined;
+  if (typeof total === 'number' && total !== runs.length) {
+    throw new UsageError(`${path} lists ${runs.length} of ${total} check runs: the snapshot is incomplete`);
+  }
   const list = runs.map((r) => {
     const ok = isObject(r) && typeof r.id === 'number' && typeof r.name === 'string'
       && (r.conclusion === null || typeof r.conclusion === 'string');
@@ -173,6 +177,7 @@ function reconcileCommand(flags: Map<string, string>): unknown {
     if (!isObject(s) || (s.state !== 'open' && s.state !== 'closed') || typeof s.merged !== 'boolean') {
       throw new UsageError(`${sourcePath} has no state (open|closed) and merged (boolean)`);
     }
+    if (s.number !== source) throw new UsageError(`${sourcePath} is not pull request ${source}`);
     actions.push({ pr: p.number, source, action: reconcile({ state: s.state, merged: s.merged }) });
   }
   return { actions };
@@ -228,5 +233,6 @@ function main(argv: string[]): number {
 }
 
 if (require.main === module) {
-  process.exit(main(process.argv.slice(2)));
+  // exitCode, not exit(): exit() can cut a stdout write to a pipe that is still pending.
+  process.exitCode = main(process.argv.slice(2));
 }

@@ -216,6 +216,15 @@ describe('reconcile', () => {
     expect(json(['reconcile', '--agent-prs-json', file('agent-b.json', []), '--source-json-dir', sources])).toEqual({ actions: [] });
   });
 
+  test('a source file that holds another pull request is exit 2', () => {
+    const sources = join(dir, 'src-d');
+    mkdirSync(sources);
+    file('src-d/1111.json', { number: 1112, state: 'closed', merged: true });
+    const res = run(['reconcile', '--agent-prs-json', file('agent-d.json', [open(2001, 'claude/deps-1111')]), '--source-json-dir', sources]);
+    expect({ status: res.status, stdout: res.stdout }).toEqual({ status: 2, stdout: '' });
+    expect(res.stderr).toContain('is not pull request 1111');
+  });
+
   test('a fix branch whose source file is missing is exit 2', () => {
     const sources = join(dir, 'src-c');
     mkdirSync(sources);
@@ -246,6 +255,7 @@ describe('errors', () => {
     ['a PR JSON without head.sha', () => ['state', '--pr-json', file('nosha.json', { head: { ref: 'x' } }), '--comments-json', validComments(), '--checks-json', validChecks()]],
     ['comments that are not a list', () => ['state', '--pr-json', validPr(), '--comments-json', file('notlist.json', {}), '--checks-json', validChecks()]],
     ['check runs without the check_runs list', () => ['state', '--pr-json', validPr(), '--comments-json', validComments(), '--checks-json', file('nocr.json', {})]],
+    ['check runs fewer than total_count', () => ['state', '--pr-json', validPr(), '--comments-json', validComments(), '--checks-json', file('partial.json', { total_count: 2, check_runs: [{ id: 7, name: 'ci', conclusion: 'success' }] })]],
     ['a check run without a numeric id', () => ['state', '--pr-json', validPr(), '--comments-json', validComments(), '--checks-json', file('noid.json', { check_runs: [{ id: '7', name: 'test', conclusion: 'success' }] })]],
   ])('%s is exit 2 with a message and nothing on stdout', (_name, args) => {
     const res = run(args());
