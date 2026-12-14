@@ -39,6 +39,9 @@ const COMMANDS: Record<string, string[]> = {
   reconcile: ['--agent-prs-json', '--source-json-dir'],
 };
 
+/** The subcommands this CLI accepts; docs/agent/deps-reviewer.md must call exactly these. */
+export const SUBCOMMANDS: readonly string[] = Object.keys(COMMANDS);
+
 const FLAG_LIKE = /^--[A-Za-z][A-Za-z0-9-]*$/;
 
 /** Strict, order-independent flags: every flag of the command is required, none repeats, none is unknown. */
@@ -172,7 +175,7 @@ function reconcileCommand(flags: Map<string, string>): unknown {
 function runCommand(argv: string[]): unknown {
   const [command, ...rest] = argv;
   if (command === undefined) throw new UsageError('missing command');
-  if (!Object.hasOwn(COMMANDS, command)) throw new UsageError(`unknown command: ${JSON.stringify(command)}`);
+  if (!SUBCOMMANDS.includes(command)) throw new UsageError(`unknown command: ${JSON.stringify(command)}`);
   const flags = readFlags(command, rest);
   const flag = (name: string): string => flags.get(name)!;
   switch (command) {
