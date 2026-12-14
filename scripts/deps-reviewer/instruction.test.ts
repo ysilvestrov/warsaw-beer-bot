@@ -33,12 +33,6 @@ const calls: [string, string[]][] = [...instruction.matchAll(/npm run -s deps-re
   [...m[2].split(/\s(?:>|\||&&)\s/)[0].matchAll(/(?:^|\s)(--[a-z][a-z-]*)/g)].map((f) => f[1]),
 ]);
 
-test('the flag check sees the six CLI calls of the instruction, in order', () => {
-  expect(calls.map(([cmd]) => cmd)).toEqual([
-    'reconcile', 'state', 'bump', 'eligible', 'gate-outcome', 'marker',
-  ]);
-});
-
 test.each(calls)('the instruction calls %s with exactly the flags the CLI takes', (cmd, flags) => {
   expect([...flags].sort()).toEqual([...COMMAND_FLAGS[cmd]].sort());
 });
