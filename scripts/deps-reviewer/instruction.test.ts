@@ -65,3 +65,10 @@ test.each([
 test('the instruction never names the data-agent secret: the environment has none', () => {
   expect(instruction).not.toContain('DATA_AGENT');
 });
+
+test('the instruction reads changelogs only from sources the cloud session can reach (spec premise 9, probe П6)', () => {
+  expect(instruction).not.toMatch(/gh api [^\n]*repos\/<o>\/<r>/);
+  expect(instruction).not.toContain('releases?per_page');
+  expect(instruction).toContain('https://raw.githubusercontent.com/<o>/<r>/HEAD/CHANGELOG.md');
+  expect(instruction).toContain('npm pack "<пакет>@<b>"');
+});
