@@ -1051,3 +1051,12 @@ test('neither the stop rule nor the refusal table applies to the run mark', () =
   expect(instruction).toContain('немає в таблиці розділу 12 (крім кроку 4а розділу 2: його код не зупиняє ніколи)');
   expect(instruction).toContain('`run-start`\n(розділ 2, крок 4а) цій таблиці не підкоряється зовсім: будь-який його код — прогін триває.');
 });
+
+test('AGY marks its run via MCP tool run_start in step 4a without stopping on failure', () => {
+  const step4a = instruction.indexOf('4а. **Відмітка прогону**');
+  const step5 = instruction.indexOf('5. **GitHub — лише `gh api`');
+  const section4a = instruction.slice(step4a, step5);
+  expect(section4a).toContain('**AGY:** виклич MCP-інструмент `run_start`');
+  expect(section4a).toContain('Будь-який код — і 0, і\n   ненульовий — прогін триває');
+  expect(instruction).toContain('(для AGY — MCP-інструмент `run_start`)');
+});
