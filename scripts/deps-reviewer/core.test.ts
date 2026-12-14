@@ -1,0 +1,226 @@
+import { describe, expect, test } from 'vitest';
+import {
+  MARKER_PREFIX,
+  bumpKind,
+  checksState,
+  ecosystemOf,
+  fixBranch,
+  fixEligible,
+  gateOutcome,
+  needsReview,
+  parseFixBranch,
+  parseMarker,
+  reconcile,
+  renderMarker,
+  type Marker,
+} from './core';
+
+const marker: Marker = { head: 'abc1234', checks: { ci: 'success', review: 'pending' }, attempt: 'none' };
+
+describe('renderMarker / parseMarker', () => {
+  test('round trip through surrounding text', () => {
+    expect(parseMarker('x\n' + renderMarker(marker) + '\ny')).toEqual(marker);
+  });
+  test('rendered marker starts with the prefix and ends with the closer', () => {
+    const s = renderMarker(marker);
+    expect(s.startsWith(MARKER_PREFIX)).toBe(true);
+    expect(s.endsWith(' -->')).toBe(true);
+  });
+  test('no marker gives null', () => {
+    expect(parseMarker('без маркера')).toBeNull();
+  });
+  test('empty body gives null', () => {
+    expect(parseMarker('')).toBeNull();
+  });
+  test('wrong field type gives null', () => {
+    expect(parseMarker(MARKER_PREFIX + '{"head":1} -->')).toBeNull();
+  });
+  test('unknown attempt gives null', () => {
+    expect(parseMarker(MARKER_PREFIX + '{"head":"a","checks":{},"attempt":"maybe"} -->')).toBeNull();
+  });
+  test('broken JSON gives null', () => {
+    expect(parseMarker(MARKER_PREFIX + '{"head": -->')).toBeNull();
+  });
+  test('non-string check value gives null', () => {
+    expect(parseMarker(MARKER_PREFIX + '{"head":"a","checks":{"ci":1},"attempt":"none"} -->')).toBeNull();
+  });
+  test('unterminated marker gives null', () => {
+    expect(parseMarker(MARKER_PREFIX + '{"head":"a","checks":{},"attempt":"none"}')).toBeNull();
+  });
+  test('the first marker wins', () => {
+    const second: Marker = { head: 'def', checks: {}, attempt: 'failed' };
+    expect(parseMarker(renderMarker(marker) + '\n' + renderMarker(second))).toEqual(marker);
+  });
+});
+
+describe('checksState', () => {
+  test('null conclusion is pending', () => {
+    expect(checksState([{ name: 'ci', conclusion: null }, { name: 'image', conclusion: 'success' }])).toEqual({
+      ci: 'pending',
+      image: 'success',
+    });
+  });
+  test('empty list gives empty object', () => {
+    expect(checksState([])).toEqual({});
+  });
+  test('duplicate names: the last wins', () => {
+    expect(
+      checksState([
+        { name: 'ci', conclusion: 'failure' },
+        { name: 'ci', conclusion: 'success' },
+      ]),
+    ).toEqual({ ci: 'success' });
+  });
+});
+
+describe('needsReview', () => {
+  test('no previous marker', () => {
+    expect(needsReview(null, 'abc1234', { ci: 'success', review: 'pending' })).toBe(true);
+  });
+  test('same head and checks', () => {
+    expect(needsReview(marker, 'abc1234', { review: 'pending', ci: 'success' })).toBe(false);
+  });
+  test('different head', () => {
+    expect(needsReview(marker, 'zzz', marker.checks)).toBe(true);
+  });
+  test('pending turned into success on the same head', () => {
+    const prev: Marker = { head: 'h', checks: { ci: 'pending' }, attempt: 'none' };
+    expect(needsReview(prev, 'h', { ci: 'success' })).toBe(true);
+  });
+  test('a new check appeared', () => {
+    const prev: Marker = { head: 'h', checks: { ci: 'success' }, attempt: 'none' };
+    expect(needsReview(prev, 'h', { ci: 'success', image: 'pending' })).toBe(true);
+  });
+  test('a check disappeared', () => {
+    const prev: Marker = { head: 'h', checks: { ci: 'success', image: 'success' }, attempt: 'none' };
+    expect(needsReview(prev, 'h', { ci: 'success' })).toBe(true);
+  });
+  test('empty checks on both sides', () => {
+    const prev: Marker = { head: 'h', checks: {}, attempt: 'none' };
+    expect(needsReview(prev, 'h', {})).toBe(false);
+  });
+});
+
+describe('ecosystemOf', () => {
+  test.each([
+    ['dependabot/npm_and_yarn/root-prod-05e1ef5649', 'root-npm'],
+    ['dependabot/npm_and_yarn/extension/extension-dev-0123abcd', 'extension-npm'],
+    ['dependabot/docker/node-24', 'docker'],
+    ['dependabot/github_actions/actions/checkout-5', 'github-actions'],
+    ['dependabot/pip/requests-2', 'unknown'],
+    ['claude/deps-1', 'unknown'],
+    ['', 'unknown'],
+  ])('%s -> %s', (ref, expected) => {
+    expect(ecosystemOf(ref)).toBe(expected);
+  });
+});
+
+describe('bumpKind', () => {
+  test.each([
+    ['3.0.11', '4.6.0', 'major'],
+    ['0.117.1', '0.120.0', 'major'],
+    ['0.0.3', '0.0.4', 'major'],
+    ['8.3.2', '8.3.5', 'patch'],
+    ['18.1.3', '18.2.0', 'minor'],
+    ['v2', 'v4', 'unknown'],
+    ['v1.2.3', 'v1.2.4', 'patch'],
+    ['2.1.0', '3.5.0-rc.1', 'major'],
+    ['1.2.3', '1.2.4+build.7', 'patch'],
+    ['0.1.2', '0.1.3', 'patch'],
+    ['', '1.0.0', 'unknown'],
+    ['1.0.0', 'latest', 'unknown'],
+    ['1.2.3', '1.2.3', 'unknown'],
+  ])('%s -> %s is %s', (from, to, expected) => {
+    expect(bumpKind(from, to)).toBe(expected);
+  });
+});
+
+describe('gateOutcome', () => {
+  test.each([
+    ['some log\nGATE: PASS\n', 'pass'],
+    ['log\nGATE: FAIL test\n', 'code'],
+    ['log\nGATE: FAIL typecheck\n', 'code'],
+    ['log\nGATE: FAIL build\n', 'code'],
+    ['GATE: FAIL preflight\n', 'infra'],
+    ['', 'infra'],
+    ['   \n\n', 'infra'],
+    ['npm error code ERESOLVE\nconflict\nGATE: FAIL ci', 'code'],
+    ['npm error code ENOTFOUND\nGATE: FAIL ci', 'infra'],
+    ['npm error code EAI_AGAIN\nGATE: FAIL ci', 'infra'],
+    ['npm error code ETIMEDOUT\nGATE: FAIL ci', 'infra'],
+    ['npm error code ECONNRESET\nGATE: FAIL ci', 'infra'],
+    ['npm error code ECONNREFUSED\nGATE: FAIL ci', 'infra'],
+    ['npm error code E503\nGATE: FAIL ci', 'infra'],
+    ['npm error code E404\nGATE: FAIL ci', 'infra'],
+    ['npm error code E40\nGATE: FAIL ci', 'code'],
+    ['GATE: FAIL ci', 'code'],
+    ['GATE: PASS\nщось після', 'infra'],
+    ['GATE: FAIL unknown-stage', 'infra'],
+  ])('%j is %s', (stdout, expected) => {
+    expect(gateOutcome(stdout)).toBe(expected);
+  });
+});
+
+describe('fixEligible', () => {
+  const base = {
+    ecosystem: 'root-npm' as const,
+    kinds: ['minor' as const, 'major' as const],
+    ciFailed: true,
+    breakingHitsOurCode: false,
+    attempt: 'none' as const,
+  };
+  test('eligible case', () => {
+    expect(fixEligible(base)).toBe(true);
+  });
+  test('breaking change hitting our code is enough without CI failure', () => {
+    expect(fixEligible({ ...base, ciFailed: false, breakingHitsOurCode: true })).toBe(true);
+  });
+  test('extension ecosystem is comment-only', () => {
+    expect(fixEligible({ ...base, ecosystem: 'extension-npm' })).toBe(false);
+  });
+  test('docker is comment-only', () => {
+    expect(fixEligible({ ...base, ecosystem: 'docker' })).toBe(false);
+  });
+  test('no major bump', () => {
+    expect(fixEligible({ ...base, kinds: ['minor', 'patch'] })).toBe(false);
+  });
+  test('empty kinds', () => {
+    expect(fixEligible({ ...base, kinds: [] })).toBe(false);
+  });
+  test('neither CI failure nor breaking hit', () => {
+    expect(fixEligible({ ...base, ciFailed: false, breakingHitsOurCode: false })).toBe(false);
+  });
+  test('previous attempt failed', () => {
+    expect(fixEligible({ ...base, attempt: 'failed' })).toBe(false);
+  });
+  test('fix PR already exists', () => {
+    expect(fixEligible({ ...base, attempt: 'pr' })).toBe(false);
+  });
+});
+
+describe('fix branch', () => {
+  test('fixBranch', () => {
+    expect(fixBranch(1111)).toBe('claude/deps-1111');
+  });
+  test('parseFixBranch accepts the form', () => {
+    expect(parseFixBranch('claude/deps-1111')).toBe(1111);
+  });
+  test.each(['claude/deps-0', 'claude/deps-12a', 'claude/issue-5-x', 'claude/deps-', 'xclaude/deps-5', 'claude/deps-05'])(
+    'parseFixBranch(%s) is null',
+    (ref) => {
+      expect(parseFixBranch(ref)).toBeNull();
+    },
+  );
+});
+
+describe('reconcile', () => {
+  test('open source keeps', () => {
+    expect(reconcile({ state: 'open', merged: false })).toBe('keep');
+  });
+  test('merged source closes as merged', () => {
+    expect(reconcile({ state: 'closed', merged: true })).toBe('close-merged');
+  });
+  test('closed unmerged source closes as superseded', () => {
+    expect(reconcile({ state: 'closed', merged: false })).toBe('close-superseded');
+  });
+});
