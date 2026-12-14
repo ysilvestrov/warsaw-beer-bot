@@ -1,0 +1,41 @@
+name: probe-update-branch
+# THROWAWAY spike for dependabot-qualify link 2. Never merge. PR is closed after the probe.
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  read:
+    if: github.head_ref == 'spike/probe-update-branch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -u
+          echo "state=$(gh pr view "$PR" --json mergeStateStatus --jq .mergeStateStatus)"
+          if gh pr update-branch "$PR"; then echo "RESULT read: update-branch OK"; else echo "RESULT read: update-branch FAILED"; fi
+          echo "head after=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)"
+  write:
+    needs: read
+    if: github.head_ref == 'spike/probe-update-branch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -u
+          state=$(gh pr view "$PR" --json mergeStateStatus --jq .mergeStateStatus)
+          echo "state=$state"
+
+          if gh pr update-branch "$PR"; then echo "RESULT write: update-branch OK"; else echo "RESULT write: update-branch FAILED"; fi
+          echo "head after=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)"
