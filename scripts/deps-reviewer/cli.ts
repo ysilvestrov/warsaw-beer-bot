@@ -31,7 +31,8 @@ const ECOSYSTEMS: readonly string[] = ['root-npm', 'extension-npm', 'docker', 'g
 /** A violation of the command line or of an input file; its message is printed before the usage text. */
 class UsageError extends Error {}
 
-const COMMANDS: Record<string, string[]> = {
+/** Each subcommand's flags, all required; docs/agent/deps-reviewer.md must pass exactly these. */
+export const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   state: ['--pr-json', '--comments-json', '--checks-json'],
   marker: ['--head', '--checks-json', '--attempt'],
   bump: ['--from', '--to'],
@@ -41,13 +42,13 @@ const COMMANDS: Record<string, string[]> = {
 };
 
 /** The subcommands this CLI accepts; docs/agent/deps-reviewer.md must call exactly these. */
-export const SUBCOMMANDS: readonly string[] = Object.keys(COMMANDS);
+export const SUBCOMMANDS: readonly string[] = Object.keys(COMMAND_FLAGS);
 
 const FLAG_LIKE = /^--[A-Za-z][A-Za-z0-9-]*$/;
 
 /** Strict, order-independent flags: every flag of the command is required, none repeats, none is unknown. */
 function readFlags(command: string, rest: string[]): Map<string, string> {
-  const allowed = COMMANDS[command];
+  const allowed = COMMAND_FLAGS[command];
   const flags = new Map<string, string>();
   for (let i = 0; i < rest.length; i += 2) {
     const name = rest[i];
