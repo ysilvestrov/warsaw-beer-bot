@@ -15,7 +15,7 @@ const USAGE = [
   'stdout is exactly one JSON line; use "npm run -s" so npm prints nothing of its own',
   'usage:',
   '  npm run -s deps-reviewer -- state --pr-json <f> --comments-json <f> --checks-json <f>',
-  '  npm run -s deps-reviewer -- marker --head <sha> --checks-json <f> --attempt <none|pr|failed>',
+  '  npm run -s deps-reviewer -- marker --head <sha> --checks-json <f> --attempt <none|pr|failed|retry>',
   '  npm run -s deps-reviewer -- bump --from <version> --to <version>',
   '  npm run -s deps-reviewer -- eligible --ecosystem <e> --kinds <k,k> --ci-failed <true|false> --breaking <true|false> --attempt <a>',
   '  npm run -s deps-reviewer -- gate-outcome --log <file>',
@@ -23,7 +23,7 @@ const USAGE = [
 ].join('\n');
 
 const AGENT_SLUG = 'claude';
-const ATTEMPTS: readonly string[] = ['none', 'pr', 'failed'];
+const ATTEMPTS: readonly string[] = ['none', 'pr', 'failed', 'retry'];
 const KINDS: readonly string[] = ['major', 'minor', 'patch', 'unknown'];
 const ECOSYSTEMS: readonly string[] = ['root-npm', 'extension-npm', 'docker', 'github-actions', 'unknown'];
 
