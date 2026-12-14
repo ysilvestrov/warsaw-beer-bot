@@ -23,6 +23,7 @@ const USAGE = [
 ].join('\n');
 
 const AGENT_SLUG = 'claude';
+const AGENT_ASSOCIATION = 'OWNER';
 const ATTEMPTS: readonly string[] = ['none', 'pr', 'failed', 'retry'];
 const KINDS: readonly string[] = ['major', 'minor', 'patch', 'unknown'];
 const ECOSYSTEMS: readonly string[] = ['root-npm', 'extension-npm', 'docker', 'github-actions', 'unknown'];
@@ -96,17 +97,21 @@ function checksFrom(path: string): Record<string, string> {
   const runs = isObject(json) ? json.check_runs : undefined;
   if (!Array.isArray(runs)) throw new UsageError(`${path} has no check_runs list`);
   const list = runs.map((r) => {
-    const ok = isObject(r) && typeof r.name === 'string' && (r.conclusion === null || typeof r.conclusion === 'string');
-    if (!ok) throw new UsageError(`${path} has a check run without a name or a conclusion`);
-    const run = r as { name: string; conclusion: string | null };
-    return { name: run.name, conclusion: run.conclusion };
+    const ok = isObject(r) && typeof r.id === 'number' && typeof r.name === 'string'
+      && (r.conclusion === null || typeof r.conclusion === 'string');
+    if (!ok) throw new UsageError(`${path} has a check run without a numeric id, a name or a conclusion`);
+    const run = r as { id: number; name: string; conclusion: string | null };
+    return { id: run.id, name: run.name, conclusion: run.conclusion };
   });
   return checksState(list);
 }
 
 type Comment = { id: number; createdAt: number; marker: Marker };
 
-/** The agent's own comments carrying a readable marker: made by the `claude` app, not merely quoting one. */
+/**
+ * The agent's own comments carrying a readable marker: made by the `claude` app on the owner's account
+ * (`author_association` OWNER), not merely quoting one.
+ */
 function agentComments(path: string): Comment[] {
   const json = readJson(path);
   if (!Array.isArray(json)) throw new UsageError(`${path} is not a list of comments`);
@@ -117,7 +122,7 @@ function agentComments(path: string): Comment[] {
     }
     const app = c.performed_via_github_app;
     const slug = isObject(app) ? app.slug : undefined;
-    if (slug !== AGENT_SLUG || !c.body.includes(MARKER_PREFIX)) continue;
+    if (slug !== AGENT_SLUG || c.author_association !== AGENT_ASSOCIATION || !c.body.includes(MARKER_PREFIX)) continue;
     const marker = parseMarker(c.body);
     const createdAt = Date.parse(c.created_at);
     if (marker === null) continue;
