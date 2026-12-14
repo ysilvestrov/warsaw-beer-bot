@@ -1,7 +1,10 @@
 # Рев'ю й підготовка PR від Dependabot агентом
 
 Дата: 2026-12-14
-Статус: чекає на затвердження
+Статус: затверджено 2026-12-14 (мердж #1115); поправка 1 чекає на затвердження (мердж її PR).
+Поправка 1 (2026-12-14): засновок 9 спростовано першим прогоном і пробою П6 — з хмари чужі
+репозиторії GitHub недоступні ні через `gh api`, ні через `api.github.com`; джерело «GitHub Releases»
+замінено на `CHANGELOG.md` з raw.githubusercontent.com і з npm-пакета нової версії.
 Spec-review: codex/gpt-6.1-sol @ 0240d90 (author: claude) — 4 findings: 4 fixed, 0 rejected
 
 ## Для власника
@@ -42,9 +45,12 @@ Spec-review: codex/gpt-6.1-sol @ 0240d90 (author: claude) — 4 findings: 4 fixe
    коментарі; `gh pr`/`gh issue` — 403. `[проба]` П4 (П5/П18 спеки triage-fixer)
 8. Dependabot перестає вести PR, у який хтось пушив («as long as you don't alter it yourself»);
    після мерджу заміни він сам закриває свій PR. `[проба]` П2, П1
-9. Мережа Limited з типовим allowlist пускає npm-реєстр і GitHub API — цього досить для `npm ci` і
-   пошуку чейнджлогів. `[виведення]` з того, що `npm ci` і `gh api` вже працюють у `wbb-agent`;
-   сторінки чейнджлогів поза GitHub можуть бути недоступні — тоді агент так і пише.
+9. Мережа Limited з типовим allowlist пускає npm-реєстр (`npm ci`, `npm view`, `npm pack`) і
+   raw.githubusercontent.com; GitHub API — лише для нашого репозиторію: релізи й вміст **чужих**
+   репозиторіїв (`gh api`, `api.github.com`, `github.com/…/releases.atom`) повертають 403. Тож
+   чейнджлог — це тіло PR, `CHANGELOG.md` репозиторію пакета чи `CHANGELOG.md` у самому npm-пакеті;
+   пакет, що веде історію лише в GitHub Releases (як `undici`), має чейнджлог лише з тіла PR, яке
+   Dependabot обрізає. `[проба]` П6 (поправка 1; первісне `[виведення]` спростовано першим прогоном).
 
 **Ключові рішення.**
 - **Виконавець — хмарна рутина** (як triage-fixer). Відкинуто: workflow у GitHub Actions з Claude —
@@ -109,8 +115,9 @@ Dependabot (пн ~08:35 UTC) ──▶ PR dependabot/*  ──▶ ci, qualify (�
    (перезапуск перевірки на тому ж SHA змінює висновок — коментар переписується).
 2. **Що змінилося.** Для кожного пакета з тіла PR (або diff `package.json`): стара → нова версія,
    тип (патч/мінор/мажор), тип залежності (prod/dev, root/extension/docker/actions). Чейнджлог:
-   тіло PR → GitHub Releases репозиторію пакета (`gh api repos/<o>/<r>/releases`) → `CHANGELOG.md`
-   у репозиторії → «чейнджлог не знайдено» (ніколи не вигадується). Коротко: ламкі зміни,
+   тіло PR → `CHANGELOG.md` репозиторію пакета з raw.githubusercontent.com → `CHANGELOG.md` у
+   npm-пакеті нової версії (`npm pack`, читається з архіву, не розпаковується) → «чейнджлог не
+   знайдено» (ніколи не вигадується). GitHub Releases недоступні (засновок 9, П6). Коротко: ламкі зміни,
    депрекації, що стосуються нашого використання (агент перевіряє `grep`-ом, чи ми це API
    використовуємо).
 3. **CI.** Стан check-runs на голові PR, з SHA. Якщо перевірки ще біжать — так і пише; наступний
@@ -185,6 +192,14 @@ qualify не міняються, PR агента qualify не проходить
 - **П5. Чи працював ланцюжок update-branch → автомерж (14.12).** `gh pr list --state all --label
   automerge` → лише #1015. Таймлайн: `head_ref_force_pushed` від `dependabot[bot]` 19:33, потім від
   `ysilvestrov` 19:46, `merged` від `ysilvestrov` 19:56 — рух вперед зробив власник, не крон.
+- **П6. Що з чейнджлогів досяжно з `wbb-deps` (14.12, поправка 1).** Перший прогін рутини: `gh api
+  repos/anthropics/anthropic-sdk-typescript/releases` → 403 «GitHub access to this repository is not
+  enabled for this session». Окрема разова рутина в тому ж середовищі: `curl` без токена до
+  `api.github.com/…/releases` і `…/contents/CHANGELOG.md` → 403 (те саме повідомлення, без
+  `x-ratelimit-*`: відповідає проксі сесії, не GitHub); `github.com/…/releases.atom` → 403
+  «sessions are bound to their configured repositories»; `gh api` без токена → немає автентифікації;
+  `raw.githubusercontent.com/anthropics/anthropic-sdk-typescript/main/CHANGELOG.md` → 200;
+  `registry.npmjs.org/@anthropic-ai%2Fsdk` → 200 (реєстр у `no_proxy`).
 
 ## 3. Заявка → доказ
 
