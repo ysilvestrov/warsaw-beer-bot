@@ -389,6 +389,47 @@ test('a spaced three-part date is not a PolishHops fraction', () => {
     candidate: { name: 'IPA', brewery: 'PolishHops' },
   })).toBe('different');
 });
+
+test('#1088 cross-side confirmation pairs bare 3/20 with EXP 3/20 symmetrically', () => {
+  const shop = { name: 'Hazy Polish IPA Amora Preta & 3/20 14°', brewery: 'RECRAFT Brewery' };
+  const untappd = { name: 'Polish Hazy IPA: Amora Preta & Exp 3/20', brewery: 'ReCraft' };
+  expect(digitIdentity(readNameDigits(shop.name), readNameDigits(untappd.name), {
+    input: shop,
+    candidate: untappd,
+  })).toBe('same');
+  expect(digitIdentity(readNameDigits(untappd.name), readNameDigits(shop.name), {
+    input: untappd,
+    candidate: shop,
+  })).toBe('same');
+  expect(digitIdentity(readNameDigits('IPA EXP 3/20'), readNameDigits('IPA 3/20'), {
+    input: { name: 'IPA EXP 3/20', brewery: 'ReCraft' },
+    candidate: { name: 'IPA 3/20', brewery: 'ReCraft' },
+  })).toBe('same');
+  expect(readNameDigits(shop.name)).toEqual({
+    numbers: ['20', '3'],
+    soft: [],
+    grades: ['14'],
+    versions: [],
+    years: [],
+    hasLetters: true,
+  });
+});
+
+test.each<[string, string, DigitIdentity]>([
+  ['IPA 3/20', 'IPA', 'different'],
+  ['IPA 3/20', 'IPA EXP 2/20', 'different'],
+  ['IPA (kegged 3/20)', 'IPA EXP 3/20', 'different'],
+  ['IPA #3/20', 'IPA EXP 3/20', 'different'],
+  ['IPA series 3/20', 'IPA EXP 3/20', 'different'],
+  ['IPA 3/20/2026', 'IPA EXP 3/20', 'different'],
+  ['IPA 2026 / 3/20', 'IPA EXP 3/20', 'different'],
+  ['Free IPA PŁ167 x 3/20 x 2/2', 'Free IPA PŁ167 x EXP 3/20', 'different'],
+])('#1088 negative boundary %s / %s → %s', (a, b, expected) => {
+  expect(digitIdentity(readNameDigits(a), readNameDigits(b), {
+    input: { name: a, brewery: 'ReCraft' },
+    candidate: { name: b, brewery: 'ReCraft' },
+  })).toBe(expected);
+});
 });
 
 describe('#664 brewery number spans', () => {
