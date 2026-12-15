@@ -220,7 +220,12 @@ function findBrandNumberSpans(name: string, context?: DigitIdentityContext): Spa
   return spans;
 }
 
-function findHopSpans(name: string, context?: DigitIdentityContext, side?: Side): CodeSpan[] {
+function findHopSpans(
+  name: string,
+  context?: DigitIdentityContext,
+  side?: Side,
+  peerConfirmedPolish?: ReadonlySet<string>,
+): CodeSpan[] {
   // A blocker keeps stripped ABV/grades from joining a prefix to unrelated digits.
   const scan = maskSpans(name, findNoiseSpans(name), '#');
   const spans: CodeSpan[] = [];
@@ -240,7 +245,8 @@ function findHopSpans(name: string, context?: DigitIdentityContext, side?: Side)
       || FRACTION_MARKER.test(scan.slice(0, span.start))) continue;
     const code: CodeSpan = { ...span, kind: 'hop', id: `PolishHops:${fraction}` };
     if (/^EXP/i.test(match[0]) || hasPolishHopsLabel(localRegion(scan, span))
-      || (context && side && hasPolishHopsLabel(context[side].brewery ?? ''))) spans.push(code);
+      || (context && side && hasPolishHopsLabel(context[side].brewery ?? ''))
+      || peerConfirmedPolish?.has(fraction)) spans.push(code);
     else pending.push(code);
   }
   // Only an explicit connector chain can transfer a code claim to an unlabelled fraction.
@@ -286,9 +292,17 @@ function findSeriesCodeSpans(name: string, context?: DigitIdentityContext): Code
   return spans;
 }
 
-function readProfile(name: string, context?: DigitIdentityContext, side?: Side): NameDigits {
+function readProfile(
+  name: string,
+  context?: DigitIdentityContext,
+  side?: Side,
+  peerConfirmedPolish?: ReadonlySet<string>,
+): NameDigits {
   const branded = maskSpans(name, findBrandNumberSpans(name, context));
-  const spans = [...findHopSpans(branded, context, side), ...findSeriesCodeSpans(branded, context)];
+  const spans = [
+    ...findHopSpans(branded, context, side, peerConfirmedPolish),
+    ...findSeriesCodeSpans(branded, context),
+  ];
   const masked = maskSpans(branded, spans);
   const ordinary = readOrdinaryNameDigits(masked);
   ordinary.hasLetters = readOrdinaryNameDigits(name).hasLetters;
@@ -391,14 +405,30 @@ export function czechGradesContradict(
  * input names another beer (`Funky Monkey #2` is not `Funky Monkey`). Measured on 815 search-linked rows and the live
  * tap links (spec 2026-09-16-636, «Асиметрія ролей»).
  */
+function confirmedPolishFractions(digits: NameDigits): ReadonlySet<string> {
+  const fractions = new Set<string>();
+  for (const hop of digits.hops ?? []) {
+    if (hop.startsWith('PolishHops:')) fractions.add(hop.slice('PolishHops:'.length));
+  }
+  return fractions;
+}
+
 export function digitIdentity(
   input: NameDigits,
   candidate: NameDigits,
   context?: DigitIdentityContext,
 ): DigitIdentity {
   if (context) {
-    input = readProfile(context.input.name, context, 'input');
-    candidate = readProfile(context.candidate.name, context, 'candidate');
+    const firstInput = readProfile(context.input.name, context, 'input');
+    const firstCandidate = readProfile(context.candidate.name, context, 'candidate');
+    const candidatePolish = confirmedPolishFractions(firstCandidate);
+    const inputPolish = confirmedPolishFractions(firstInput);
+    input = candidatePolish.size > 0
+      ? readProfile(context.input.name, context, 'input', candidatePolish)
+      : firstInput;
+    candidate = inputPolish.size > 0
+      ? readProfile(context.candidate.name, context, 'candidate', inputPolish)
+      : firstCandidate;
   }
   if (differentNonEmptySets(input.hops ?? [], candidate.hops ?? [])) return 'different';
   if (differentNonEmptySets(input.tapCodes ?? [], candidate.tapCodes ?? [])) return 'different';
