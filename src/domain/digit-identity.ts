@@ -133,7 +133,7 @@ const PREFIX_HOP = /(?<![\p{L}\p{N}])(HBC|BRU|NZH|YCR|PŁ|CF)[\s-]*(\d+)(?![\p{L
 const IDAHO_HOP = /(?<![\p{L}\p{N}])Idaho\s*7(?![\p{L}\p{N}])/giu;
 const FRACTION_HOP = /(?<![\p{L}\p{N}])(?:EXP\s*)?(\d+)\s*\/\s*(\d+)(?![\p{L}\p{N}])/giu;
 const POLISH_FRACTIONS = new Set(['2/20', '3/20', '5/39']);
-const FRACTION_MARKER = /(?:#|\b(?:no|nr|batch|series|kegged|bottled|released|date)\.?)\s*$/i;
+const FRACTION_MARKER = /(?:#|\b(?:no|nr|vol|batch|edition|part|series|kegged|bottled|released|date)\b\.?)(?:\s*[:\-])?(?:\s+on)?\s*$/i;
 const TAP_CODE = /(?<![\p{L}\p{N}])TAP[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
 const LAB_CODE = /(?<![\p{L}\p{N}])LAB[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
 const EL_CODE = /(?<![\p{L}\p{N}])EL[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
@@ -237,17 +237,25 @@ function findHopSpans(
     const span = { start: match.index, end: match.index + match[0].length };
     if (completeCode(name, span)) spans.push({ ...span, kind: 'hop', id: 'Idaho:7' });
   }
+  const remainingPeer = peerConfirmedPolish ? new Set(peerConfirmedPolish) : undefined;
   const pending: CodeSpan[] = [];
   for (const match of scan.matchAll(FRACTION_HOP)) {
     const span = { start: match.index, end: match.index + match[0].length };
     const fraction = `${canon(match[1])}/${canon(match[2])}`;
+    const hasYearDash = /(?:^|\D)(?:19|20)\d{2}\s*-\s*$/.test(scan.slice(0, span.start))
+      || /^\s*-\s*(?:19|20)\d{2}(?!\p{N})/u.test(scan.slice(span.end));
     if (!POLISH_FRACTIONS.has(fraction) || !completeCode(name, span)
-      || FRACTION_MARKER.test(scan.slice(0, span.start))) continue;
+      || (!/^EXP/i.test(match[0]) && hasYearDash) || FRACTION_MARKER.test(scan.slice(0, span.start))) continue;
     const code: CodeSpan = { ...span, kind: 'hop', id: `PolishHops:${fraction}` };
     if (/^EXP/i.test(match[0]) || hasPolishHopsLabel(localRegion(scan, span))
-      || (context && side && hasPolishHopsLabel(context[side].brewery ?? ''))
-      || peerConfirmedPolish?.has(fraction)) spans.push(code);
-    else pending.push(code);
+      || (context && side && hasPolishHopsLabel(context[side].brewery ?? ''))) {
+      spans.push(code);
+    } else if (remainingPeer?.has(fraction)) {
+      remainingPeer.delete(fraction);
+      spans.push(code);
+    } else {
+      pending.push(code);
+    }
   }
   // Only an explicit connector chain can transfer a code claim to an unlabelled fraction.
   let added = true;
@@ -423,11 +431,13 @@ export function digitIdentity(
     const firstCandidate = readProfile(context.candidate.name, context, 'candidate');
     const candidatePolish = confirmedPolishFractions(firstCandidate);
     const inputPolish = confirmedPolishFractions(firstInput);
-    input = candidatePolish.size > 0
-      ? readProfile(context.input.name, context, 'input', candidatePolish)
+    const peerForInput = new Set([...candidatePolish].filter((f) => !inputPolish.has(f)));
+    const peerForCandidate = new Set([...inputPolish].filter((f) => !candidatePolish.has(f)));
+    input = peerForInput.size > 0
+      ? readProfile(context.input.name, context, 'input', peerForInput)
       : firstInput;
-    candidate = inputPolish.size > 0
-      ? readProfile(context.candidate.name, context, 'candidate', inputPolish)
+    candidate = peerForCandidate.size > 0
+      ? readProfile(context.candidate.name, context, 'candidate', peerForCandidate)
       : firstCandidate;
   }
   if (differentNonEmptySets(input.hops ?? [], candidate.hops ?? [])) return 'different';
