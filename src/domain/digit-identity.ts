@@ -133,7 +133,7 @@ const PREFIX_HOP = /(?<![\p{L}\p{N}])(HBC|BRU|NZH|YCR|PŁ|CF)[\s-]*(\d+)(?![\p{L
 const IDAHO_HOP = /(?<![\p{L}\p{N}])Idaho\s*7(?![\p{L}\p{N}])/giu;
 const FRACTION_HOP = /(?<![\p{L}\p{N}])(?:EXP\s*)?(\d+)\s*\/\s*(\d+)(?![\p{L}\p{N}])/giu;
 const POLISH_FRACTIONS = new Set(['2/20', '3/20', '5/39']);
-const FRACTION_MARKER = /(?:#|\b(?:no|nr|vol|batch|edition|part|series|kegged|bottled|released|date)\b\.?)(?:\s*[:\-])?(?:\s+on)?\s*$/i;
+const FRACTION_MARKER = /(?:#|\b(?:no|nr|vol|batch|edition|part|series|kegged|bottled|released|date)\b\.?)(?:\s*[:\-]|\s+on(?:\s*[:\-])?)?\s*$/i;
 const TAP_CODE = /(?<![\p{L}\p{N}])TAP[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
 const LAB_CODE = /(?<![\p{L}\p{N}])LAB[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
 const EL_CODE = /(?<![\p{L}\p{N}])EL[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
@@ -224,7 +224,7 @@ function findHopSpans(
   name: string,
   context?: DigitIdentityContext,
   side?: Side,
-  peerConfirmedPolish?: ReadonlySet<string>,
+  peerConfirmedPolish?: ReadonlyMap<string, number>,
 ): CodeSpan[] {
   // A blocker keeps stripped ABV/grades from joining a prefix to unrelated digits.
   const scan = maskSpans(name, findNoiseSpans(name), '#');
@@ -237,21 +237,18 @@ function findHopSpans(
     const span = { start: match.index, end: match.index + match[0].length };
     if (completeCode(name, span)) spans.push({ ...span, kind: 'hop', id: 'Idaho:7' });
   }
-  const remainingPeer = peerConfirmedPolish ? new Set(peerConfirmedPolish) : undefined;
   const pending: CodeSpan[] = [];
   for (const match of scan.matchAll(FRACTION_HOP)) {
     const span = { start: match.index, end: match.index + match[0].length };
     const fraction = `${canon(match[1])}/${canon(match[2])}`;
-    const hasYearDash = /(?:^|\D)(?:19|20)\d{2}\s*-\s*$/.test(scan.slice(0, span.start))
-      || /^\s*-\s*(?:19|20)\d{2}(?!\p{N})/u.test(scan.slice(span.end));
+    const hasYearDash = /(?<![\p{L}\p{N}])(?:19|20)\d{2}[-–]$/u.test(scan.slice(0, span.start))
+      || /^[-–](?:19|20)\d{2}(?![\p{L}\p{N}])/u.test(scan.slice(span.end));
+    // Check FRACTION_MARKER on unmasked `name` so `#`-masked ABV/grade noise (`14°:` -> `###:`) never matches `#`.
     if (!POLISH_FRACTIONS.has(fraction) || !completeCode(name, span)
-      || (!/^EXP/i.test(match[0]) && hasYearDash) || FRACTION_MARKER.test(scan.slice(0, span.start))) continue;
+      || (!/^EXP/i.test(match[0]) && hasYearDash) || FRACTION_MARKER.test(name.slice(0, span.start))) continue;
     const code: CodeSpan = { ...span, kind: 'hop', id: `PolishHops:${fraction}` };
     if (/^EXP/i.test(match[0]) || hasPolishHopsLabel(localRegion(scan, span))
       || (context && side && hasPolishHopsLabel(context[side].brewery ?? ''))) {
-      spans.push(code);
-    } else if (remainingPeer?.has(fraction)) {
-      remainingPeer.delete(fraction);
       spans.push(code);
     } else {
       pending.push(code);
@@ -272,6 +269,17 @@ function findHopSpans(
         spans.push(code);
         pending.splice(i, 1);
         added = true;
+      }
+    }
+  }
+  if (peerConfirmedPolish && peerConfirmedPolish.size > 0) {
+    const remaining = new Map(peerConfirmedPolish);
+    for (const code of pending) {
+      const fraction = code.id.slice('PolishHops:'.length);
+      const left = remaining.get(fraction) ?? 0;
+      if (left > 0) {
+        remaining.set(fraction, left - 1);
+        spans.push(code);
       }
     }
   }
@@ -300,30 +308,48 @@ function findSeriesCodeSpans(name: string, context?: DigitIdentityContext): Code
   return spans;
 }
 
-function readProfile(
+function readProfileWithPolishCounts(
   name: string,
   context?: DigitIdentityContext,
   side?: Side,
-  peerConfirmedPolish?: ReadonlySet<string>,
-): NameDigits {
+  peerConfirmedPolish?: ReadonlyMap<string, number>,
+): { digits: NameDigits; polishCounts: Map<string, number> } {
   const branded = maskSpans(name, findBrandNumberSpans(name, context));
-  const spans = [
-    ...findHopSpans(branded, context, side, peerConfirmedPolish),
-    ...findSeriesCodeSpans(branded, context),
-  ];
+  const hopSpans = findHopSpans(branded, context, side, peerConfirmedPolish);
+  const polishCounts = new Map<string, number>();
+  for (const span of hopSpans) {
+    if (span.id.startsWith('PolishHops:')) {
+      const fraction = span.id.slice('PolishHops:'.length);
+      polishCounts.set(fraction, (polishCounts.get(fraction) ?? 0) + 1);
+    }
+  }
+  const spans = [...hopSpans, ...findSeriesCodeSpans(branded, context)];
   const masked = maskSpans(branded, spans);
   const ordinary = readOrdinaryNameDigits(masked);
   ordinary.hasLetters = readOrdinaryNameDigits(name).hasLetters;
   const romans = [...masked.matchAll(ROMAN)].map((m) => ROMAN_VALUES[m[1].toLowerCase()]).sort();
-  const hops = [...new Set(spans.filter((span) => span.kind === 'hop').map((span) => span.id))].sort();
+  const hops = [...new Set(hopSpans.map((span) => span.id))].sort();
   const tapCodes = [...new Set(spans.filter((span) => span.kind === 'tap').map((span) => span.id))].sort();
   const hardCodes = spans.filter((span) => span.kind === 'hard').map((span) => span.id).sort();
-  return { ...ordinary,
-    ...(hops.length > 0 ? { hops } : {}),
-    ...(tapCodes.length > 0 ? { tapCodes } : {}),
-    ...(hardCodes.length > 0 ? { hardCodes } : {}),
-    ...(romans.length > 0 ? { romans } : {}),
+  return {
+    digits: {
+      ...ordinary,
+      ...(hops.length > 0 ? { hops } : {}),
+      ...(tapCodes.length > 0 ? { tapCodes } : {}),
+      ...(hardCodes.length > 0 ? { hardCodes } : {}),
+      ...(romans.length > 0 ? { romans } : {}),
+    },
+    polishCounts,
   };
+}
+
+function readProfile(
+  name: string,
+  context?: DigitIdentityContext,
+  side?: Side,
+  peerConfirmedPolish?: ReadonlyMap<string, number>,
+): NameDigits {
+  return readProfileWithPolishCounts(name, context, side, peerConfirmedPolish).digits;
 }
 
 export function readNameDigits(name: string): NameDigits {
@@ -413,12 +439,16 @@ export function czechGradesContradict(
  * input names another beer (`Funky Monkey #2` is not `Funky Monkey`). Measured on 815 search-linked rows and the live
  * tap links (spec 2026-09-16-636, «Асиметрія ролей»).
  */
-function confirmedPolishFractions(digits: NameDigits): ReadonlySet<string> {
-  const fractions = new Set<string>();
-  for (const hop of digits.hops ?? []) {
-    if (hop.startsWith('PolishHops:')) fractions.add(hop.slice('PolishHops:'.length));
+function subtractPolishCounts(
+  peer: ReadonlyMap<string, number>,
+  own: ReadonlyMap<string, number>,
+): Map<string, number> {
+  const diff = new Map<string, number>();
+  for (const [fraction, count] of peer) {
+    const extra = count - (own.get(fraction) ?? 0);
+    if (extra > 0) diff.set(fraction, extra);
   }
-  return fractions;
+  return diff;
 }
 
 export function digitIdentity(
@@ -427,18 +457,16 @@ export function digitIdentity(
   context?: DigitIdentityContext,
 ): DigitIdentity {
   if (context) {
-    const firstInput = readProfile(context.input.name, context, 'input');
-    const firstCandidate = readProfile(context.candidate.name, context, 'candidate');
-    const candidatePolish = confirmedPolishFractions(firstCandidate);
-    const inputPolish = confirmedPolishFractions(firstInput);
-    const peerForInput = new Set([...candidatePolish].filter((f) => !inputPolish.has(f)));
-    const peerForCandidate = new Set([...inputPolish].filter((f) => !candidatePolish.has(f)));
+    const firstInput = readProfileWithPolishCounts(context.input.name, context, 'input');
+    const firstCandidate = readProfileWithPolishCounts(context.candidate.name, context, 'candidate');
+    const peerForInput = subtractPolishCounts(firstCandidate.polishCounts, firstInput.polishCounts);
+    const peerForCandidate = subtractPolishCounts(firstInput.polishCounts, firstCandidate.polishCounts);
     input = peerForInput.size > 0
       ? readProfile(context.input.name, context, 'input', peerForInput)
-      : firstInput;
+      : firstInput.digits;
     candidate = peerForCandidate.size > 0
       ? readProfile(context.candidate.name, context, 'candidate', peerForCandidate)
-      : firstCandidate;
+      : firstCandidate.digits;
   }
   if (differentNonEmptySets(input.hops ?? [], candidate.hops ?? [])) return 'different';
   if (differentNonEmptySets(input.tapCodes ?? [], candidate.tapCodes ?? [])) return 'different';
