@@ -5716,6 +5716,47 @@ describe('#511 initialism and style abbreviation lookup', () => {
     expect(outB).toMatchObject({ kind: 'matched', result: { bid: 9990010, global_rating: 3.84 } });
   });
 
+  // PR #1135 review on 416fc1a, finding 4: NaN compares false both ways and would leave arrival order deciding.
+  test('treats a NaN global_rating as absent, whichever order the observations arrive', async () => {
+    const nan: SearchResult = { bid: 9990011, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 20, global_rating: NaN };
+    const rated: SearchResult = { ...nan, global_rating: 3.84 };
+    const run = (first: SearchResult, second: SearchResult) => lookupBeer({
+      brewery: 'First Brewery / Moczybroda',
+      name: 'LSD',
+      abv: 3.5,
+      search: fakeSearch((q) => [q.includes('First') ? first : second]),
+    });
+    expect(await run(nan, rated)).toMatchObject({ kind: 'matched', result: { bid: 9990011, global_rating: 3.84 } });
+    expect(await run(rated, nan)).toMatchObject({ kind: 'matched', result: { bid: 9990011, global_rating: 3.84 } });
+  });
+
+  // Finding 5: the last tie-break reads named fields, so adapter metadata (even a circular one) neither throws
+  // nor decides; observations differing only in style still resolve the same way in both orders.
+  test('breaks a style-only tie by named fields without serializing extra adapter metadata', async () => {
+    const meta: Record<string, unknown> = {};
+    meta.self = meta;
+    const sour = { bid: 9990012, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 20, global_rating: 3.7, meta } as SearchResult;
+    const fruited = { ...sour, style: 'Sour - Fruited' } as SearchResult;
+    const run = (first: SearchResult, second: SearchResult) => lookupBeer({
+      brewery: 'First Brewery / Moczybroda',
+      name: 'LSD',
+      abv: 3.5,
+      search: fakeSearch((q) => [q.includes('First') ? first : second]),
+    });
+    expect(await run(sour, fruited)).toMatchObject({ kind: 'matched', result: { bid: 9990012, style: 'Sour' } });
+    expect(await run(fruited, sour)).toMatchObject({ kind: 'matched', result: { bid: 9990012, style: 'Sour' } });
+  });
+
+  // Finding 1 on 416fc1a: punctuation inside the token is part of the name (`LSD+` is another edition), so only
+  // whitespace and `/` split raw tokens.
+  test('abstains on LSD+ when only the base Light Sour Delicious matches the ABV', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964, global_rating: null },
+    ]);
+    const out = await lookupBeer({ brewery: 'Moczybroda Brewery', name: 'LSD+', abv: 3.5, search });
+    expect(out.kind).toBe('not_found');
+  });
+
   // Finding 3: a brewery prefix glued to the initialism with a slash.
   test('rescues Moczybroda/LSD where the brewery prefix is joined by a slash without spaces', async () => {
     const search = fakeSearch(() => [
