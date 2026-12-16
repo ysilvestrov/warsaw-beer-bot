@@ -5171,3 +5171,246 @@ describe('#1088 Polish hop fraction without local EXP', () => {
     expect(out.kind).toBe('not_found');
   });
 });
+
+describe('#511 initialism and style abbreviation lookup', () => {
+  test('matches 30036 Moczybroda Brewery / LSD @ 3.5 to Light Sour Delicious (bid 3302091)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964, alias_alt: ['LSD'] , global_rating: null },
+      { bid: 5692571, beer_name: 'Łódż K...!', brewery_name: 'Moczybroda', style: 'IPA', abv: 4.7, rating_count: 35 , global_rating: null },
+      { bid: 6590813, beer_name: 'Lodoherbapa', brewery_name: 'Moczybroda', style: 'APA', abv: 3.0, rating_count: 5 , global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Moczybroda Brewery',
+      name: 'LSD',
+      abv: 3.5,
+      style: 'Marakuja Sour Ale',
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 3302091 } });
+  });
+
+  test('matches 37448 Otwocki Brewery / AIPA 15,5° @ 6.3 to American IPA (bid 6846184)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 6258021, beer_name: 'PINEAPPLE IN (PINE)FOREST HAZY APA', brewery_name: 'Browar Otwocki', style: 'Pale Ale', abv: 5.2, rating_count: 10 , global_rating: null },
+      { bid: 6297210, beer_name: "Fruit's Paradise Hazy IPA", brewery_name: 'Browar Otwocki', style: 'IPA', abv: 6.2, rating_count: 10 , global_rating: null },
+      { bid: 6136380, beer_name: 'West Coast IPA', brewery_name: 'Browar Otwocki', style: 'IPA', abv: 6.8, rating_count: 10 , global_rating: null },
+      { bid: 6429607, beer_name: 'West Coast IPA No3.', brewery_name: 'Browar Otwocki', style: 'IPA', abv: 6.9, rating_count: 10 , global_rating: null },
+      { bid: 6066149, beer_name: 'Double New Zealand IPA', brewery_name: 'Browar Otwocki', style: 'IPA - Imperial / Double', abv: 8.5, rating_count: 10 , global_rating: null },
+      { bid: 6753878, beer_name: 'West Coast IPA No5', brewery_name: 'Browar Otwocki', style: 'IPA', abv: null, rating_count: 10 , global_rating: null },
+      { bid: 6846184, beer_name: 'American IPA', brewery_name: 'Browar Otwocki', style: 'IPA - American', abv: 6.3, rating_count: 26 , global_rating: null },
+      { bid: 7647046, beer_name: 'Hazy IPA', brewery_name: 'Browar Otwocki', style: 'IPA', abv: 6.6, rating_count: 10 , global_rating: null },
+      { bid: 7701095, beer_name: 'Rye IPA', brewery_name: 'Browar Otwocki', style: 'IPA', abv: 6.6, rating_count: 10 , global_rating: null },
+      { bid: 6584411, beer_name: 'West Coast IPA No4', brewery_name: 'Browar Otwocki', style: 'IPA', abv: 6.5, rating_count: 10 , global_rating: null },
+      { bid: 6690863, beer_name: 'Hazy Session IPA', brewery_name: 'Browar Otwocki', style: 'IPA', abv: 5.4, rating_count: 10 , global_rating: null },
+      { bid: 6687889, beer_name: 'Hazy Ipa Vol.2', brewery_name: 'Browar Otwocki', style: 'IPA', abv: 5.1, rating_count: 10 , global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Otwocki Brewery',
+      name: 'AIPA 15,5°',
+      abv: 6.3,
+      style: 'American IPA',
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 6846184 } });
+  });
+
+  test('matches 37541 De facto Brewery / Ipa @ 4.7 to India Pale Ale (bid 5300111)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 5062539, beer_name: 'DDH EXPERIMENTAL IPA', brewery_name: 'Browar De Facto', style: 'IPA', abv: 5.0, rating_count: 20 , global_rating: null },
+      { bid: 5300111, beer_name: 'India Pale Ale', brewery_name: 'Browar De Facto', style: 'IPA - American', abv: 4.7, rating_count: 69 , global_rating: null },
+      { bid: 5276164, beer_name: 'Guanabana IPA', brewery_name: 'Browar De Facto', style: 'IPA', abv: 5.8, rating_count: 20 , global_rating: null },
+      { bid: 6022507, beer_name: 'Leśna Szyszka Black Elderberry Forest IPA', brewery_name: 'Browar De Facto', style: 'IPA', abv: 6.2, rating_count: 20 , global_rating: null },
+      { bid: 6447752, beer_name: 'IPA Singe Hop Mosaic', brewery_name: 'Browar De Facto', style: 'IPA', abv: 5.6, rating_count: 20 , global_rating: null },
+      { bid: 6022524, beer_name: 'IPA Single Hop Citra', brewery_name: 'Browar De Facto', style: 'IPA - American', abv: 4.7, rating_count: 36 , global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'De facto Brewery',
+      name: 'Ipa',
+      abv: 4.7,
+      style: 'Ipa',
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 5300111 } });
+  });
+
+  test('abstains when input ABV is missing (abv: null)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964 , global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Moczybroda Brewery',
+      name: 'LSD',
+      abv: null,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains when candidate ABV is outside ABV_TOLERANCE (Luckymen IPA 4.8% vs India Pale Ale 5.5%)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 9100001, beer_name: 'India Pale Ale', brewery_name: 'Luckymen', style: 'IPA', abv: 5.5, rating_count: 50 , global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Luckymen',
+      name: 'IPA',
+      abv: 4.8,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains when an expansion competitor has unknown ABV (null)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964 , global_rating: null },
+      { bid: 3302092, beer_name: 'Lemon Sour Dream', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: null, rating_count: 10 , global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Moczybroda Brewery',
+      name: 'LSD',
+      abv: 3.5,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains on a truncated search page (15 results)', async () => {
+    const fillers: SearchResult[] = Array.from({ length: 14 }, (_, i) => ({
+      bid: 9200000 + i,
+      beer_name: `Unrelated Lager ${i + 1}`,
+      brewery_name: 'Moczybroda',
+      style: 'Lager',
+      abv: 5.0,
+      rating_count: 5,
+      global_rating: null,
+    }));
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964 , global_rating: null },
+      ...fillers,
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Moczybroda Brewery',
+      name: 'LSD',
+      abv: 3.5,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('protects STYLE_WORDS against arbitrary initialism expansion (IPA and Sour)', async () => {
+    const ipaSearch = fakeSearch(() => [
+      { bid: 9300001, beer_name: 'Intentionally Positive Affirmation', brewery_name: 'Cloudwater', style: 'IPA', abv: 6.5, rating_count: 100 , global_rating: null },
+    ]);
+    const ipaOut = await lookupBeer({
+      brewery: 'Cloudwater',
+      name: 'IPA',
+      abv: 6.5,
+      search: ipaSearch,
+    });
+    expect(ipaOut.kind).toBe('not_found');
+
+    const sourSearch = fakeSearch(() => [
+      { bid: 9300002, beer_name: 'Some Old Ugly Recipe', brewery_name: 'Cloudwater', style: 'Sour', abv: 5.0, rating_count: 100 , global_rating: null },
+    ]);
+    const sourOut = await lookupBeer({
+      brewery: 'Cloudwater',
+      name: 'Sour',
+      abv: 5.0,
+      search: sourSearch,
+    });
+    expect(sourOut.kind).toBe('not_found');
+  });
+
+  test('abstains across #271/#353 retries when headBeforeTail shortens the original name', async () => {
+    const search = fakeSearch((q) => {
+      if (q.includes('Raspberry')) return [];
+      return [
+        { bid: 6846184, beer_name: 'American IPA', brewery_name: 'Browar Otwocki', style: 'IPA - American', abv: 6.3, rating_count: 26 , global_rating: null },
+      ];
+    });
+    const out = await lookupBeer({
+      brewery: 'Otwocki Brewery',
+      name: 'AIPA, Raspberry',
+      abv: 6.3,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains when two distinct bids match the same initialism and ABV', async () => {
+    const search = fakeSearch(() => [
+      { bid: 9400001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 50 , global_rating: null },
+      { bid: 9400002, beer_name: 'Lime Sugar Dream', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 40 , global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Moczybroda Brewery',
+      name: 'LSD',
+      abv: 3.5,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains when a direct matching candidate is present alongside the expansion', async () => {
+    const search = fakeSearch(() => [
+      { bid: 9500001, beer_name: 'IPA', brewery_name: 'Browar De Facto', style: 'IPA', abv: 4.7, rating_count: 20 , global_rating: null },
+      { bid: 9500002, beer_name: 'IPA', brewery_name: 'Browar De Facto', style: 'IPA', abv: 4.7, rating_count: 20 , global_rating: null },
+      { bid: 5300111, beer_name: 'India Pale Ale', brewery_name: 'Browar De Facto', style: 'IPA - American', abv: 4.7, rating_count: 69 , global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'De facto Brewery',
+      name: 'Ipa',
+      abv: 4.7,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains on 2-letter tokens and SPEC_LABEL_WORDS (AB, IBU)', async () => {
+    const abSearch = fakeSearch(() => [
+      { bid: 9600001, beer_name: 'Amber Bock', brewery_name: 'Test Brewery', style: 'Bock', abv: 5.0, rating_count: 20 , global_rating: null },
+    ]);
+    const abOut = await lookupBeer({
+      brewery: 'Test Brewery',
+      name: 'AB',
+      abv: 5.0,
+      search: abSearch,
+    });
+    expect(abOut.kind).toBe('not_found');
+
+    const ibuSearch = fakeSearch(() => [
+      { bid: 9600002, beer_name: 'India Brown Union', brewery_name: 'Test Brewery', style: 'Brown Ale', abv: 5.0, rating_count: 20 , global_rating: null },
+    ]);
+    const ibuOut = await lookupBeer({
+      brewery: 'Test Brewery',
+      name: 'IBU',
+      abv: 5.0,
+      search: ibuSearch,
+    });
+    expect(ibuOut.kind).toBe('not_found');
+  });
+
+  test('abstains on alcohol-class mismatch (0.0% vs >= 2.0% and non-alcoholic style vs >= 2.0%)', async () => {
+    const nonAlcoInputSearch = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964 , global_rating: null },
+    ]);
+    const nonAlcoInputOut = await lookupBeer({
+      brewery: 'Moczybroda Brewery',
+      name: 'LSD',
+      abv: 0.0,
+      search: nonAlcoInputSearch,
+    });
+    expect(nonAlcoInputOut.kind).toBe('not_found');
+
+    const nonAlcoCandSearch = fakeSearch(() => [
+      { bid: 9700001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Non-Alcoholic - Sour', abv: 3.5, rating_count: 50 , global_rating: null },
+    ]);
+    const nonAlcoCandOut = await lookupBeer({
+      brewery: 'Moczybroda Brewery',
+      name: 'LSD',
+      abv: 3.5,
+      search: nonAlcoCandSearch,
+    });
+    expect(nonAlcoCandOut.kind).toBe('not_found');
+  });
+});
+
