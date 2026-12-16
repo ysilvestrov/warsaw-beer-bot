@@ -918,10 +918,11 @@ export async function lookupBeer(
   // #511: Narrow refusal refinement for single-token initialisms (3..10 uppercase letters)
   // and finite style abbreviations (STYLE_ABBR) with corroborating ABV and untruncated Algolia pages.
   const survivingRawNameTokens = (rawName: string, breweryNorm: string): string[] => {
-    // NFC first, so a decomposed `S` + U+0301 is the one uppercase letter `Ś`; split where baseNormalize does
-    // (any run of non-letters/non-digits), so `Moczybroda/LSD` yields the brewery token and `LSD`.
+    // NFC first, so a decomposed `S` + U+0301 is the one uppercase letter `Ś`. Split on whitespace and `/` only,
+    // so `Moczybroda/LSD` yields the brewery token and `LSD`, while other punctuation stays in its token
+    // (`LSD+` is another edition) and fails the all-uppercase check below.
     const tokens = stripSearchNoise(rawName.normalize('NFC'))
-      .split(/[^\p{L}\p{N}\p{M}]+/u)
+      .split(/[\s/]+/u)
       .filter(Boolean)
       .map((raw) => ({ raw, norm: baseNormalize(raw) }))
       .filter((t) => t.norm !== '');
@@ -1019,17 +1020,23 @@ export async function lookupBeer(
       const candDiff = Math.abs((cand.abv as number) - abv);
       const prevDiff = Math.abs((prev.abv as number) - abv);
       if (candDiff !== prevDiff) return candDiff < prevDiff;
-      const candRatingCount = cand.rating_count ?? -1;
-      const prevRatingCount = prev.rating_count ?? -1;
-      if (candRatingCount !== prevRatingCount) return candRatingCount > prevRatingCount;
-      const candRating = cand.global_rating ?? -1;
-      const prevRating = prev.global_rating ?? -1;
-      if (candRating !== prevRating) return candRating > prevRating;
-      if (cand.beer_name !== prev.beer_name) return cand.beer_name < prev.beer_name;
-      if (cand.brewery_name !== prev.brewery_name) return cand.brewery_name < prev.brewery_name;
-      // Total order over the whole payload: two observations equal on every field above still differ
-      // somewhere (style, aliases) or are identical, so arrival order never picks the returned object.
-      return JSON.stringify(cand) < JSON.stringify(prev);
+      // A missing or non-finite number (NaN compares false both ways) counts as absent.
+      const num = (x: number | null | undefined): number => (typeof x === 'number' && Number.isFinite(x) ? x : -1);
+      if (num(cand.rating_count) !== num(prev.rating_count)) return num(cand.rating_count) > num(prev.rating_count);
+      if (num(cand.global_rating) !== num(prev.global_rating)) return num(cand.global_rating) > num(prev.global_rating);
+      // Total order over the named SearchResult fields (never a serialization of the whole object, which
+      // adapter metadata could make throw): observations equal on all of them carry the same payload.
+      const keys = (r: SearchResult): string[] => [
+        r.beer_name,
+        r.brewery_name,
+        r.style ?? '',
+        (r.alias_alt ?? []).join('\u0000'),
+        (r.brewery_alias ?? []).join('\u0000'),
+      ];
+      const candKeys = keys(cand);
+      const prevKeys = keys(prev);
+      const i = candKeys.findIndex((k, j) => k !== prevKeys[j]);
+      return i !== -1 && candKeys[i] < prevKeys[i];
     };
     for (const result of expansions) {
       const diff = Math.abs((result.abv as number) - abv);
