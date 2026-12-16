@@ -920,12 +920,13 @@ export async function lookupBeer(
   const survivingRawNameTokens = (rawName: string, breweryNorm: string): string[] => {
     // NFC first, so a decomposed `S` + U+0301 is the one uppercase letter `Ś`. Split on whitespace and `/` only,
     // so `Moczybroda/LSD` yields the brewery token and `LSD`, while other punctuation stays in its token
-    // (`LSD+` is another edition) and fails the all-uppercase check below.
+    // (`LSD+` is another edition) and fails the all-uppercase check below. A standalone punctuation token
+    // stays too (`LSD +` is the same edition spelled apart); only a separator (`Moczybroda - LSD`) drops.
     const tokens = stripSearchNoise(rawName.normalize('NFC'))
       .split(/[\s/]+/u)
       .filter(Boolean)
-      .map((raw) => ({ raw, norm: baseNormalize(raw) }))
-      .filter((t) => t.norm !== '');
+      .filter((raw) => !/^[\p{Pd}|·•∙:]+$/u.test(raw))
+      .map((raw) => ({ raw, norm: baseNormalize(raw) }));
     if (breweryNorm) {
       const bt = breweryNorm.split(' ').filter(Boolean);
       if (bt.length) {
@@ -943,19 +944,26 @@ export async function lookupBeer(
     if (tokens.length >= 3 && tokens[0].norm === 'the') tokens.shift();
     return tokens.map((t) => t.raw);
   };
+  // Keep non-numeric parentheticals, bracketed adjuncts, and series prefixes, which stripSearchNoise drops,
+  // so an edition qualifier on either side vetoes the rescue; only specs, quotes and trailing punctuation go.
+  const qualifiedNameIdentity = (rawName: string, breweryNorm: string): string =>
+    stripBreweryFromName(
+      baseNormalize(
+        rawName
+          .replace(/\d+(?:[.,]\d+)?\s*°(?:\s*[·•∙]\s*[<>]?\s*\d+(?:[.,]\d+)?\s*%?)?/gu, ' ')
+          .replace(/[<>]?\s*\d+(?:[.,]\d+)?\s*%/g, ' ')
+          .replace(/\b(?:alc|abv|ibu)\b/gi, ' ')
+          .replace(/["“”„]/g, ' ')
+          .replace(/\s*[.!?,;:]+\s*$/, '')
+          .trim(),
+      ),
+      breweryNorm,
+    );
   const initialismRescue = (pool: SearchResult[], tie: ScoredTie | null): SearchResult | null => {
     if (abv == null || !Number.isFinite(abv) || refusedTruncatedPage) return null;
     const breweryNorm = normalizeBrewery(brewery);
     const inputClean = styleNameIdentity(name, breweryNorm);
-    // Keep non-numeric parentheticals, bracketed adjuncts, and series prefixes so edition qualifiers veto rescue.
-    const origSpecStripped = identityName
-      .replace(/\d+(?:[.,]\d+)?\s*°(?:\s*[·•∙]\s*[<>]?\s*\d+(?:[.,]\d+)?\s*%?)?/gu, ' ')
-      .replace(/[<>]?\s*\d+(?:[.,]\d+)?\s*%/g, ' ')
-      .replace(/\b(?:alc|abv|ibu)\b/gi, ' ')
-      .replace(/["“”„]/g, ' ')
-      .replace(/\s*[.!?,;:]+\s*$/, '')
-      .trim();
-    const origFullClean = stripBreweryFromName(baseNormalize(origSpecStripped), breweryNorm);
+    const origFullClean = qualifiedNameIdentity(identityName, breweryNorm);
     if (origFullClean !== inputClean) return null;
 
     const inputLetterCount = Array.from(inputClean).length;
@@ -967,11 +975,12 @@ export async function lookupBeer(
     const styleExpansions = isStyleToken ? STYLE_ABBR.get(inputClean) : undefined;
     if (isStyleToken && !styleExpansions) return null;
 
-    if (!styleExpansions) {
-      const rawTokens = survivingRawNameTokens(name, breweryNorm);
-      if (rawTokens.length !== 1 || !/^\p{Lu}{3,10}$/u.test(rawTokens[0]) || baseNormalize(rawTokens[0]) !== inputClean) {
-        return null;
-      }
+    // The raw name is one token of letters only: all uppercase for an initialism, any case for a style
+    // abbreviation (`Ipa`); a mark glued on or spaced apart (`AIPA+`, `LSD +`) is another edition.
+    const rawTokens = survivingRawNameTokens(name, breweryNorm);
+    const rawShape = styleExpansions ? /^\p{L}{3,10}$/u : /^\p{Lu}{3,10}$/u;
+    if (rawTokens.length !== 1 || !rawShape.test(rawTokens[0]) || baseNormalize(rawTokens[0]) !== inputClean) {
+      return null;
     }
 
     // Explicit alias claims in the refused strict pools plus every identityHit of every refused page:
@@ -983,7 +992,9 @@ export async function lookupBeer(
           (result.alias_alt ?? []).some(
             (alias) =>
               inputIdentityAliases.has(baseNormalize(alias)) ||
-              inputIdentityAliases.has(normalizeIdentityAlias(alias)),
+              inputIdentityAliases.has(normalizeIdentityAlias(alias)) ||
+              // The pool already passed the brewery gate, so a bare `LSD` alias claims the name too.
+              styleNameIdentity(alias, normalizeBrewery(result.brewery_name)) === inputClean,
           ),
         )
         .map((result) => result.bid),
@@ -1000,8 +1011,13 @@ export async function lookupBeer(
 
     const isExpansionMatch = (result: SearchResult): boolean => {
       if (isAlcoholClassMismatch(abv, identityName, result)) return false;
-      const candClean = styleNameIdentity(result.beer_name, normalizeBrewery(result.brewery_name));
+      const candBreweryNorm = normalizeBrewery(result.brewery_name);
+      const candClean = styleNameIdentity(result.beer_name, candBreweryNorm);
       if (candClean === inputClean) return false;
+      // A qualifier on the candidate (`Light Sour Delicious (Raspberry)`) is another edition, unless it is
+      // the initialism itself spelled out (`Light Sour Delicious (LSD)`).
+      const candFull = qualifiedNameIdentity(result.beer_name, candBreweryNorm);
+      if (candFull !== candClean && candFull !== `${candClean} ${inputClean}`) return false;
       if (styleExpansions) return styleExpansions.has(candClean);
       const candTokens = candClean.split(' ').filter(Boolean);
       if (candTokens.length !== inputLetterCount) return false;
