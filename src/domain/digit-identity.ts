@@ -134,12 +134,6 @@ const IDAHO_HOP = /(?<![\p{L}\p{N}])Idaho\s*7(?![\p{L}\p{N}])/giu;
 const FRACTION_HOP = /(?<![\p{L}\p{N}])(?:EXP\s*)?(\d+)\s*\/\s*(\d+)(?![\p{L}\p{N}])/giu;
 const POLISH_FRACTIONS = new Set(['2/20', '3/20', '5/39']);
 const FRACTION_MARKER = /(?:#|\b(?:no|nr|batch|series|kegged|bottled|released|date)\.?)\s*$/i;
-// Peer promotion only (#1088): a wrong promotion turns a date or a batch number into a hop code, so these guards
-// are wider than FRACTION_MARKER and tolerate any punctuation and spacing. They never touch a fraction that its own
-// side confirms, so standalone `readNameDigits` stays as #664 defines it.
-const PROMOTION_MARKER = /(?:#|\b(?:no|nr|vol|batch|edition|part|series|kegged|bottled|released|date)\b)[^\p{L}\p{N}]*(?:\bon\b[^\p{L}\p{N}]*)?$/iu;
-const YEAR_DASH_BEFORE = /(?<![\p{L}\p{N}])(?:19|20)\d{2}\s*[-–]\s*$/u;
-const YEAR_DASH_AFTER = /^\s*[-–]\s*(?:19|20)\d{2}(?![\p{L}\p{N}])/u;
 const TAP_CODE = /(?<![\p{L}\p{N}])TAP[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
 const LAB_CODE = /(?<![\p{L}\p{N}])LAB[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
 const EL_CODE = /(?<![\p{L}\p{N}])EL[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
@@ -226,11 +220,55 @@ function findBrandNumberSpans(name: string, context?: DigitIdentityContext): Spa
   return spans;
 }
 
+// Anchor of a Polish fraction for peer promotion (#1088): its nearest token on each side, where a token is a run of
+// letters/digits (a fraction stays one token) or a single other character; connectors and ABV/grade noise are skipped.
+const ANCHOR_TOKEN = /[\p{L}\p{N}]+(?:\/[\p{L}\p{N}]+)*|[^\s\p{L}\p{N}]/gu;
+const ANCHOR_SKIP = /^(?:&|\+|x)$/i;
+
+type PolishAnchors = ReadonlyMap<string, readonly string[]>;
+
+function anchorKey(token: string): string {
+  return token.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+function fractionAnchor(raw: string, span: Span): string {
+  const noise = findNoiseSpans(raw);
+  const tokens = [...raw.matchAll(ANCHOR_TOKEN)]
+    .map((m) => ({ text: m[0], start: m.index, end: m.index + m[0].length }))
+    .filter((t) => !ANCHOR_SKIP.test(t.text) && !noise.some((n) => n.start < t.end && t.start < n.end));
+  const left = tokens.filter((t) => t.end <= span.start).at(-1);
+  const right = tokens.find((t) => t.start >= span.end);
+  return `${left ? anchorKey(left.text) : '^'} ${right ? anchorKey(right.text) : '$'}`;
+}
+
+function sameMultiset(a: readonly string[], b: readonly string[]): boolean {
+  const left = [...a].sort();
+  const right = [...b].sort();
+  return left.length === right.length && left.every((value, i) => value === right[i]);
+}
+
+// The peer's confirmed anchors that the own side's confirmed occurrences do not already pair off, per fraction.
+function subtractPolishAnchors(peer: PolishAnchors, own: PolishAnchors): Map<string, string[]> {
+  const diff = new Map<string, string[]>();
+  for (const [fraction, anchors] of peer) {
+    const left = [...(own.get(fraction) ?? [])];
+    const extra = anchors.filter((anchor) => {
+      const i = left.indexOf(anchor);
+      if (i < 0) return true;
+      left.splice(i, 1);
+      return false;
+    });
+    if (extra.length > 0) diff.set(fraction, extra);
+  }
+  return diff;
+}
+
 function findHopSpans(
   name: string,
   context?: DigitIdentityContext,
   side?: Side,
-  peerConfirmedPolish?: ReadonlyMap<string, number>,
+  peerConfirmedPolish?: PolishAnchors,
+  raw: string = name,
 ): CodeSpan[] {
   // A blocker keeps stripped ABV/grades from joining a prefix to unrelated digits.
   const scan = maskSpans(name, findNoiseSpans(name), '#');
@@ -276,14 +314,11 @@ function findHopSpans(
     }
   }
   if (peerConfirmedPolish && peerConfirmedPolish.size > 0) {
-    // Unmasked `name` for the marker: masked ABV/grade noise (`14°:` -> `###:`) must not read as `#`.
-    const promotable = pending.filter((code) => !PROMOTION_MARKER.test(name.slice(0, code.start))
-      && !YEAR_DASH_BEFORE.test(scan.slice(0, code.start)) && !YEAR_DASH_AFTER.test(scan.slice(code.end)));
-    // One-to-one pairing: each promoted occurrence needs its own unmatched peer occurrence and vice versa;
-    // when the counts differ, no occurrence of that fraction is promoted.
-    for (const [fraction, count] of peerConfirmedPolish) {
-      const own = promotable.filter((code) => code.id === `PolishHops:${fraction}`);
-      if (own.length === count) spans.push(...own);
+    // Whitelist, not a marker list: the bare occurrences of a fraction are promoted only when their anchors are
+    // exactly the anchors of the peer's unmatched confirmed occurrences; anything else stays ordinary digits.
+    for (const [fraction, peerAnchors] of peerConfirmedPolish) {
+      const own = pending.filter((code) => code.id === `PolishHops:${fraction}`);
+      if (sameMultiset(own.map((code) => fractionAnchor(raw, code)), peerAnchors)) spans.push(...own);
     }
   }
   return spans;
@@ -311,19 +346,19 @@ function findSeriesCodeSpans(name: string, context?: DigitIdentityContext): Code
   return spans;
 }
 
-function readProfileWithPolishCounts(
+function readProfileWithPolishAnchors(
   name: string,
   context?: DigitIdentityContext,
   side?: Side,
-  peerConfirmedPolish?: ReadonlyMap<string, number>,
-): { digits: NameDigits; polishCounts: Map<string, number> } {
+  peerConfirmedPolish?: PolishAnchors,
+): { digits: NameDigits; polishAnchors: Map<string, string[]> } {
   const branded = maskSpans(name, findBrandNumberSpans(name, context));
-  const hopSpans = findHopSpans(branded, context, side, peerConfirmedPolish);
-  const polishCounts = new Map<string, number>();
+  const hopSpans = findHopSpans(branded, context, side, peerConfirmedPolish, name);
+  const polishAnchors = new Map<string, string[]>();
   for (const span of hopSpans) {
     if (span.id.startsWith('PolishHops:')) {
       const fraction = span.id.slice('PolishHops:'.length);
-      polishCounts.set(fraction, (polishCounts.get(fraction) ?? 0) + 1);
+      polishAnchors.set(fraction, [...(polishAnchors.get(fraction) ?? []), fractionAnchor(name, span)]);
     }
   }
   const spans = [...hopSpans, ...findSeriesCodeSpans(branded, context)];
@@ -342,7 +377,7 @@ function readProfileWithPolishCounts(
       ...(hardCodes.length > 0 ? { hardCodes } : {}),
       ...(romans.length > 0 ? { romans } : {}),
     },
-    polishCounts,
+    polishAnchors,
   };
 }
 
@@ -350,9 +385,9 @@ function readProfile(
   name: string,
   context?: DigitIdentityContext,
   side?: Side,
-  peerConfirmedPolish?: ReadonlyMap<string, number>,
+  peerConfirmedPolish?: PolishAnchors,
 ): NameDigits {
-  return readProfileWithPolishCounts(name, context, side, peerConfirmedPolish).digits;
+  return readProfileWithPolishAnchors(name, context, side, peerConfirmedPolish).digits;
 }
 
 export function readNameDigits(name: string): NameDigits {
@@ -442,28 +477,16 @@ export function czechGradesContradict(
  * input names another beer (`Funky Monkey #2` is not `Funky Monkey`). Measured on 815 search-linked rows and the live
  * tap links (spec 2026-09-16-636, «Асиметрія ролей»).
  */
-function subtractPolishCounts(
-  peer: ReadonlyMap<string, number>,
-  own: ReadonlyMap<string, number>,
-): Map<string, number> {
-  const diff = new Map<string, number>();
-  for (const [fraction, count] of peer) {
-    const extra = count - (own.get(fraction) ?? 0);
-    if (extra > 0) diff.set(fraction, extra);
-  }
-  return diff;
-}
-
 export function digitIdentity(
   input: NameDigits,
   candidate: NameDigits,
   context?: DigitIdentityContext,
 ): DigitIdentity {
   if (context) {
-    const firstInput = readProfileWithPolishCounts(context.input.name, context, 'input');
-    const firstCandidate = readProfileWithPolishCounts(context.candidate.name, context, 'candidate');
-    const peerForInput = subtractPolishCounts(firstCandidate.polishCounts, firstInput.polishCounts);
-    const peerForCandidate = subtractPolishCounts(firstInput.polishCounts, firstCandidate.polishCounts);
+    const firstInput = readProfileWithPolishAnchors(context.input.name, context, 'input');
+    const firstCandidate = readProfileWithPolishAnchors(context.candidate.name, context, 'candidate');
+    const peerForInput = subtractPolishAnchors(firstCandidate.polishAnchors, firstInput.polishAnchors);
+    const peerForCandidate = subtractPolishAnchors(firstInput.polishAnchors, firstCandidate.polishAnchors);
     input = peerForInput.size > 0
       ? readProfile(context.input.name, context, 'input', peerForInput)
       : firstInput.digits;
