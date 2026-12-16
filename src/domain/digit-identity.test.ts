@@ -483,6 +483,7 @@ test.each<[string, string, DigitIdentity]>([
   ['IPA 3/20 14/14°', 'IPA EXP 3/20 14°', 'different'],
   ['IPA Café3/20', 'IPA Café EXP 3/20', 'same'],
   ['IPA Café 3/20', 'IPA CaféEXP 3/20', 'same'],
+  ['IPA Café3/20 & 2/20', 'IPA Café EXP 3/20 & EXP 2/20', 'same'],
   ['IPA ≠ 3/20', 'IPA = EXP 3/20', 'different'],
   ['IPA 3/20\u0000 Mosaic', 'IPA EXP 3/20 Mosaic', 'different'],
   ['IPA 3/20\u0000 Mosaic', 'IPA EXP 3/20� Mosaic', 'different'],
