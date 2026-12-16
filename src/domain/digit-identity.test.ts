@@ -475,6 +475,9 @@ test.each<[string, string, DigitIdentity]>([
   ['^3/20 IPA', 'EXP 3/20 IPA', 'different'],
   ['Chmiel 3/20', 'Chmieł EXP 3/20', 'same'],
   ['Cafe\u0301 3/20', 'Café EXP 3/20', 'same'],
+  ['IPA batch: 3/20', 'IPA: EXP 3/20', 'different'],
+  ['IPA canned on (3/20)', 'IPA (EXP 3/20)', 'different'],
+  ['IPA: 3/20', 'IPA: EXP 3/20', 'same'],
 ])('#1088 negative boundary %s / %s → %s', (a, b, expected) => {
   expect(digitIdentity(readNameDigits(a), readNameDigits(b), {
     input: { name: a, brewery: 'ReCraft' },
