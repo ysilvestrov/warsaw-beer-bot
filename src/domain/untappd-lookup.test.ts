@@ -5776,5 +5776,69 @@ describe('#511 initialism and style abbreviation lookup', () => {
     expect(decomposed).toMatchObject({ kind: 'matched', result: { bid: 3302091 } });
     expect(precomposed).toMatchObject({ kind: 'matched', result: { bid: 3302091 } });
   });
-});
 
+  // Review of d2ecf376, finding 5: a standalone `+` is a token of the name, not a separator to drop.
+  test('abstains on spaced LSD + when only the base Light Sour Delicious matches the ABV', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964, global_rating: null },
+    ]);
+    const out = await lookupBeer({ brewery: 'Moczybroda Brewery', name: 'LSD +', abv: 3.5, search });
+    expect(out.kind).toBe('not_found');
+  });
+
+  // Finding 5, the separator a brewery prefix is written with still drops: `Moczybroda - LSD` is the plain LSD.
+  test('rescues Moczybroda - LSD where a dash separates the brewery prefix', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964, global_rating: null },
+    ]);
+    const out = await lookupBeer({ brewery: 'Moczybroda', name: 'Moczybroda - LSD', abv: 3.5, search });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 3302091 } });
+  });
+
+  // Finding 4: a style abbreviation goes through the same raw-punctuation guard as an initialism.
+  test('abstains on AIPA+ and AIPA + when only the base American IPA matches the ABV', async () => {
+    const rows = (): SearchResult[] => [
+      { bid: 6846184, beer_name: 'American IPA', brewery_name: 'Browar Otwocki', style: 'IPA - American', abv: 6.3, rating_count: 26, global_rating: null },
+    ];
+    const glued = await lookupBeer({ brewery: 'Otwocki Brewery', name: 'AIPA+', abv: 6.3, search: fakeSearch(rows) });
+    const spaced = await lookupBeer({ brewery: 'Otwocki Brewery', name: 'AIPA +', abv: 6.3, search: fakeSearch(rows) });
+    expect([glued.kind, spaced.kind]).toEqual(['not_found', 'not_found']);
+  });
+
+  // Finding 4, control: the bare AIPA against the same single row is rescued.
+  test('rescues bare AIPA to American IPA against the same single row', async () => {
+    const search = fakeSearch(() => [
+      { bid: 6846184, beer_name: 'American IPA', brewery_name: 'Browar Otwocki', style: 'IPA - American', abv: 6.3, rating_count: 26, global_rating: null },
+    ]);
+    const out = await lookupBeer({ brewery: 'Otwocki Brewery', name: 'AIPA', abv: 6.3, search });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 6846184 } });
+  });
+
+  // Finding 3: an edition qualifier on the candidate vetoes it as the expansion, like one on the input does.
+  test('abstains on LSD when the only ABV match is the Raspberry edition of Light Sour Delicious', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302092, beer_name: 'Light Sour Delicious (Raspberry)', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 50, global_rating: null },
+    ]);
+    const out = await lookupBeer({ brewery: 'Moczybroda Brewery', name: 'LSD', abv: 3.5, search });
+    expect(out.kind).toBe('not_found');
+  });
+
+  // Finding 3, the one parenthetical that is not an edition: the initialism itself spelled out after the name.
+  test('rescues LSD to Light Sour Delicious (LSD) whose parenthetical is the initialism itself', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious (LSD)', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964, global_rating: null },
+    ]);
+    const out = await lookupBeer({ brewery: 'Moczybroda Brewery', name: 'LSD', abv: 3.5, search });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 3302091 } });
+  });
+
+  // Finding 1: a bare alias_alt `LSD` on two beers of the input brewery is two explicit claims on the name.
+  test('abstains on LSD when two beers of the brewery both carry the bare alias LSD', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964, global_rating: null, alias_alt: ['LSD'] },
+      { bid: 3302093, beer_name: 'Moczybroda Special', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 40, global_rating: null, alias_alt: ['LSD'] },
+    ]);
+    const out = await lookupBeer({ brewery: 'Moczybroda Brewery', name: 'LSD', abv: 3.5, search });
+    expect(out.kind).toBe('not_found');
+  });
+});
