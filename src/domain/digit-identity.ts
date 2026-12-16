@@ -220,10 +220,11 @@ function findBrandNumberSpans(name: string, context?: DigitIdentityContext): Spa
   return spans;
 }
 
-// Anchor of a Polish fraction for peer promotion (#1088): its nearest token on each side. A token is a fraction with
-// an optional `EXP` (keyed by its value), a run of letters/digits (keyed by baseNormalize, so case and diacritics,
-// `ł` included, do not count) or a single other character; connectors and ABV/grade noise are skipped, and a name
-// edge is `null`, distinct from any literal character.
+// Anchor of a Polish fraction for peer promotion (#1088): on each side, the tokens up to and including the nearest
+// word or fraction, so a mark (`:`, `(`) never hides the word before it (`batch: 3/20` is not `IPA: EXP 3/20`).
+// A token is a fraction with an optional `EXP` (keyed by its value), a run of letters/digits (keyed by
+// baseNormalize, so case and diacritics, `ł` included, do not count) or a single other character; connectors and
+// ABV/grade noise are skipped, and a name edge ends the run.
 const ANCHOR_TOKEN = /(?<![\p{L}\p{N}])(?:EXP\s*)?(\d+)\s*\/\s*(\d+)(?![\p{L}\p{N}])|[\p{L}\p{N}\p{M}]+|[^\s\p{L}\p{N}\p{M}]/giu;
 const ANCHOR_SKIP = /^(?:&|\+|x)$/i;
 
@@ -240,9 +241,13 @@ function fractionAnchor(raw: string, span: Span): string {
     .map((m) => ({ key: anchorKey(m), start: m.index, end: m.index + m[0].length }))
     .filter((t) => !ANCHOR_SKIP.test(raw.slice(t.start, t.end))
       && !noise.some((n) => n.start < t.end && t.start < n.end));
-  const left = tokens.filter((t) => t.end <= span.start).at(-1);
-  const right = tokens.find((t) => t.start >= span.end);
-  return JSON.stringify([left?.key ?? null, right?.key ?? null]);
+  const upToWord = (run: readonly { key: string }[]): string[] => {
+    const word = run.findIndex((t) => !t.key.startsWith('mark:'));
+    return (word < 0 ? run : run.slice(0, word + 1)).map((t) => t.key);
+  };
+  const left = upToWord(tokens.filter((t) => t.end <= span.start).reverse());
+  const right = upToWord(tokens.filter((t) => t.start >= span.end));
+  return JSON.stringify([left, right]);
 }
 
 function sameMultiset(a: readonly string[], b: readonly string[]): boolean {
