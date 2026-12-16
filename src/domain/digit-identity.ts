@@ -220,25 +220,29 @@ function findBrandNumberSpans(name: string, context?: DigitIdentityContext): Spa
   return spans;
 }
 
-// Anchor of a Polish fraction for peer promotion (#1088): its nearest token on each side, where a token is a run of
-// letters/digits (a fraction stays one token) or a single other character; connectors and ABV/grade noise are skipped.
-const ANCHOR_TOKEN = /[\p{L}\p{N}]+(?:\/[\p{L}\p{N}]+)*|[^\s\p{L}\p{N}]/gu;
+// Anchor of a Polish fraction for peer promotion (#1088): its nearest token on each side. A token is a fraction with
+// an optional `EXP` (keyed by its value), a run of letters/digits (keyed by baseNormalize, so case and diacritics,
+// `ł` included, do not count) or a single other character; connectors and ABV/grade noise are skipped, and a name
+// edge is `null`, distinct from any literal character.
+const ANCHOR_TOKEN = /(?<![\p{L}\p{N}])(?:EXP\s*)?(\d+)\s*\/\s*(\d+)(?![\p{L}\p{N}])|[\p{L}\p{N}\p{M}]+|[^\s\p{L}\p{N}\p{M}]/giu;
 const ANCHOR_SKIP = /^(?:&|\+|x)$/i;
 
 type PolishAnchors = ReadonlyMap<string, readonly string[]>;
 
-function anchorKey(token: string): string {
-  return token.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+function anchorKey(match: RegExpMatchArray): string {
+  if (match[1] !== undefined) return `fraction:${canon(match[1])}/${canon(match[2])}`;
+  return /[\p{L}\p{N}]/u.test(match[0]) ? `word:${baseNormalize(match[0])}` : `mark:${match[0]}`;
 }
 
 function fractionAnchor(raw: string, span: Span): string {
   const noise = findNoiseSpans(raw);
   const tokens = [...raw.matchAll(ANCHOR_TOKEN)]
-    .map((m) => ({ text: m[0], start: m.index, end: m.index + m[0].length }))
-    .filter((t) => !ANCHOR_SKIP.test(t.text) && !noise.some((n) => n.start < t.end && t.start < n.end));
+    .map((m) => ({ key: anchorKey(m), start: m.index, end: m.index + m[0].length }))
+    .filter((t) => !ANCHOR_SKIP.test(raw.slice(t.start, t.end))
+      && !noise.some((n) => n.start < t.end && t.start < n.end));
   const left = tokens.filter((t) => t.end <= span.start).at(-1);
   const right = tokens.find((t) => t.start >= span.end);
-  return `${left ? anchorKey(left.text) : '^'} ${right ? anchorKey(right.text) : '$'}`;
+  return JSON.stringify([left?.key ?? null, right?.key ?? null]);
 }
 
 function sameMultiset(a: readonly string[], b: readonly string[]): boolean {
