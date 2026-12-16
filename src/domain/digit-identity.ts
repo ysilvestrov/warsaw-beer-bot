@@ -137,7 +137,7 @@ const FRACTION_MARKER = /(?:#|\b(?:no|nr|batch|series|kegged|bottled|released|da
 // Peer promotion only (#1088): a wrong promotion turns a date or a batch number into a hop code, so these guards
 // are wider than FRACTION_MARKER and tolerate any punctuation and spacing. They never touch a fraction that its own
 // side confirms, so standalone `readNameDigits` stays as #664 defines it.
-const PROMOTION_MARKER = /(?:#|\b(?:no|nr|vol|batch|edition|part|series|kegged|bottled|released|date)\b)[\s.:\-–]*(?:\bon\b[\s.:\-–]*)?$/i;
+const PROMOTION_MARKER = /(?:#|\b(?:no|nr|vol|batch|edition|part|series|kegged|bottled|released|date)\b)[^\p{L}\p{N}]*(?:\bon\b[^\p{L}\p{N}]*)?$/iu;
 const YEAR_DASH_BEFORE = /(?<![\p{L}\p{N}])(?:19|20)\d{2}\s*[-–]\s*$/u;
 const YEAR_DASH_AFTER = /^\s*[-–]\s*(?:19|20)\d{2}(?![\p{L}\p{N}])/u;
 const TAP_CODE = /(?<![\p{L}\p{N}])TAP[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
