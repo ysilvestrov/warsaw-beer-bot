@@ -5412,5 +5412,19 @@ describe('#511 initialism and style abbreviation lookup', () => {
     });
     expect(nonAlcoCandOut.kind).toBe('not_found');
   });
+
+  test('abstains on ABV boundary ambiguity when float rounding puts competitor at 0.3000000000000007 (7.6% vs 7.9%)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 9800001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 7.6, rating_count: 50, global_rating: null },
+      { bid: 9800002, beer_name: 'Lemon Sour Dream', brewery_name: 'Moczybroda', style: 'Sour', abv: 7.9, rating_count: 40, global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Moczybroda Brewery',
+      name: 'LSD',
+      abv: 7.6,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
 });
 

@@ -951,13 +951,16 @@ export async function lookupBeer(
       return null;
     }
 
+    // A competitor counts with a float margin (7.9 - 7.6 is 0.3000000000000007); the winner needs the plain tolerance.
     const hits = new Map<number, SearchResult>();
     for (const result of expansions) {
-      if (Math.abs((result.abv as number) - abv) <= ABV_TOLERANCE) {
+      if (Math.abs((result.abv as number) - abv) <= ABV_TOLERANCE + 1e-9) {
         hits.set(result.bid, result);
       }
     }
-    return hits.size === 1 ? [...hits.values()][0] : null;
+    if (hits.size !== 1) return null;
+    const [winner] = hits.values();
+    return Math.abs((winner.abv as number) - abv) <= ABV_TOLERANCE ? winner : null;
   };
   // Refinement of a refusal only: a matched outcome passes through untouched.
   const judge = (results: SearchResult[]): LookupOutcome | null => {
