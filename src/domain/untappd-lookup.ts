@@ -769,10 +769,12 @@ export async function lookupBeer(
   const refusedStrictPools: SearchResult[] = [];
   // The rescue decides at most once per lookup: a match judge() proposed and a caller vetoed is not revived.
   let rescueDecided = false;
-  // #511: true if any refused matchAgainst call saw a truncated Algolia page or ambiguous identityHits.
+  // #511: true if any refused matchAgainst call saw a truncated Algolia page.
   let refusedTruncatedPage = false;
-  let refusedExplicitAlias = false;
-  let lastAmbiguousIdentityHit = false;
+  // #511: distinct bids of every explicit identityHit (alias_alt) seen by a refused matchAgainst call, accumulated
+  // across pages: two claims on separate pages, outside any strict pool, are as ambiguous as two on one page.
+  const refusedIdentityBids = new Set<number>();
+  let lastIdentityHitBids: number[] = [];
   // #964: the scored tie the latest matchAgainst call ended on with a terminal not_found, or null.
   let lastTie: ScoredTie | null = null;
   // #746: Untappd names with serial/line prefix through a colon (<prefix>: <tail>) when
@@ -916,8 +918,10 @@ export async function lookupBeer(
   // #511: Narrow refusal refinement for single-token initialisms (3..10 uppercase letters)
   // and finite style abbreviations (STYLE_ABBR) with corroborating ABV and untruncated Algolia pages.
   const survivingRawNameTokens = (rawName: string, breweryNorm: string): string[] => {
-    const tokens = stripSearchNoise(rawName)
-      .split(/\s+/)
+    // NFC first, so a decomposed `S` + U+0301 is the one uppercase letter `Ś`; split where baseNormalize does
+    // (any run of non-letters/non-digits), so `Moczybroda/LSD` yields the brewery token and `LSD`.
+    const tokens = stripSearchNoise(rawName.normalize('NFC'))
+      .split(/[^\p{L}\p{N}\p{M}]+/u)
       .filter(Boolean)
       .map((raw) => ({ raw, norm: baseNormalize(raw) }))
       .filter((t) => t.norm !== '');
@@ -939,7 +943,7 @@ export async function lookupBeer(
     return tokens.map((t) => t.raw);
   };
   const initialismRescue = (pool: SearchResult[], tie: ScoredTie | null): SearchResult | null => {
-    if (abv == null || !Number.isFinite(abv) || refusedTruncatedPage || refusedExplicitAlias) return null;
+    if (abv == null || !Number.isFinite(abv) || refusedTruncatedPage) return null;
     const breweryNorm = normalizeBrewery(brewery);
     const inputClean = styleNameIdentity(name, breweryNorm);
     // Keep non-numeric parentheticals, bracketed adjuncts, and series prefixes so edition qualifiers veto rescue.
@@ -969,8 +973,11 @@ export async function lookupBeer(
       }
     }
 
-    const explicitAliasBids = new Set(
-      pool
+    // Explicit alias claims in the refused strict pools plus every identityHit of every refused page:
+    // more than one distinct bid claiming this name makes the row ambiguous, whichever page each came from.
+    const explicitAliasBids = new Set([
+      ...refusedIdentityBids,
+      ...pool
         .filter((result) =>
           (result.alias_alt ?? []).some(
             (alias) =>
@@ -979,7 +986,7 @@ export async function lookupBeer(
           ),
         )
         .map((result) => result.bid),
-    );
+    ]);
     if (
       explicitAliasBids.size > 1 ||
       pool.some((result) =>
@@ -1015,8 +1022,14 @@ export async function lookupBeer(
       const candRatingCount = cand.rating_count ?? -1;
       const prevRatingCount = prev.rating_count ?? -1;
       if (candRatingCount !== prevRatingCount) return candRatingCount > prevRatingCount;
+      const candRating = cand.global_rating ?? -1;
+      const prevRating = prev.global_rating ?? -1;
+      if (candRating !== prevRating) return candRating > prevRating;
       if (cand.beer_name !== prev.beer_name) return cand.beer_name < prev.beer_name;
-      return cand.brewery_name < prev.brewery_name;
+      if (cand.brewery_name !== prev.brewery_name) return cand.brewery_name < prev.brewery_name;
+      // Total order over the whole payload: two observations equal on every field above still differ
+      // somewhere (style, aliases) or are identical, so arrival order never picks the returned object.
+      return JSON.stringify(cand) < JSON.stringify(prev);
     };
     for (const result of expansions) {
       const diff = Math.abs((result.abv as number) - abv);
@@ -1038,7 +1051,7 @@ export async function lookupBeer(
     const outcome = matchAgainst(results);
     if (outcome?.kind === 'matched') return outcome;
     if (results.length >= ALGOLIA_HITS_PER_PAGE) refusedTruncatedPage = true;
-    if (lastAmbiguousIdentityHit) refusedExplicitAlias = true;
+    for (const bid of lastIdentityHitBids) refusedIdentityBids.add(bid);
     refusedStrictPools.push(...lastStrictPool);
     if (outcome?.kind !== 'not_found') return outcome;
     // Uniqueness is over every strict pool this lookup refused so far, not just this one.
@@ -1061,7 +1074,7 @@ export async function lookupBeer(
   function matchAgainst(unfiltered: SearchResult[]): LookupOutcome | null {
     lastStrictPool = [];
     lastTie = null;
-    lastAmbiguousIdentityHit = false;
+    lastIdentityHitBids = [];
     // #636: every stage below reads a normalized name with no digits, so a candidate of another number or
     // vintage (`Dr.Hazy #7` → `Dr. Hazy #4`, proved live) would pass them all. One filter here, before any pool:
     // `different` never; `number-fallback` (a number only Untappd writes) only when no better tier of its series —
@@ -1226,7 +1239,7 @@ export async function lookupBeer(
     const nativePool = tagged.filter((t) => t.native).map((t) => t.r);
     const brandPool = tagged.filter((t) => t.brand).map((t) => t.r);
     const brandRemainderPool = tagged.filter((t) => t.brandName).map((t) => t.r);
-    lastAmbiguousIdentityHit = new Set(identityHits.map((result) => result.bid)).size > 1;
+    lastIdentityHitBids = identityHits.map((result) => result.bid);
     const identityBids = new Set(identityHits.map((result) => result.bid));
     const typoRescue = (): LookupOutcome | null => {
       const exactTarget = baseNormalize(name);
