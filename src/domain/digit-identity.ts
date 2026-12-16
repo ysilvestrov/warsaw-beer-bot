@@ -222,11 +222,13 @@ function findBrandNumberSpans(name: string, context?: DigitIdentityContext): Spa
 
 // Anchor of a Polish fraction for peer promotion (#1088): on each side, the tokens up to and including the nearest
 // word or fraction, so a mark (`:`, `(`) never hides the word before it (`batch: 3/20` is not `IPA: EXP 3/20`).
-// A token is a fraction with an optional `EXP` (keyed by its value), a run of letters/digits (keyed by
-// baseNormalize, so case and diacritics, `ł` included, do not count) or a single other character; connectors and
-// tokens are read from the original name and then lose the characters of ABV/grade noise (`Mosaic14°` keeps
-// `Mosaic`; `EXP 5% 3/20` never joins `EXP` to the fraction), and a name edge ends the run.
-const ANCHOR_TOKEN = /(?<![\p{L}\p{N}])(?:EXP\s*)?(\d+)\s*\/\s*(\d+)(?![\p{L}\p{N}])|[\p{L}\p{N}\p{M}]+|[^\s\p{L}\p{N}\p{M}]/giu;
+// A token is a fraction with an optional `EXP` (keyed by its value), a run of letters/digits that starts with a
+// letter or digit (keyed by baseNormalize, so case and diacritics, `ł` included, do not count) or a single other
+// character; a lone combining mark and the connectors `&`, `+`, `x` are skipped. ABV/grade noise is replaced by
+// NOISE_GAP before one tokenizing pass: the gap is neither a token nor whitespace, so it splits `Mosaic14°` into
+// `Mosaic`, keeps `14/` of `14/14°`, and never lets `EXP` join a fraction across `5%`. A name edge ends the run.
+const NOISE_GAP = '\u0000';
+const ANCHOR_TOKEN = /(?<![\p{L}\p{N}])(?:EXP\s*)?(\d+)\s*\/\s*(\d+)(?![\p{L}\p{N}])|[\p{L}\p{N}][\p{L}\p{N}\p{M}]*|[^\s\p{L}\p{N}\p{M}\u0000]/giu;
 const ANCHOR_SKIP = /^(?:&|\+|x)$/i;
 
 /**
@@ -244,19 +246,10 @@ function anchorKey(match: RegExpMatchArray): string {
 // One tokenization per name, however many fractions it carries.
 function fractionAnchors(raw: string, spans: readonly Span[]): string[] {
   if (spans.length === 0) return [];
-  const noise = findNoiseSpans(raw);
-  const blanked = maskSpans(raw, noise);
-  const tokens = [...raw.matchAll(ANCHOR_TOKEN)].flatMap((m) => {
-    const start = m.index;
-    const end = start + m[0].length;
-    if (ANCHOR_SKIP.test(m[0])) return [];
-    if (!noise.some((n) => n.start < end && start < n.end)) return [{ key: anchorKey(m), start, end }];
-    // A word that touches noise keeps its letters outside it; a fraction or a mark inside noise is noise.
-    if (m[1] !== undefined || !/[\p{L}\p{N}]/u.test(m[0])) return [];
-    return [...blanked.slice(start, end).matchAll(/[\p{L}\p{N}\p{M}]+/gu)]
-      .filter((piece) => !ANCHOR_SKIP.test(piece[0]))
-      .map((piece) => ({ key: `word:${baseNormalize(piece[0])}`, start: start + piece.index, end: start + piece.index + piece[0].length }));
-  });
+  const scan = maskSpans(raw, findNoiseSpans(raw), NOISE_GAP);
+  const tokens = [...scan.matchAll(ANCHOR_TOKEN)]
+    .filter((m) => !ANCHOR_SKIP.test(m[0]))
+    .map((m) => ({ key: anchorKey(m), start: m.index, end: m.index + m[0].length }));
   const upToWord = (run: readonly { key: string }[]): string[] => {
     const word = run.findIndex((t) => !t.key.startsWith('mark:'));
     return (word < 0 ? run : run.slice(0, word + 1)).map((t) => t.key);
