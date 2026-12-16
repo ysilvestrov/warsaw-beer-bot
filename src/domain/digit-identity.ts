@@ -224,12 +224,17 @@ function findBrandNumberSpans(name: string, context?: DigitIdentityContext): Spa
 // word or fraction, so a mark (`:`, `(`) never hides the word before it (`batch: 3/20` is not `IPA: EXP 3/20`).
 // A token is a fraction with an optional `EXP` (keyed by its value), a run of letters/digits (keyed by
 // baseNormalize, so case and diacritics, `ł` included, do not count) or a single other character; connectors and
-// ABV/grade noise is blanked before tokenizing (`Mosaic14°` keeps `Mosaic`), and a name edge ends the run.
+// tokens are read from the original name and then lose the characters of ABV/grade noise (`Mosaic14°` keeps
+// `Mosaic`; `EXP 5% 3/20` never joins `EXP` to the fraction), and a name edge ends the run.
 const ANCHOR_TOKEN = /(?<![\p{L}\p{N}])(?:EXP\s*)?(\d+)\s*\/\s*(\d+)(?![\p{L}\p{N}])|[\p{L}\p{N}\p{M}]+|[^\s\p{L}\p{N}\p{M}]/giu;
 const ANCHOR_SKIP = /^(?:&|\+|x)$/i;
 
-/** Per fraction: how many confirmed occurrences the peer has beyond the own side's, and the anchors of all of them. */
-type PeerPolish = ReadonlyMap<string, { surplus: number; anchors: readonly string[] }>;
+/**
+ * Per fraction: the anchors of the peer's confirmed occurrences that no own confirmed occurrence pairs with by anchor,
+ * and how many of them are left for own bare occurrences once the own confirmed ones without an anchor pair take
+ * theirs by value.
+ */
+type PeerPolish = ReadonlyMap<string, { need: number; anchors: readonly string[] }>;
 
 function anchorKey(match: RegExpMatchArray): string {
   if (match[1] !== undefined) return `fraction:${canon(match[1])}/${canon(match[2])}`;
@@ -239,10 +244,18 @@ function anchorKey(match: RegExpMatchArray): string {
 // One tokenization per name, however many fractions it carries.
 function fractionAnchors(raw: string, spans: readonly Span[]): string[] {
   if (spans.length === 0) return [];
-  const scan = maskSpans(raw, findNoiseSpans(raw));
-  const tokens = [...scan.matchAll(ANCHOR_TOKEN)]
-    .map((m) => ({ key: anchorKey(m), start: m.index, end: m.index + m[0].length }))
-    .filter((t) => !ANCHOR_SKIP.test(scan.slice(t.start, t.end)));
+  const noise = findNoiseSpans(raw);
+  const blanked = maskSpans(raw, noise);
+  const tokens = [...raw.matchAll(ANCHOR_TOKEN)].flatMap((m) => {
+    const start = m.index;
+    const end = start + m[0].length;
+    if (ANCHOR_SKIP.test(m[0])) return [];
+    if (!noise.some((n) => n.start < end && start < n.end)) return [{ key: anchorKey(m), start, end }];
+    // A word that touches noise keeps its letters outside it; a fraction or a mark inside noise is noise.
+    if (m[1] !== undefined || !/[\p{L}\p{N}]/u.test(m[0])) return [];
+    return [...blanked.slice(start, end).matchAll(/[\p{L}\p{N}\p{M}]+/gu)]
+      .map((piece) => ({ key: `word:${baseNormalize(piece[0])}`, start: start + piece.index, end: start + piece.index + piece[0].length }));
+  });
   const upToWord = (run: readonly { key: string }[]): string[] => {
     const word = run.findIndex((t) => !t.key.startsWith('mark:'));
     return (word < 0 ? run : run.slice(0, word + 1)).map((t) => t.key);
@@ -263,13 +276,20 @@ function multisetIncludes(whole: readonly string[], part: readonly string[]): bo
   });
 }
 
-// Own confirmed occurrences pair off with the peer's by value alone (#664 already confirms them); the rest of the
-// peer's confirmed occurrences are what a bare occurrence of the own side may pair with.
+// Own confirmed occurrences first pair with the peer's of the same anchor, so a bare date cannot borrow an anchor a
+// confirmed hop already matches; the own confirmed ones left over pair by value alone (#664 already confirms them).
 function peerPolish(peer: ReadonlyMap<string, readonly string[]>, own: ReadonlyMap<string, readonly string[]>): PeerPolish {
-  const result = new Map<string, { surplus: number; anchors: readonly string[] }>();
-  for (const [fraction, anchors] of peer) {
-    const surplus = anchors.length - (own.get(fraction)?.length ?? 0);
-    if (surplus > 0) result.set(fraction, { surplus, anchors });
+  const result = new Map<string, { need: number; anchors: readonly string[] }>();
+  for (const [fraction, peerAnchors] of peer) {
+    const free = [...peerAnchors];
+    let ownByValue = 0;
+    for (const anchor of own.get(fraction) ?? []) {
+      const i = free.indexOf(anchor);
+      if (i < 0) ownByValue++;
+      else free.splice(i, 1);
+    }
+    const need = free.length - ownByValue;
+    if (need > 0) result.set(fraction, { need, anchors: free });
   }
   return result;
 }
@@ -326,11 +346,11 @@ function findHopSpans(
   }
   if (peerConfirmedPolish && peerConfirmedPolish.size > 0) {
     // Whitelist, not a marker list: the bare occurrences of a fraction are promoted only when there are exactly as
-    // many as the peer's surplus and each pairs with its own peer occurrence of the same anchor; anything else stays
-    // ordinary digits.
+    // many as the peer occurrences left for them and each pairs with its own free peer occurrence of the same anchor;
+    // anything else stays ordinary digits.
     for (const [fraction, peer] of peerConfirmedPolish) {
       const own = pending.filter((code) => code.id === `PolishHops:${fraction}`);
-      if (own.length === peer.surplus && multisetIncludes(peer.anchors, fractionAnchors(raw, own))) spans.push(...own);
+      if (own.length === peer.need && multisetIncludes(peer.anchors, fractionAnchors(raw, own))) spans.push(...own);
     }
   }
   return spans;
