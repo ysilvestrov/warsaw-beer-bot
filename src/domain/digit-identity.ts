@@ -254,6 +254,7 @@ function fractionAnchors(raw: string, spans: readonly Span[]): string[] {
     // A word that touches noise keeps its letters outside it; a fraction or a mark inside noise is noise.
     if (m[1] !== undefined || !/[\p{L}\p{N}]/u.test(m[0])) return [];
     return [...blanked.slice(start, end).matchAll(/[\p{L}\p{N}\p{M}]+/gu)]
+      .filter((piece) => !ANCHOR_SKIP.test(piece[0]))
       .map((piece) => ({ key: `word:${baseNormalize(piece[0])}`, start: start + piece.index, end: start + piece.index + piece[0].length }));
   });
   const upToWord = (run: readonly { key: string }[]): string[] => {
