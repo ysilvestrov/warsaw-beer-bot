@@ -5128,3 +5128,46 @@ describe('#977 KAZIEMIERZ brewery typo: alcohol-free Pilsiwko', () => {
     expect(out.kind).toBe('not_found');
   });
 });
+
+
+describe('#1088 Polish hop fraction without local EXP', () => {
+  const recraftExp320 = {
+    bid: 5487910,
+    beer_name: 'Polish Hazy IPA: Amora Preta & Exp 3/20',
+    brewery_name: 'ReCraft',
+    style: 'IPA - New England / Hazy',
+    abv: 4.8,
+    global_rating: 3.69,
+    brewery_alias: ['browar recraft', 'recraft brewery'],
+    alias_alt: [],
+    rating_count: 261,
+  };
+
+  test('matches RECRAFT Brewery / Hazy Polish IPA Amora Preta & 3/20 14° to bid 5487910', async () => {
+    const search = fakeSearch(() => [recraftExp320]);
+    const out = await lookupBeer({
+      brewery: 'RECRAFT Brewery',
+      name: 'Hazy Polish IPA Amora Preta & 3/20 14°',
+      abv: 4.8,
+      style: 'Hazy Polish IPA',
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 5487910 } });
+  });
+
+  test('does not match when candidate carries a different Polish hop fraction (EXP 2/20)', async () => {
+    const search = fakeSearch(() => [{
+      ...recraftExp320,
+      bid: 9999999,
+      beer_name: 'Polish Hazy IPA: Amora Preta & Exp 2/20',
+    }]);
+    const out = await lookupBeer({
+      brewery: 'RECRAFT Brewery',
+      name: 'Hazy Polish IPA Amora Preta & 3/20 14°',
+      abv: 4.8,
+      style: 'Hazy Polish IPA',
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+});
