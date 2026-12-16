@@ -250,24 +250,41 @@ function fractionAnchors(raw: string, spans: readonly Span[]): string[] {
   const tokens = [...scan.matchAll(ANCHOR_TOKEN)]
     .filter((m) => !ANCHOR_SKIP.test(m[0]))
     .map((m) => ({ key: anchorKey(m), start: m.index, end: m.index + m[0].length }));
-  const upToWord = (run: readonly { key: string }[]): string[] => {
-    const word = run.findIndex((t) => !t.key.startsWith('mark:'));
-    return (word < 0 ? run : run.slice(0, word + 1)).map((t) => t.key);
+  // Tokens are sorted and do not overlap: find the first token at or after the span by binary search, then walk
+  // outwards only as far as the nearest word, so many fractions in one name stay linear.
+  const firstAtOrAfter = (pos: number): number => {
+    let lo = 0;
+    let hi = tokens.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tokens[mid].start < pos) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const walk = (from: number, step: 1 | -1): string[] => {
+    const keys: string[] = [];
+    for (let i = from; i >= 0 && i < tokens.length; i += step) {
+      keys.push(tokens[i].key);
+      if (!tokens[i].key.startsWith('mark:')) break;
+    }
+    return keys;
   };
   return spans.map((span) => JSON.stringify([
-    upToWord(tokens.filter((t) => t.end <= span.start).reverse()),
-    upToWord(tokens.filter((t) => t.start >= span.end)),
+    walk(firstAtOrAfter(span.start) - 1, -1),
+    walk(firstAtOrAfter(span.end), 1),
   ]));
 }
 
+function counts(values: readonly string[]): Map<string, number> {
+  const result = new Map<string, number>();
+  for (const value of values) result.set(value, (result.get(value) ?? 0) + 1);
+  return result;
+}
+
 function multisetIncludes(whole: readonly string[], part: readonly string[]): boolean {
-  const left = [...whole];
-  return part.every((value) => {
-    const i = left.indexOf(value);
-    if (i < 0) return false;
-    left.splice(i, 1);
-    return true;
-  });
+  const left = counts(whole);
+  return [...counts(part)].every(([value, n]) => (left.get(value) ?? 0) >= n);
 }
 
 // Own confirmed occurrences first pair with the peer's of the same anchor, so a bare date cannot borrow an anchor a
@@ -275,13 +292,14 @@ function multisetIncludes(whole: readonly string[], part: readonly string[]): bo
 function peerPolish(peer: ReadonlyMap<string, readonly string[]>, own: ReadonlyMap<string, readonly string[]>): PeerPolish {
   const result = new Map<string, { need: number; anchors: readonly string[] }>();
   for (const [fraction, peerAnchors] of peer) {
-    const free = [...peerAnchors];
+    const left = counts(peerAnchors);
     let ownByValue = 0;
     for (const anchor of own.get(fraction) ?? []) {
-      const i = free.indexOf(anchor);
-      if (i < 0) ownByValue++;
-      else free.splice(i, 1);
+      const n = left.get(anchor) ?? 0;
+      if (n === 0) ownByValue++;
+      else left.set(anchor, n - 1);
     }
+    const free = [...left].flatMap(([anchor, n]) => Array<string>(n).fill(anchor));
     const need = free.length - ownByValue;
     if (need > 0) result.set(fraction, { need, anchors: free });
   }
