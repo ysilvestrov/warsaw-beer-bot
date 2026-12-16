@@ -1,10 +1,10 @@
-const STYLE_WORDS = new Set([
+export const STYLE_WORDS = new Set([
   'ipa', 'apa', 'neipa', 'dipa', 'tipa', 'aipa', 'neneipa',
   'imperial', 'double', 'triple', 'session', 'dry', 'hopped', 'dh', 'ddh',
   'pils', 'pilsner', 'lager', 'stout', 'porter', 'weizen', 'wheat',
   'saison', 'sour', 'gose', 'lambic', 'barleywine', 'bock',
 ]);
-const SPEC_LABEL_WORDS = new Set(['alc', 'abv', 'ibu']);
+export const SPEC_LABEL_WORDS = new Set(['alc', 'abv', 'ibu']);
 export const BREWERY_NOISE = new Set([
   // English / Polish
   'browar', 'browary', 'brewery', 'brewing', 'co', 'company', 'contracts',

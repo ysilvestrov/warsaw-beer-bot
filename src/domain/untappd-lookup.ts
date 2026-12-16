@@ -13,7 +13,7 @@ import {
   stripBreweryFromName,
   leadingRun,
 } from './matcher';
-import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripSearchNoise, BREWERY_NOISE } from './normalize';
+import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripSearchNoise, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
 import { extractGrade, isAleStyle, isDark, extraDescriptorCount } from './czech-grade';
 import {
   buildSearchUrl,
@@ -39,6 +39,18 @@ const GENERIC_TYPO_RESCUE_NAMES = new Set([
   'stout', 'porter', 'weizen', 'wheat', 'saison', 'sour', 'gose', 'lambic',
   'barleywine', 'bock',
 ]);
+
+const STYLE_ABBR: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['ipa', new Set(['india pale ale'])],
+  ['apa', new Set(['american pale ale'])],
+  ['aipa', new Set(['american ipa', 'american india pale ale'])],
+  ['dipa', new Set(['double ipa', 'imperial ipa', 'double india pale ale', 'imperial india pale ale'])],
+  ['tipa', new Set(['triple ipa', 'triple india pale ale'])],
+  ['neipa', new Set(['new england ipa', 'new england india pale ale'])],
+]);
+
+const styleNameIdentity = (rawName: string, breweryNorm: string): string =>
+  stripBreweryFromName(baseNormalize(stripSearchNoise(rawName)), breweryNorm);
 interface FuzzyTarget {
   value: string;
   exactOnly: boolean;
@@ -758,6 +770,8 @@ export async function lookupBeer(
   const refusedStrictPools: SearchResult[] = [];
   // The rescue decides at most once per lookup: a match judge() proposed and a caller vetoed is not revived.
   let rescueDecided = false;
+  // #511: true if any matchAgainst call contributing to refusedStrictPools saw a truncated Algolia page.
+  let refusedTruncatedPage = false;
   // #964: the scored tie the latest matchAgainst call ended on with a terminal not_found, or null.
   let lastTie: ScoredTie | null = null;
   // #746: Untappd names with serial/line prefix through a colon (<prefix>: <tail>) when
@@ -898,10 +912,60 @@ export async function lookupBeer(
     if (isAlcoholClassMismatch(abv, identityName, winner)) return null;
     return winner;
   };
+  // #511: Narrow refusal refinement for single-token initialisms (3..10 letters) and finite
+  // style abbreviations (STYLE_ABBR) with corroborating ABV and untruncated Algolia pages.
+  const initialismRescue = (pool: SearchResult[]): SearchResult | null => {
+    if (abv == null || !Number.isFinite(abv) || refusedTruncatedPage) return null;
+    const breweryNorm = normalizeBrewery(brewery);
+    const origClean = styleNameIdentity(identityName, breweryNorm);
+    const inputClean = styleNameIdentity(name, breweryNorm);
+    if (origClean !== inputClean) return null;
+    if (!/^\p{L}{3,10}$/u.test(inputClean) || SPEC_LABEL_WORDS.has(inputClean)) return null;
+
+    if (pool.some((result) =>
+      styleNameIdentity(result.beer_name, normalizeBrewery(result.brewery_name)) === inputClean ||
+      candIdent(result).value === inputClean
+    )) {
+      return null;
+    }
+
+    const styleExpansions = STYLE_WORDS.has(inputClean) ? STYLE_ABBR.get(inputClean) : undefined;
+    if (STYLE_WORDS.has(inputClean) && !styleExpansions) return null;
+
+    const expansions: SearchResult[] = [];
+    for (const result of pool) {
+      if (isAlcoholClassMismatch(abv, identityName, result)) continue;
+      const candClean = styleNameIdentity(result.beer_name, normalizeBrewery(result.brewery_name));
+      if (candClean === inputClean) continue;
+      if (styleExpansions) {
+        if (!styleExpansions.has(candClean)) continue;
+      } else {
+        const candTokens = candClean.split(' ').filter(Boolean);
+        if (candTokens.length !== inputClean.length) continue;
+        if (candTokens.map((t) => t[0]).join('') !== inputClean) continue;
+      }
+      expansions.push(result);
+    }
+
+    if (expansions.some((result) => result.abv == null || !Number.isFinite(result.abv) || result.abv <= 0)) {
+      return null;
+    }
+
+    const hits = new Map<number, SearchResult>();
+    for (const result of expansions) {
+      if (Math.abs((result.abv as number) - abv) <= ABV_TOLERANCE) {
+        hits.set(result.bid, result);
+      }
+    }
+    return hits.size === 1 ? [...hits.values()][0] : null;
+  };
   // Refinement of a refusal only: a matched outcome passes through untouched.
   const judge = (results: SearchResult[]): LookupOutcome | null => {
     const outcome = matchAgainst(results);
     if (outcome?.kind === 'matched') return outcome;
+    if (lastStrictPool.length > 0 && results.length >= ALGOLIA_HITS_PER_PAGE) {
+      refusedTruncatedPage = true;
+    }
     refusedStrictPools.push(...lastStrictPool);
     if (outcome?.kind !== 'not_found') return outcome;
     // Uniqueness is over every strict pool this lookup refused so far, not just this one.
@@ -909,7 +973,8 @@ export async function lookupBeer(
       colonPrefixRescue(refusedStrictPools) ??
       movedLetterRescue(refusedStrictPools) ??
       styleAleSuffixRescue(refusedStrictPools) ??
-      seriesVariantAbvRescue(lastTie);
+      seriesVariantAbvRescue(lastTie) ??
+      initialismRescue(refusedStrictPools);
     if (!rescued) return outcome;
     rescueDecided = true;
     return { kind: 'matched', result: rescued };
@@ -1567,6 +1632,7 @@ export async function lookupBeer(
     : (colonPrefixRescue(refusedStrictPools) ??
       movedLetterRescue(refusedStrictPools) ??
       styleAleSuffixRescue(refusedStrictPools) ??
-      seriesVariantAbvRescue(lastTie));
+      seriesVariantAbvRescue(lastTie) ??
+      initialismRescue(refusedStrictPools));
   return rescued ? { kind: 'matched', result: rescued } : notFound();
 }
