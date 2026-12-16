@@ -1,8 +1,8 @@
 # Розщеплення хвоста броварні з дескриптором у `lookupBeer` (issue #933)
 
 Дата: 2026-12-16
-Статус: чернетка
-Spec-review: очікує рев'ю
+Статус: чекає на затвердження
+Spec-review: codex/gpt-6.1-sol @ 9ee957f (author: agy) — 2 findings: 2 fixed, 0 rejected
 
 Автор: агент triage-fixer (`docs/agent/triage-fixer.md`), автономний прогін Antigravity (`agy/issue-933-spec`).
 
@@ -18,13 +18,13 @@ Spec-review: очікує рев'ю
 **На чому стоїть рішення.**
 - На `origin/main` (`71963768`) жива проба `#933` відхиляє єдиний рядок (`probed: 1, rescued: 0, unrescued: 1`), хоча живий пошук Untappd за поточним запитом `Amber Bezalkoholowe IPA` уже повертає `Browar Amber — Bezalkoholowe IPA` (`bid 3806345`, `0.5%`, `2123` оцінок) і `Bezalkoholowe Tropical IPA` (`bid 6336959`, `0.5%`, `357` оцінок) `[проба]` (Тіло, П1, П2).
 - Обидва кандидати проходять суворий гейт броварні (`amber` — провідний префікс `amber bezalkoholowe ipa`), цифровий фільтр і охорону класу алкоголю (`0.0%` і `0.5%` обидва ≤ `0.7%`), але стадії назв бачать лише `IPA 0% 12°` без `Bezalkoholowe` і завершуються `not_found` `[проба]` (Тіло, П2).
-- У каталозі з 66 171 злінкованих пив рівно одна пара (`Kykao - Handcrafted` проти `Kykao` / `Handcrafted - Sour Berliner Weisse - Raspberry Edition (2025)`) збігається при перенесенні хвоста броварні в назву, і вона виключається забороною розщеплення, якщо серед знайдених кандидатів є броварня на повний вхідний рядок; серед 977 активних сиріт `68299` — єдиний збіг `[проба]` (Тіло, П3).
+- У каталозі з 66 171 злінкованих пив рівно одна пара (`Kykao - Handcrafted` проти `Kykao` / `Handcrafted - Sour Berliner Weisse - Raspberry Edition (2025)`) збігається при перенесенні хвоста броварні в назву, і вона виключається забороною розщеплення, якщо серед отриманих кандидатів є броварня на повний вхідний рядок; серед 977 активних сиріт `68299` — єдиний збіг `[проба]` (Тіло, П3).
 - Безалкогольна толерантність (`abv <= 0.7` і `result.abv <= 0.7`) необхідна для таких кранів, бо польські паби пишуть `0%` (`0.0`), тоді як Untappd тримає `0.5%` (`|0.0 - 0.5| = 0.5 > ABV_TOLERANCE = 0.3`); у зліпку `681` злінковане пиво має `0 < abv <= 0.7`, а `1 346` — `abv = 0` `[проба]` (Тіло, П3).
 - Додаткова логіка потрібна саме в `lookupBeer`, а не в парсері `ontap.pl`: парсер читає те, що паб справді написав у полі `.brewery`, і зміна парсера не врятує уже збережений рядок `68299` `[виведення]`.
 
 **Ключові рішення.**
 1. **Термінальний рятівний крок у `lookupBeer` (`breweryTailSplitRescue`) лише на відхилених суворих пулах (`refusedStrictPools`), без змін `normalizeName`/`normalizeBrewery`.** Відкинуто: змінювати `normalizeBrewery` або переписувати `sanitizeBrewery` — перше не зачіпає наявні рядки БД і створює розбіжність зі збереженими ключами, друге не рятує `68299` в `replay:issue` та `adjudicate`.
-2. **Розщеплювати лише одинарні броварні (без розділювача колаборацій) і блокувати розщеплення, коли серед отриманих кандидатів уже є броварня на повну нормалізовану назву входу.** Відкинуто: безумовне перенесення хвоста — на парі `Kykao - Handcrafted` проти `Kykao` це створювало б конфлікт із реальною складеною броварнею.
+2. **Виділяти хвіст із сирого тексту броварні після префікса `candAlias` зі збереженням чисел/номерів (`#7`, `0%`, `12°`), розщеплювати лише одинарні броварні (без розділювача колаборацій) і блокувати розщеплення, коли серед отриманих кандидатів уже є броварня на повну нормалізовану назву входу.** Відкинуто: брати хвіст із `normalizeBrewery` (воно стирає `#7` і числа серії, через що `Amber Galaxy #7 Brewery / IPA` міг би прийняти `Galaxy #4 IPA` через `number-fallback`) або розщеплювати безумовно (конфлікт на парі `Kykao - Handcrafted` проти `Kykao`).
 3. **Дозволяти різницю ABV до `0.7%` лише коли обидва боки безалкогольні (`abv <= 0.7` і `result.abv <= 0.7`), для решти тримати `ABV_TOLERANCE = 0.3`, а без вхідного ABV вимагати щонайменше 2 токени нормалізованої назви.** Відкинуто: безумовний `ABV_TOLERANCE = 0.3` (блокує `0.0%` на крані проти `0.5%` на Untappd) або повне ігнорування ABV (ризик переплутати різні варіанти міцності одного пива).
 4. **Не змінювати `matchPrepared` (`src/domain/matcher.ts`) у цьому PR.** Відкинуто: розширювати `#169` на `nn === ''` — проба П3 на 1 741 живих кранах не дала жодного додаткового збігу, а коли `68299` отримає `untappd_id = 3806345`, наявний рядок `match_links` (`id 128300`) уже посилається на `68299`.
 - **Розглянуто стандартне:** закрити `68299` ручним курованим піном (`68299 → 3806345`) через PR із рішенням — відкинуто, бо `68299` не має живих кранів зараз, а причина є системною для вхідних рядків із дескриптором у полі броварні (зокрема аналогічно сформованого `38906`: `Hösl Märzen Brewery / Oktoberfest`), і саме вона є темою `#933`.
@@ -68,13 +68,13 @@ Spec-review: очікує рев'ю
    - `isAlcoholClassMismatch(0.0, "IPA 0% 12°", cand1)` = `false`;
    - `nameIdentity("IPA 0% 12°", "amber bezalkoholowe ipa")` = `{ value: "ipa 0 12", restored: true }`, `candIdent(cand1)` = `{ value: "bezalkoholowe", restored: false }` → жодна наявна стадія `matchAgainst` не знаходить збігу, `lookupBeer` повертає `not_found`.
 4. Локальна симуляція `probe_933.ts` із `breweryTailSplitRescue` на тих самих двох кандидатах:
-   - Хвіст `"bezalkoholowe ipa"` + `"IPA 0% 12°"` нормалізується в `"bezalkoholowe"`, що за множиною токенів збігається лише з `cand1` (`3806345`, `"bezalkoholowe"`), і не збігається з `cand2` (`"bezalkoholowe tropical"`).
+   - Сирий хвіст `"Bezalkoholowe IPA"` + `"IPA 0% 12°"` нормалізується в `"bezalkoholowe"`, що за множиною токенів збігається лише з `cand1` (`3806345`, `"bezalkoholowe"`), і не збігається з `cand2` (`"bezalkoholowe tropical"`).
    - Результат: `matched` (`bid 3806345`).
 
 ### Проба П3 — охоплення каталогу, сиріт і живих кранів (`snapshot.db`)
 
 Скан усіх `67 178` пив (`66 171` злінкованих), `977` активних сиріт і `1 741` живих рядків кранів (`4 245` `match_links`):
-- Серед усіх `66 171` злінкованих пив зафіксовано рівно `1` пару зі збігом при розщепленні префікса броварні: `beers.id = 25996` (`Kykao - Handcrafted` / `Sour Berliner Weisse - Raspberry Edition (2025)`, `bid 6479503`) проти `beers.id = 25700` (`Kykao` / `Handcrafted - Sour Berliner Weisse - Raspberry Edition (2025)`, `bid 3965838`), яку повністю блокує перевірка наявності повної броварні серед кандидатів.
+- Серед усіх `66 171` злінкованих пив зафіксовано рівно `1` пару зі збігом при розщепленні префікса броварні: `beers.id = 25996` (`Kykao - Handcrafted` / `Sour Berliner Weisse - Raspberry Edition (2025)`, `bid 6479503`) проти `beers.id = 25700` (`Kykao` / `Handcrafted - Sour Berliner Weisse - Raspberry Edition (2025)`, `bid 3965838`), яку блокує перевірка наявності повної броварні серед отриманих кандидатів.
 - Серед усіх `977` активних сиріт єдиним рядком зі збігом у каталозі через хвіст броварні є `68299` (`#933`).
 - Серед усіх `1 741` живих рядків кранів із `normalizeName(beer_ref) === ''` зафіксовано `0` розщеплених збігів.
 - `matchPrepared` на `71963768` для `("Amber Bezalkoholowe IPA Brewery", "IPA 0% 12°", abv = 0.0)` повертає `null` (`nn === ''` пропускає `#169`, а `beers.id = 49090` `Browar Amber / IPA` з `abv = 5.8%` відкидається через `|5.8 - 0.0| > 0.3`).
@@ -89,7 +89,9 @@ Spec-review: очікує рев'ю
    - вхідна броварня не є колаборацією (`!BREWERY_COLLAB_SEP.test(brewery)`), а `inputBreweryNorm = normalizeBrewery(brewery)` непорожній;
    - у `seenCandidates` немає жодного кандидата, чий `breweryAliases(c.brewery_name)` містить `inputBreweryNorm` або починається з `inputBreweryNorm` як повного префікса (`leadingRun(ca, inputBreweryNorm)`);
    - у `refusedStrictPools` немає кандидата з прямою тотожною назвою або невідновленою ідентичністю;
-   - для кандидата в `refusedStrictPools` існує `candAlias ∈ breweryAliases(result.brewery_name)`, де `leadingRun(inputBreweryNorm, candAlias)` і `inputBreweryNorm !== candAlias`; хвіст `tail = inputBreweryNorm.slice(candAlias.length).trim()` разом із початковою назвою `identityName` (`reconstructedRaw = `${tail} ${identityName}``) після `stripBreweryFromName(normalizeName(reconstructedRaw), candAlias)` дає непорожню множину токенів, що дорівнює множині токенів канонічної назви кандидата `stripBreweryFromName(normalizeName(result.beer_name), normalizeBrewery(result.brewery_name))` (непорожня);
+   - для кандидата в `refusedStrictPools` існує `candAlias ∈ breweryAliases(result.brewery_name)`, де `leadingRun(inputBreweryNorm, candAlias)` і `inputBreweryNorm !== candAlias`;
+   - **виділення сирого хвоста без втрати цифр:** із сирого рядка `brewery` (після `stripLegalForm(canonicalizeBreweryBrand(brewery)).replace(SUPERSCRIPT_FOOTNOTE, '')`) відкушуються рівно провідні токени префікса `candAlias` (з урахуванням прилеглих `BREWERY_NOISE` і числових токенів усередині бренду) і знімаються кінцеві `BREWERY_NOISE`, лишаючи `rawTail` з усіма ідентифікаторами та номерами серії (`#7`, `0%`, `12°`, `2025`, `3/20`);
+   - разом із початковою назвою `identityName` (`reconstructedRaw = `${rawTail} ${identityName}``) нормалізоване ім'я `stripBreweryFromName(normalizeName(reconstructedRaw), candAlias)` дає непорожню множину токенів, що дорівнює множині токенів канонічної назви кандидата `stripBreweryFromName(normalizeName(result.beer_name), normalizeBrewery(result.brewery_name))` (непорожня);
    - повторні семантичні запобіжники над `reconstructedRaw`: `!isAlcoholClassMismatch(abv, reconstructedRaw, result)`, `!styleFamiliesContradict(reconstructedRaw, result.brewery_name, result.beer_name, result.brewery_name)` і `digitIdentity` не дає `'different'`;
    - перевірка ABV: якщо `abv != null && Number.isFinite(abv)`, то `result.abv` мусить бути відомим скінченним і або обидва боки безалкогольні (`abv <= 0.7 && result.abv <= 0.7`), або `result.abv > 0 && Math.abs(result.abv - abv) <= ABV_TOLERANCE`; якщо `abv == null`, нормалізована реконструйована назва мусить мати ≥ 2 токени;
    - умовам відповідає рівно один distinct `bid` (`hits.size === 1`).
@@ -99,22 +101,25 @@ Spec-review: очікує рев'ю
 
 - Юніт-тести в `src/domain/untappd-lookup.test.ts` (або окремий тестовий файл `src/domain/untappd-lookup.brewery-tail.test.ts`):
   - порятунок `Amber Bezalkoholowe IPA Brewery` / `IPA 0% 12°` (`abv: 0.0`) на `Browar Amber — Bezalkoholowe IPA` (`bid 3806345`, `0.5%`) при сусіді `Bezalkoholowe Tropical IPA` (`bid 6336959`);
-  - відмова при наявності кандидата на повну броварню (`Kykao - Handcrafted` проти `Kykao`);
+  - збереження цифр із сирого хвоста броварні: `Amber Galaxy #7 Brewery` / `IPA` (`6.0%`) проти єдиного кандидата `Browar Amber — Galaxy #4 IPA` (`6.0%`) мусить повертати `not_found` (не `number-fallback`);
+  - відмова при наявності кандидата на повну броварню (`Kykao - Handcrafted` проти `Kykao`) у захопленому пулі пошуку з конкуруючими ідентичностями;
   - відмова на колаборації (`A x B`);
   - відмова при суперечності ABV поза безалкогольним класом (`abv: 5.0` vs `6.0`) і при відсутньому ABV з однотокенною назвою;
-  - відмова при неоднозначності (`hits.size > 1`) або суперечності стилю/цифр у хвості;
+  - відмова при неоднозначності (`hits.size > 1`) або суперечності стилю у хвості;
   - збереження поведінки, коли вхідна назва має прямий збіг.
-- Повний гейт (`npm run typecheck && npm test`), `replay:links`/`replay:diff` (`changed: 0`) та `replay:issue-diff` для `#933`.
+- Повний гейт (`npm run typecheck && npm test`), `replay:links`/`replay:diff` (`changed: 0` для незміненого `matchPrepared`) та `replay:issue-diff` для `#933`.
 
 ## Заявка → доказ
 
 | Заявка | Де записується | Що це доводить | Сила |
 |---|---|---|---|
 | Пошук Untappd для `68299` повертає `3806345` і `6336959`, а наявний `lookupBeer` його відхиляє | вивід `replay:issue` та `data_agent_search` (П1, П2) | живий запит Algolia уже знаходить правильного кандидата; проблема лише в розборі полів у `lookupBeer` | сильна |
-| Наявність кандидата з повною броварнею запобігає хибному розщепленню `Kykao - Handcrafted` | скан усіх `66 171` злінкованих пив у `snapshot.db` (П3) + юніт-тест | єдина колізія в каталозі виключена інваріантом без зміни `normalizeBrewery` | сильна |
-| Решта існуючих кранів і сиріт не зазнають регресії | скан `1 741` кранів і `977` сиріт у `snapshot.db` (П3) + `replay:diff` після імплементації | жоден чинний лінк не змінюється (`changed: 0`) | сильна |
+| Розщеплення не змінює жодного результату чинних стадій `lookupBeer` і не плутає серійні номери у хвості броварні | термінальна позиція `breweryTailSplitRescue` (лише після `not_found`), вилучення `rawTail` із сирого тексту та юніт-тести на пулах із конкуруючими ідентичностями і `#7` vs `#4` | стадії `matchAgainst` не чіпаються; цифри хвоста броварні перевіряються так само суворо, як цифри назви | сильна |
+| Захист від повної броварні в пулі запобігає хибному розщепленню `Kykao - Handcrafted`, коли повна броварня є серед кандидатів пошуку | скан усіх `66 171` злінкованих пив і `977` сиріт у `snapshot.db` (П3) + юніт-тест із захопленим пулом | єдина зафіксована в каталозі колізія нейтралізується, коли пошук повертає реальну повну броварню (залежить від видачі Algolia) | середня |
 
 ## Рев'ю спеки
 
 | № | Перевірка | Рішення | Причина / що змінено |
 |---|---|---|---|
+| 1 | [6] Нормалізація хвоста броварні (`normalizeBrewery`) до перевірки цифр губить `#7` (`Amber Galaxy #7 Brewery` → `Galaxy #4 IPA` через `number-fallback`) | виправлено | §2 і §3 оновлено: хвіст `rawTail` вирізається із сирого рядка `brewery` після префікса `candAlias` зі збереженням чисел/маркерів серії (`#7`), і додано обов'язковий юніт-тест `Galaxy #7` vs `Galaxy #4` |
+| 2 | [4] Заявка про відсутність регресій у `lookupBeer` посилалася на `replay:diff` (`matchPrepared`), який не викликає `lookupBeer`, а скан каталогу не доводить склад пулів Algolia | виправлено | Таблицю «Заявка → доказ» звужено до реально виміряних тверджень (термінальна позиція в `lookupBeer`, юніт-тести з конкуруючими ідентичностями і сила «середня» там, де захист спирається на видачу Algolia) |
