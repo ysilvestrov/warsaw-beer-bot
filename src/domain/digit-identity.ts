@@ -224,11 +224,11 @@ function findBrandNumberSpans(name: string, context?: DigitIdentityContext): Spa
 // word or fraction, so a mark (`:`, `(`) never hides the word before it (`batch: 3/20` is not `IPA: EXP 3/20`).
 // A token is a fraction with an optional `EXP` (keyed by its value), a run of letters/digits that starts with a
 // letter or digit (keyed by baseNormalize, so case and diacritics, `ł` included, do not count) or a single other
-// character; a lone combining mark and the connectors `&`, `+`, `x` are skipped. ABV/grade noise is replaced by
+// character with its combining marks (`=\u0338` is not `=`); a lone combining mark and the connectors `&`, `+`, `x` are skipped. ABV/grade noise is replaced by
 // NOISE_GAP before one tokenizing pass: the gap is neither a token nor whitespace, so it splits `Mosaic14°` into
 // `Mosaic`, keeps `14/` of `14/14°`, and never lets `EXP` join a fraction across `5%`. A name edge ends the run.
 const NOISE_GAP = '\u0000';
-const ANCHOR_TOKEN = /(?<![\p{L}\p{N}])(?:EXP\s*)?(\d+)\s*\/\s*(\d+)(?![\p{L}\p{N}])|[\p{L}\p{N}][\p{L}\p{N}\p{M}]*|[^\s\p{L}\p{N}\p{M}\u0000]/giu;
+const ANCHOR_TOKEN = /(?<![\p{L}\p{N}])(?:EXP\s*)?(\d+)\s*\/\s*(\d+)(?![\p{L}\p{N}])|[\p{L}\p{N}][\p{L}\p{N}\p{M}]*|[^\s\p{L}\p{N}\p{M}\u0000]\p{M}*/giu;
 const ANCHOR_SKIP = /^(?:&|\+|x)$/i;
 
 /**
@@ -246,7 +246,8 @@ function anchorKey(match: RegExpMatchArray): string {
 // One tokenization per name, however many fractions it carries.
 function fractionAnchors(raw: string, spans: readonly Span[]): string[] {
   if (spans.length === 0) return [];
-  const scan = maskSpans(raw, findNoiseSpans(raw), NOISE_GAP);
+  // A NUL of the name itself is a mark, never a gap: replace it before the gaps go in (lengths stay the same).
+  const scan = maskSpans(raw.replaceAll(NOISE_GAP, '\uFFFD'), findNoiseSpans(raw), NOISE_GAP);
   const tokens = [...scan.matchAll(ANCHOR_TOKEN)]
     .filter((m) => !ANCHOR_SKIP.test(m[0]))
     .map((m) => ({ key: anchorKey(m), start: m.index, end: m.index + m[0].length }));
@@ -270,8 +271,16 @@ function fractionAnchors(raw: string, spans: readonly Span[]): string[] {
     }
     return keys;
   };
+  // A word that starts before the span may run into it (`Café3/20`, where the hop code starts after the accent):
+  // its part before the span is the nearest word, and the rest of it belongs to the fraction.
+  const left = (pos: number): string[] => {
+    const i = firstAtOrAfter(pos) - 1;
+    if (i < 0 || tokens[i].end <= pos) return walk(i, -1);
+    const head = scan.slice(tokens[i].start, pos).match(/^[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/u);
+    return head ? [`word:${baseNormalize(head[0])}`] : walk(i - 1, -1);
+  };
   return spans.map((span) => JSON.stringify([
-    walk(firstAtOrAfter(span.start) - 1, -1),
+    left(span.start),
     walk(firstAtOrAfter(span.end), 1),
   ]));
 }
