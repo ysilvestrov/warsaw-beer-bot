@@ -479,6 +479,7 @@ test.each<[string, string, DigitIdentity]>([
   ['IPA canned on (3/20)', 'IPA (EXP 3/20)', 'different'],
   ['IPA: 3/20', 'IPA: EXP 3/20', 'same'],
   ['IPA 3/20 Mosaic14°', 'IPA EXP 3/20 Mosaic', 'same'],
+  ['IPA 3/20 x14°', 'IPA EXP 3/20', 'same'],
   ['IPA EXP 3/20 (Mosaic) 3/20', 'IPA (Mosaic) EXP 3/20', 'different'],
   ['IPA vol. EXP 3/20 (3/20)', 'IPA EXP 3/20 (EXP 3/20)', 'same'],
   ['IPA dry hopped on: EXP 3/20 Mosaic; bottled on: 3/20 Mosaic', 'IPA dry hopped on: EXP 3/20 Mosaic; dry hopped with: EXP 3/20 Mosaic', 'different'],
