@@ -5655,5 +5655,85 @@ describe('#511 initialism and style abbreviation lookup', () => {
     });
     expect(out.kind).toBe('not_found');
   });
+
+  // PR #1135 review (round limit), finding 1: explicit alias claims refused on different pages, outside the
+  // strict pool, still name two beers for this row — the rescue must not pick a third one.
+  test('abstains when two distinct alias_alt identity hits were refused on separate pages', async () => {
+    const queries: string[] = [];
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      if (q.includes('First')) {
+        return [{ bid: 9990001, beer_name: 'Hoppy Thing', brewery_name: 'Unrelated Brewery', style: 'IPA', abv: 9.0, rating_count: 10, global_rating: null, alias_alt: ['First Ipa'] }];
+      }
+      if (q.includes('Second')) {
+        return [{ bid: 9990002, beer_name: 'Other Thing', brewery_name: 'Another Brewery', style: 'IPA', abv: 9.0, rating_count: 10, global_rating: null, alias_alt: ['Second Ipa'] }];
+      }
+      return [{ bid: 5300111, beer_name: 'India Pale Ale', brewery_name: 'Browar De Facto', style: 'IPA - American', abv: 4.7, rating_count: 69, global_rating: null }];
+    });
+    const out = await lookupBeer({
+      brewery: 'First Brewery / Second Brewery / De facto Brewery',
+      name: 'Ipa',
+      abv: 4.7,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+    expect(queries.some((q) => q.includes('First'))).toBe(true);
+    expect(queries.some((q) => q.includes('Second'))).toBe(true);
+  });
+
+  test('still rescues when the alias_alt identity hits refused on separate pages are one bid', async () => {
+    const search = fakeSearch((q) => {
+      if (q.includes('First')) {
+        return [{ bid: 9990001, beer_name: 'Hoppy Thing', brewery_name: 'Unrelated Brewery', style: 'IPA', abv: 9.0, rating_count: 10, global_rating: null, alias_alt: ['First Ipa'] }];
+      }
+      if (q.includes('Second')) {
+        return [{ bid: 9990001, beer_name: 'Hoppy Thing', brewery_name: 'Unrelated Brewery', style: 'IPA', abv: 9.0, rating_count: 10, global_rating: null, alias_alt: ['Second Ipa'] }];
+      }
+      return [{ bid: 5300111, beer_name: 'India Pale Ale', brewery_name: 'Browar De Facto', style: 'IPA - American', abv: 4.7, rating_count: 69, global_rating: null }];
+    });
+    const out = await lookupBeer({
+      brewery: 'First Brewery / Second Brewery / De facto Brewery',
+      name: 'Ipa',
+      abv: 4.7,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 5300111 } });
+  });
+
+  // Finding 2: observations of one bid that tie on every compared field but global_rating.
+  test('returns the same payload whichever order two observations differing only in global_rating arrive', async () => {
+    const low: SearchResult = { bid: 9990010, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 20, global_rating: 3.61 };
+    const high: SearchResult = { ...low, global_rating: 3.84 };
+    const run = (first: SearchResult, second: SearchResult) => lookupBeer({
+      brewery: 'First Brewery / Moczybroda',
+      name: 'LSD',
+      abv: 3.5,
+      search: fakeSearch((q) => [q.includes('First') ? first : second]),
+    });
+    const outA = await run(low, high);
+    const outB = await run(high, low);
+    expect(outA).toMatchObject({ kind: 'matched', result: { bid: 9990010, global_rating: 3.84 } });
+    expect(outB).toMatchObject({ kind: 'matched', result: { bid: 9990010, global_rating: 3.84 } });
+  });
+
+  // Finding 3: a brewery prefix glued to the initialism with a slash.
+  test('rescues Moczybroda/LSD where the brewery prefix is joined by a slash without spaces', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964, global_rating: null },
+    ]);
+    const out = await lookupBeer({ brewery: 'Moczybroda', name: 'Moczybroda/LSD', abv: 3.5, search });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 3302091 } });
+  });
+
+  // Finding 4: the same letters in decomposed (NFD) and precomposed (NFC) form decide the same way.
+  test('treats a decomposed accented initialism (LS\\u0301D) like its precomposed form (LŚD)', async () => {
+    const rows = (): SearchResult[] => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour - Fruited', abv: 3.5, rating_count: 1964, global_rating: null },
+    ];
+    const decomposed = await lookupBeer({ brewery: 'Moczybroda Brewery', name: 'LŚD', abv: 3.5, search: fakeSearch(rows) });
+    const precomposed = await lookupBeer({ brewery: 'Moczybroda Brewery', name: 'LŚD', abv: 3.5, search: fakeSearch(rows) });
+    expect(decomposed).toMatchObject({ kind: 'matched', result: { bid: 3302091 } });
+    expect(precomposed).toMatchObject({ kind: 'matched', result: { bid: 3302091 } });
+  });
 });
 
