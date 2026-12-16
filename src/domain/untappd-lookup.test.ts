@@ -670,6 +670,140 @@ describe('#369/#322 — relayed ABV does not select between approximate twins', 
     });
     expect(out.kind).toBe('not_found');
   });
+
+  test('abstains when first collab query page is truncated with zero strict hits (Finding 1)', async () => {
+    const fillers: SearchResult[] = Array.from({ length: 15 }, (_, i) => ({
+      bid: 9900000 + i,
+      beer_name: `Other Beer ${i + 1}`,
+      brewery_name: 'Unrelated Brewery',
+      style: 'Lager',
+      abv: 5.0,
+      rating_count: 5,
+      global_rating: null,
+    }));
+    const search = fakeSearch((q) => {
+      if (q.includes('First')) return fillers;
+      return [
+        { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 100, global_rating: null },
+      ];
+    });
+    const out = await lookupBeer({
+      brewery: 'First Brewery / Moczybroda',
+      name: 'LSD',
+      abv: 3.5,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains when an unresolved Stage 2a.5 tie exists outside the expansion candidate (Finding 2)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 9910001, beer_name: 'LSD Raspberry', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 50, global_rating: null },
+      { bid: 9910002, beer_name: 'LSD Cherry', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 50, global_rating: null },
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 10, global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Moczybroda Brewery',
+      name: 'LSD',
+      abv: 3.5,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains when ambiguous explicit identityHits exist in alias_alt (Finding 3)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 100, global_rating: null, alias_alt: ['Moczybroda LSD'] },
+      { bid: 9920002, beer_name: 'Moczybroda Special', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 100, global_rating: null, alias_alt: ['Moczybroda LSD'] },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Moczybroda Brewery',
+      name: 'LSD',
+      abv: 3.5,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains for ordinary non-uppercase single-word names (Red vs RED) and GENERIC_TYPO_RESCUE_NAMES (HELLES) (Findings 4 & 5)', async () => {
+    const redSearch = fakeSearch(() => [
+      { bid: 9930001, beer_name: 'Raspberry Eclipse Dream', brewery_name: 'Test Brewery', style: 'Ale', abv: 5.0, rating_count: 50, global_rating: null },
+    ]);
+    const redOut = await lookupBeer({
+      brewery: 'Test Brewery',
+      name: 'Red',
+      abv: 5.0,
+      search: redSearch,
+    });
+    expect(redOut.kind).toBe('not_found');
+
+    const hellesSearch = fakeSearch(() => [
+      { bid: 9930002, beer_name: 'Hop Every Little Lager Every Summer', brewery_name: 'Test Brewery', style: 'Lager', abv: 5.0, rating_count: 50, global_rating: null },
+    ]);
+    const hellesOut = await lookupBeer({
+      brewery: 'Test Brewery',
+      name: 'HELLES',
+      abv: 5.0,
+      search: hellesSearch,
+    });
+    expect(hellesOut.kind).toBe('not_found');
+  });
+
+  test('abstains when parenthetical edition qualifier is stripped by cleanup (LSD (Raspberry)) (Finding 6)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 100, global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Moczybroda Brewery',
+      name: 'LSD (Raspberry)',
+      abv: 3.5,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('matches supplementary Unicode initialism by code points rather than UTF-16 code units (Finding 7)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 9940001, beer_name: '𐐀lpha 𐐁eta 𐐂amma', brewery_name: 'Test Brewery', style: 'Ale', abv: 5.0, rating_count: 20, global_rating: null },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Test Brewery',
+      name: '𐐀𐐁𐐂',
+      abv: 5.0,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 9940001 } });
+  });
+
+  test('handles repeated observations of the same bid deterministically across pools regardless of order (Finding 8)', async () => {
+    const searchOrderA = fakeSearch((q) => {
+      if (q.includes('First')) {
+        return [{ bid: 9950001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 7.6, rating_count: 20, global_rating: null }];
+      }
+      return [{ bid: 9950001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 7.9, rating_count: 20, global_rating: null }];
+    });
+    const outA = await lookupBeer({
+      brewery: 'First Brewery / Moczybroda',
+      name: 'LSD',
+      abv: 7.6,
+      search: searchOrderA,
+    });
+    expect(outA).toMatchObject({ kind: 'matched', result: { bid: 9950001 } });
+
+    const searchOrderB = fakeSearch((q) => {
+      if (q.includes('First')) {
+        return [{ bid: 9950001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 7.9, rating_count: 20, global_rating: null }];
+      }
+      return [{ bid: 9950001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 7.6, rating_count: 20, global_rating: null }];
+    });
+    const outB = await lookupBeer({
+      brewery: 'First Brewery / Moczybroda',
+      name: 'LSD',
+      abv: 7.6,
+      search: searchOrderB,
+    });
+    expect(outB).toMatchObject({ kind: 'matched', result: { bid: 9950001 } });
+  });
 });
 
 describe('#382 query ladder', () => {
