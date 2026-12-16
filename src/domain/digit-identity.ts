@@ -133,7 +133,13 @@ const PREFIX_HOP = /(?<![\p{L}\p{N}])(HBC|BRU|NZH|YCR|PŁ|CF)[\s-]*(\d+)(?![\p{L
 const IDAHO_HOP = /(?<![\p{L}\p{N}])Idaho\s*7(?![\p{L}\p{N}])/giu;
 const FRACTION_HOP = /(?<![\p{L}\p{N}])(?:EXP\s*)?(\d+)\s*\/\s*(\d+)(?![\p{L}\p{N}])/giu;
 const POLISH_FRACTIONS = new Set(['2/20', '3/20', '5/39']);
-const FRACTION_MARKER = /(?:#|\b(?:no|nr|vol|batch|edition|part|series|kegged|bottled|released|date)\b\.?)(?:\s*[:\-]|\s+on(?:\s*[:\-])?)?\s*$/i;
+const FRACTION_MARKER = /(?:#|\b(?:no|nr|batch|series|kegged|bottled|released|date)\.?)\s*$/i;
+// Peer promotion only (#1088): a wrong promotion turns a date or a batch number into a hop code, so these guards
+// are wider than FRACTION_MARKER and tolerate any punctuation and spacing. They never touch a fraction that its own
+// side confirms, so standalone `readNameDigits` stays as #664 defines it.
+const PROMOTION_MARKER = /(?:#|\b(?:no|nr|vol|batch|edition|part|series|kegged|bottled|released|date)\b)[\s.:\-–]*(?:\bon\b[\s.:\-–]*)?$/i;
+const YEAR_DASH_BEFORE = /(?<![\p{L}\p{N}])(?:19|20)\d{2}\s*[-–]\s*$/u;
+const YEAR_DASH_AFTER = /^\s*[-–]\s*(?:19|20)\d{2}(?![\p{L}\p{N}])/u;
 const TAP_CODE = /(?<![\p{L}\p{N}])TAP[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
 const LAB_CODE = /(?<![\p{L}\p{N}])LAB[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
 const EL_CODE = /(?<![\p{L}\p{N}])EL[\s-]*(\d+)(?![\p{L}\p{N}])/giu;
@@ -241,11 +247,8 @@ function findHopSpans(
   for (const match of scan.matchAll(FRACTION_HOP)) {
     const span = { start: match.index, end: match.index + match[0].length };
     const fraction = `${canon(match[1])}/${canon(match[2])}`;
-    const hasYearDash = /(?<![\p{L}\p{N}])(?:19|20)\d{2}[-–]$/u.test(scan.slice(0, span.start))
-      || /^[-–](?:19|20)\d{2}(?![\p{L}\p{N}])/u.test(scan.slice(span.end));
-    // Check FRACTION_MARKER on unmasked `name` so `#`-masked ABV/grade noise (`14°:` -> `###:`) never matches `#`.
     if (!POLISH_FRACTIONS.has(fraction) || !completeCode(name, span)
-      || (!/^EXP/i.test(match[0]) && hasYearDash) || FRACTION_MARKER.test(name.slice(0, span.start))) continue;
+      || FRACTION_MARKER.test(scan.slice(0, span.start))) continue;
     const code: CodeSpan = { ...span, kind: 'hop', id: `PolishHops:${fraction}` };
     if (/^EXP/i.test(match[0]) || hasPolishHopsLabel(localRegion(scan, span))
       || (context && side && hasPolishHopsLabel(context[side].brewery ?? ''))) {
@@ -273,14 +276,14 @@ function findHopSpans(
     }
   }
   if (peerConfirmedPolish && peerConfirmedPolish.size > 0) {
-    const remaining = new Map(peerConfirmedPolish);
-    for (const code of pending) {
-      const fraction = code.id.slice('PolishHops:'.length);
-      const left = remaining.get(fraction) ?? 0;
-      if (left > 0) {
-        remaining.set(fraction, left - 1);
-        spans.push(code);
-      }
+    // Unmasked `name` for the marker: masked ABV/grade noise (`14°:` -> `###:`) must not read as `#`.
+    const promotable = pending.filter((code) => !PROMOTION_MARKER.test(name.slice(0, code.start))
+      && !YEAR_DASH_BEFORE.test(scan.slice(0, code.start)) && !YEAR_DASH_AFTER.test(scan.slice(code.end)));
+    // One-to-one pairing: each promoted occurrence needs its own unmatched peer occurrence and vice versa;
+    // when the counts differ, no occurrence of that fraction is promoted.
+    for (const [fraction, count] of peerConfirmedPolish) {
+      const own = promotable.filter((code) => code.id === `PolishHops:${fraction}`);
+      if (own.length === count) spans.push(...own);
     }
   }
   return spans;

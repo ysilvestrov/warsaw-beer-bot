@@ -440,12 +440,37 @@ test.each<[string, string, DigitIdentity]>([
   ['IPA 3/20 (3/20)', 'IPA EXP 3/20 (EXP 3/20)', 'same'],
   ['IPA EXP 3/20 (3/20)', 'IPA EXP 3/20', 'different'],
   ['IPA 3/20 (3/20)', 'IPA EXP 3/20', 'different'],
+  ['IPA 2026- 3/20', 'IPA 2026 EXP 3/20', 'different'],
+  ['IPA 2026 EXP 3/20', 'IPA 2026- 3/20', 'number-fallback'],
+  ['IPA 2026 -3/20', 'IPA 2026 EXP 3/20', 'different'],
+  ['IPA 3/20 -2026', 'IPA 2026 EXP 3/20', 'different'],
+  ['IPA 2026 EXP 3/20', 'IPA 3/20 -2026', 'number-fallback'],
+  ['IPA 3/20 - 2026', 'IPA EXP 3/20 - 2026', 'different'],
+  ['IPA EXP 3/20 - 2026', 'IPA 3/20 - 2026', 'number-fallback'],
+  ['IPA (bottled: on 3/20)', 'IPA EXP 3/20', 'different'],
+  ['IPA EXP 3/20', 'IPA (bottled: on 3/20)', 'number-fallback'],
+  ['IPA (bottled - on 3/20)', 'IPA EXP 3/20', 'different'],
+  ['IPA 3/20 (3/20)', 'IPA EXP 3/20 (EXP 3/20) (EXP 3/20)', 'different'],
+  ['IPA EXP 3/20 (EXP 3/20) (EXP 3/20)', 'IPA 3/20 (3/20)', 'number-fallback'],
+  ['IPA EXP 3/20 (3/20)', 'IPA EXP 3/20 (EXP 3/20)', 'same'],
+  ['IPA vol. EXP 3/20', 'IPA EXP 3/20', 'same'],
+  ['IPA EXP 3/20', 'IPA kegged: EXP 3/20', 'same'],
 ])('#1088 negative boundary %s / %s → %s', (a, b, expected) => {
   expect(digitIdentity(readNameDigits(a), readNameDigits(b), {
     input: { name: a, brewery: 'ReCraft' },
     candidate: { name: b, brewery: 'ReCraft' },
   })).toBe(expected);
 });
+});
+
+test('#1088 promotion guards leave standalone readNameDigits of self-confirmed fractions alone', () => {
+  const hop = {
+    numbers: [], soft: [], grades: [], versions: [], years: [], hasLetters: true, hops: ['PolishHops:3/20'],
+  };
+  expect(readNameDigits('IPA vol. EXP 3/20')).toEqual(hop);
+  expect(readNameDigits('IPA kegged: EXP 3/20')).toEqual(hop);
+  expect(readNameDigits('IPA bottled on EXP 3/20')).toEqual(hop);
+  expect(readNameDigits('IPA Polish Hops 3/20 - 2026')).toEqual({ ...hop, years: ['2026'] });
 });
 
 describe('#664 brewery number spans', () => {
