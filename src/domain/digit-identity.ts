@@ -246,11 +246,16 @@ function anchorKey(match: RegExpMatchArray): string {
 // One tokenization per name, however many fractions it carries.
 function fractionAnchors(raw: string, spans: readonly Span[]): string[] {
   if (spans.length === 0) return [];
-  // A NUL of the name itself is a mark, never a gap: replace it before the gaps go in (lengths stay the same).
+  // A NUL of the name itself is a mark, never a gap: it stands in as U+FFFD for tokenizing (lengths stay the same),
+  // and a mark is keyed by the characters of the original name, so the stand-in never equals a real U+FFFD.
   const scan = maskSpans(raw.replaceAll(NOISE_GAP, '\uFFFD'), findNoiseSpans(raw), NOISE_GAP);
   const tokens = [...scan.matchAll(ANCHOR_TOKEN)]
     .filter((m) => !ANCHOR_SKIP.test(m[0]))
-    .map((m) => ({ key: anchorKey(m), start: m.index, end: m.index + m[0].length }));
+    .map((m) => {
+      const key = anchorKey(m);
+      const end = m.index + m[0].length;
+      return { key: key.startsWith('mark:') ? `mark:${raw.slice(m.index, end)}` : key, start: m.index, end };
+    });
   // Tokens are sorted and do not overlap: find the first token at or after the span by binary search, then walk
   // outwards only as far as the nearest word, so many fractions in one name stay linear.
   const firstAtOrAfter = (pos: number): number => {
