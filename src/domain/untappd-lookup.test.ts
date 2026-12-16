@@ -804,6 +804,101 @@ describe('#369/#322 — relayed ABV does not select between approximate twins', 
     });
     expect(outB).toMatchObject({ kind: 'matched', result: { bid: 9950001 } });
   });
+
+  test('abstains when tie bid matches only an earlier non-tie title (Finding 4)', async () => {
+    const search = fakeSearch((q) => {
+      if (q.includes('First')) {
+        return [
+          { bid: 9960001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 10, global_rating: null },
+        ];
+      }
+      return [
+        { bid: 9960001, beer_name: 'LSD Raspberry', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 50, global_rating: null },
+        { bid: 9960002, beer_name: 'LSD Cherry', brewery_name: 'Moczybroda', style: 'Sour', abv: 3.5, rating_count: 50, global_rating: null },
+      ];
+    });
+    const out = await lookupBeer({
+      brewery: 'First Brewery / Moczybroda',
+      name: 'LSD',
+      abv: 3.5,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('picks the closer ABV SearchResult payload deterministically across repeated observations (Finding 5)', async () => {
+    const searchOrderA = fakeSearch((q) => {
+      if (q.includes('First')) {
+        return [{ bid: 9970001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 7.7, rating_count: 20, global_rating: null }];
+      }
+      return [{ bid: 9970001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 7.6, rating_count: 20, global_rating: null }];
+    });
+    const outA = await lookupBeer({
+      brewery: 'First Brewery / Moczybroda',
+      name: 'LSD',
+      abv: 7.6,
+      search: searchOrderA,
+    });
+    expect(outA).toMatchObject({ kind: 'matched', result: { bid: 9970001, abv: 7.6 } });
+
+    const searchOrderB = fakeSearch((q) => {
+      if (q.includes('First')) {
+        return [{ bid: 9970001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 7.6, rating_count: 20, global_rating: null }];
+      }
+      return [{ bid: 9970001, beer_name: 'Light Sour Delicious', brewery_name: 'Moczybroda', style: 'Sour', abv: 7.7, rating_count: 20, global_rating: null }];
+    });
+    const outB = await lookupBeer({
+      brewery: 'First Brewery / Moczybroda',
+      name: 'LSD',
+      abv: 7.6,
+      search: searchOrderB,
+    });
+    expect(outB).toMatchObject({ kind: 'matched', result: { bid: 9970001, abv: 7.6 } });
+  });
+
+  test('abstains for mixed-script uncased tokens (A東京) and brewery-prefix-masked lowercase tokens (LSD lsd) (Findings 6 & 7)', async () => {
+    const mixedSearch = fakeSearch(() => [
+      { bid: 9980001, beer_name: 'Alpha 東風 京橋', brewery_name: 'Test Brewery', style: 'Ale', abv: 5.0, rating_count: 20, global_rating: null },
+    ]);
+    const mixedOut = await lookupBeer({
+      brewery: 'Test Brewery',
+      name: 'A東京',
+      abv: 5.0,
+      search: mixedSearch,
+    });
+    expect(mixedOut.kind).toBe('not_found');
+
+    const maskedSearch = fakeSearch(() => [
+      { bid: 3302091, beer_name: 'Light Sour Delicious', brewery_name: 'LSD Brewery', style: 'Sour', abv: 3.5, rating_count: 100, global_rating: null },
+    ]);
+    const maskedOut = await lookupBeer({
+      brewery: 'LSD Brewery',
+      name: 'LSD lsd',
+      abv: 3.5,
+      search: maskedSearch,
+    });
+    expect(maskedOut.kind).toBe('not_found');
+  });
+
+  test('allows style abbreviation rescue after a single ABV-contradicting identityHit in an earlier query (Finding 8)', async () => {
+    const search = fakeSearch((q) => {
+      if (q.includes('First')) {
+        return [
+          { bid: 5300111, beer_name: 'India Pale Ale', brewery_name: 'Browar De Facto', style: 'IPA - American', abv: 9.0, rating_count: 69, global_rating: null, alias_alt: ['First Ipa'] },
+        ];
+      }
+      return [
+        { bid: 5300111, beer_name: 'India Pale Ale', brewery_name: 'Browar De Facto', style: 'IPA - American', abv: 4.7, rating_count: 69, global_rating: null },
+      ];
+    });
+    const out = await lookupBeer({
+      brewery: 'First Brewery / De facto Brewery',
+      name: 'Ipa',
+      abv: 4.7,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 5300111, abv: 4.7 } });
+  });
 });
 
 describe('#382 query ladder', () => {
