@@ -719,69 +719,44 @@ function extractBreweryRawTail(rawBrewery: string, candAlias: string): string | 
   if (!cleaned) return null;
 
   const rawTokens = cleaned.split(/\s+/).filter(Boolean);
-  let rawIdx = 0;
   let aliasIdx = 0;
-  let splitPrefixRemainder: string | null = null;
+  const tailTokens: string[] = [];
 
-  while (rawIdx < rawTokens.length && aliasIdx < aliasTokens.length) {
-    const rawTok = rawTokens[rawIdx];
-    const subNorms = baseNormalize(rawTok)
-      .split(' ')
-      .filter((t) => t && !BREWERY_NOISE.has(t) && !/^\d+$/.test(t));
-
-    if (subNorms.length === 0) {
-      rawIdx++;
+  for (const rawTok of rawTokens) {
+    if (aliasIdx === aliasTokens.length) {
+      tailTokens.push(rawTok);
       continue;
     }
 
-    const remaining = aliasTokens.length - aliasIdx;
-    if (subNorms.length <= remaining && subNorms.every((t, j) => t === aliasTokens[aliasIdx + j])) {
-      aliasIdx += subNorms.length;
-      rawIdx++;
-      continue;
-    }
-
-    if (subNorms.length > remaining) {
-      const pieces = rawTok.split(/([^\p{L}\p{N}]+)/u).filter(Boolean);
-      let pieceIdx = 0;
-      while (pieceIdx < pieces.length && aliasIdx < aliasTokens.length) {
-        const pieceNorms = baseNormalize(pieces[pieceIdx])
-          .split(' ')
-          .filter((t) => t && !BREWERY_NOISE.has(t) && !/^\d+$/.test(t));
-        if (pieceNorms.length === 0) {
-          pieceIdx++;
-          continue;
-        }
-        if (
-          pieceNorms.length <= aliasTokens.length - aliasIdx &&
-          pieceNorms.every((t, j) => t === aliasTokens[aliasIdx + j])
-        ) {
-          aliasIdx += pieceNorms.length;
-          pieceIdx++;
-        } else {
-          break;
-        }
+    const pieces = rawTok.split(/([^\p{L}\p{N}]+)/u).filter(Boolean);
+    let pieceIdx = 0;
+    while (pieceIdx < pieces.length && aliasIdx < aliasTokens.length) {
+      const pieceNorms = baseNormalize(pieces[pieceIdx])
+        .split(' ')
+        .filter((t) => t && !BREWERY_NOISE.has(t) && !/^\d+$/.test(t));
+      if (pieceNorms.length === 0) {
+        pieceIdx++;
+        continue;
       }
-      if (aliasIdx === aliasTokens.length) {
-        while (pieceIdx < pieces.length && /^[^\p{L}\p{N}]+$/u.test(pieces[pieceIdx])) {
-          pieceIdx++;
-        }
-        const rem = pieces.slice(pieceIdx).join('').trim();
-        if (rem) splitPrefixRemainder = rem;
-        rawIdx++;
-        break;
+      if (
+        pieceNorms.length <= aliasTokens.length - aliasIdx &&
+        pieceNorms.every((t, j) => t === aliasTokens[aliasIdx + j])
+      ) {
+        aliasIdx += pieceNorms.length;
+        pieceIdx++;
+      } else {
+        return null;
       }
     }
 
-    return null;
+    if (aliasIdx === aliasTokens.length && pieceIdx < pieces.length) {
+      const rem = pieces.slice(pieceIdx).join('').replace(/^[-–—/:,.\s]+/u, '').trim();
+      if (rem) tailTokens.push(rem);
+    }
   }
 
   if (aliasIdx < aliasTokens.length) return null;
 
-  const tailTokens = [
-    ...(splitPrefixRemainder ? [splitPrefixRemainder] : []),
-    ...rawTokens.slice(rawIdx),
-  ];
   while (tailTokens.length > 0 && BREWERY_NOISE.has(baseNormalize(tailTokens[tailTokens.length - 1]))) {
     tailTokens.pop();
   }
