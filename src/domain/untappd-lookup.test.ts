@@ -5858,17 +5858,23 @@ describe('#933 brewery tail split rescue', () => {
     expect(out).toMatchObject({ kind: 'matched', result: { bid: 3806345 } });
   });
 
-  test('preserves raw brewery tail digits so Amber Galaxy #7 Brewery / IPA does not match Galaxy #4 IPA', async () => {
-    const search = fakeSearch(() => [
+  test('preserves raw brewery tail digits (spaced and hyphen-joined) so Galaxy #7 does not match Galaxy #4 IPA', async () => {
+    const rows = () => [
       { bid: 9991001, beer_name: 'Galaxy #4 IPA', brewery_name: 'Browar Amber', style: 'IPA - American', abv: 6.0, rating_count: 100, global_rating: 3.7 },
-    ]);
-    const out = await lookupBeer({
+    ];
+    const spaced = await lookupBeer({
       brewery: 'Amber Galaxy #7 Brewery',
       name: 'IPA',
       abv: 6.0,
-      search,
+      search: fakeSearch(rows),
     });
-    expect(out.kind).toBe('not_found');
+    const glued = await lookupBeer({
+      brewery: 'Amber-#7 Galaxy Brewery',
+      name: 'IPA',
+      abv: 6.0,
+      search: fakeSearch(rows),
+    });
+    expect([spaced.kind, glued.kind]).toEqual(['not_found', 'not_found']);
   });
 
   test('abstains when seenCandidates contains a full-brewery match (Kykao - Handcrafted vs Kykao)', async () => {
@@ -5984,12 +5990,14 @@ describe('#933 brewery tail split rescue', () => {
 
   test('preserves refusal when input name directly matches a candidate in the pool', async () => {
     const search = fakeSearch(() => [
-      { bid: 49090, beer_name: 'IPA', brewery_name: 'Browar Amber', style: 'IPA', abv: 0.5, rating_count: 100, global_rating: 3.1 },
+      { bid: 9992001, beer_name: 'Galaxy', brewery_name: 'Browar Amber', style: 'IPA', abv: 5.0, global_rating: null },
+      { bid: 9992002, beer_name: 'Galaxy', brewery_name: 'Browar Amber', style: 'IPA', abv: 6.0, global_rating: null },
+      { bid: 9992003, beer_name: 'Tropical Galaxy', brewery_name: 'Browar Amber', style: 'IPA', abv: 5.0, global_rating: null },
     ]);
     const out = await lookupBeer({
-      brewery: 'Amber IPA Brewery',
-      name: 'IPA',
-      abv: 0.0,
+      brewery: 'Amber Tropical Brewery',
+      name: 'Galaxy',
+      abv: 5.0,
       search,
     });
     expect(out.kind).toBe('not_found');
