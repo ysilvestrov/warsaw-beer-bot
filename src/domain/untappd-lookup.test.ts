@@ -5842,3 +5842,169 @@ describe('#511 initialism and style abbreviation lookup', () => {
     expect(out.kind).toBe('not_found');
   });
 });
+
+describe('#933 brewery tail split rescue', () => {
+  test('rescues Amber Bezalkoholowe IPA Brewery / IPA 0% 12° (0.0%) to Browar Amber — Bezalkoholowe IPA (0.5%) despite Tropical sibling', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3806345, beer_name: 'Bezalkoholowe IPA', brewery_name: 'Browar Amber', style: 'IPA - American', abv: 0.5, rating_count: 2123, global_rating: 3.12 },
+      { bid: 6336959, beer_name: 'Bezalkoholowe Tropical IPA', brewery_name: 'Browar Amber', style: 'IPA - Other', abv: 0.5, rating_count: 357, global_rating: 3.28 },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Amber Bezalkoholowe IPA Brewery',
+      name: 'IPA 0% 12°',
+      abv: 0.0,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 3806345 } });
+  });
+
+  test('preserves raw brewery tail digits so Amber Galaxy #7 Brewery / IPA does not match Galaxy #4 IPA', async () => {
+    const search = fakeSearch(() => [
+      { bid: 9991001, beer_name: 'Galaxy #4 IPA', brewery_name: 'Browar Amber', style: 'IPA - American', abv: 6.0, rating_count: 100, global_rating: 3.7 },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Amber Galaxy #7 Brewery',
+      name: 'IPA',
+      abv: 6.0,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains when seenCandidates contains a full-brewery match (Kykao - Handcrafted vs Kykao)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3965838, beer_name: 'Handcrafted Weizen', brewery_name: 'Kykao', style: 'Wheat Beer', abv: 4.5, rating_count: 150, global_rating: 3.6 },
+      { bid: 6479503, beer_name: 'Sour Weizen #2', brewery_name: 'Kykao - Handcrafted', style: 'Wheat Beer', abv: 5.5, rating_count: 50, global_rating: 3.5 },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Kykao - Handcrafted',
+      name: 'Weizen',
+      abv: 4.5,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains on collaboration brewery strings', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3806345, beer_name: 'Bezalkoholowe IPA', brewery_name: 'Browar Amber', style: 'IPA - American', abv: 0.5, rating_count: 2123, global_rating: 3.12 },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Amber Bezalkoholowe / Browar X',
+      name: 'IPA 0% 12°',
+      abv: 0.0,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('abstains on ABV contradiction outside non-alcoholic class and when non-alcoholic > 0.7%', async () => {
+    const searchAlcoholic = fakeSearch(() => [
+      { bid: 9991002, beer_name: 'Galaxy IPA', brewery_name: 'Browar Amber', style: 'IPA - American', abv: 6.0, rating_count: 50, global_rating: 3.8 },
+    ]);
+    const outAlcoholic = await lookupBeer({
+      brewery: 'Amber Galaxy Brewery',
+      name: 'IPA',
+      abv: 5.0,
+      search: searchAlcoholic,
+    });
+    expect(outAlcoholic.kind).toBe('not_found');
+
+    const searchHighNa = fakeSearch(() => [
+      { bid: 3806345, beer_name: 'Bezalkoholowe IPA', brewery_name: 'Browar Amber', style: 'IPA - American', abv: 0.8, rating_count: 100, global_rating: 3.1 },
+    ]);
+    const outHighNa = await lookupBeer({
+      brewery: 'Amber Bezalkoholowe IPA Brewery',
+      name: 'IPA 0% 12°',
+      abv: 0.0,
+      search: searchHighNa,
+    });
+    expect(outHighNa.kind).toBe('not_found');
+  });
+
+  test('requires at least two reconstructed name tokens when input ABV is null, and requires candidate ABV when input ABV is known', async () => {
+    const searchSingle = fakeSearch(() => [
+      { bid: 3806345, beer_name: 'Bezalkoholowe IPA', brewery_name: 'Browar Amber', style: 'IPA - American', abv: 0.5, rating_count: 2123, global_rating: 3.12 },
+    ]);
+    const outSingle = await lookupBeer({
+      brewery: 'Amber Bezalkoholowe Brewery',
+      name: 'IPA',
+      abv: null,
+      search: searchSingle,
+    });
+    expect(outSingle.kind).toBe('not_found');
+
+    const searchMulti = fakeSearch(() => [
+      { bid: 6336959, beer_name: 'Bezalkoholowe Tropical IPA', brewery_name: 'Browar Amber', style: 'IPA - Other', abv: 0.5, rating_count: 357, global_rating: 3.28 },
+    ]);
+    const outMulti = await lookupBeer({
+      brewery: 'Amber Bezalkoholowe Tropical Brewery',
+      name: 'IPA',
+      abv: null,
+      search: searchMulti,
+    });
+    expect(outMulti).toMatchObject({ kind: 'matched', result: { bid: 6336959 } });
+
+    const searchNullCandAbv = fakeSearch(() => [
+      { bid: 9991004, beer_name: 'Galaxy IPA', brewery_name: 'Browar Amber', style: 'IPA', abv: null, rating_count: 20, global_rating: null },
+    ]);
+    const outNullCandAbv = await lookupBeer({
+      brewery: 'Amber Galaxy Brewery',
+      name: 'IPA',
+      abv: 6.0,
+      search: searchNullCandAbv,
+    });
+    expect(outNullCandAbv.kind).toBe('not_found');
+  });
+
+  test('abstains on ambiguity across multiple distinct bids and on style-family contradiction in tail', async () => {
+    const searchAmbiguous = fakeSearch(() => [
+      { bid: 3806345, beer_name: 'Bezalkoholowe IPA', brewery_name: 'Browar Amber', style: 'IPA - American', abv: 0.5, rating_count: 2123, global_rating: 3.12 },
+      { bid: 3806346, beer_name: 'Bezalkoholowe IPA (2025)', brewery_name: 'Browar Amber', style: 'IPA - American', abv: 0.5, rating_count: 40, global_rating: 3.2 },
+    ]);
+    const outAmbiguous = await lookupBeer({
+      brewery: 'Amber Bezalkoholowe IPA Brewery',
+      name: 'IPA 0% 12°',
+      abv: 0.0,
+      search: searchAmbiguous,
+    });
+    expect(outAmbiguous.kind).toBe('not_found');
+
+    const searchStyleMismatch = fakeSearch(() => [
+      { bid: 9991003, beer_name: 'Galaxy Stout', brewery_name: 'Browar Amber', style: 'Stout', abv: 5.0, rating_count: 80, global_rating: 3.8 },
+    ]);
+    const outStyleMismatch = await lookupBeer({
+      brewery: 'Amber Galaxy Pils Brewery',
+      name: 'DDH',
+      abv: 5.0,
+      search: searchStyleMismatch,
+    });
+    expect(outStyleMismatch.kind).toBe('not_found');
+  });
+
+  test('preserves refusal when input name directly matches a candidate in the pool', async () => {
+    const search = fakeSearch(() => [
+      { bid: 49090, beer_name: 'IPA', brewery_name: 'Browar Amber', style: 'IPA', abv: 0.5, rating_count: 100, global_rating: 3.1 },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Amber IPA Brewery',
+      name: 'IPA',
+      abv: 0.0,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('splits hyphenated brand-tail prefix with leading brewery noise', async () => {
+    const search = fakeSearch(() => [
+      { bid: 3806345, beer_name: 'Bezalkoholowe IPA', brewery_name: 'Browar Amber', style: 'IPA - American', abv: 0.5, rating_count: 2123, global_rating: 3.12 },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Browar Amber-Bezalkoholowe IPA Brewery',
+      name: 'IPA 0%',
+      abv: 0.0,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 3806345 } });
+  });
+});

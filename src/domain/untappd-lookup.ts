@@ -13,7 +13,7 @@ import {
   stripBreweryFromName,
   leadingRun,
 } from './matcher';
-import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripSearchNoise, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
+import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
 import { styleNameIdentity } from './style-identity';
 import { extractGrade, isAleStyle, isDark, extraDescriptorCount } from './czech-grade';
 import {
@@ -30,7 +30,7 @@ import { isMovedLetterName } from './moved-letter';
 import { isColonPrefixTailMatch, extractColonTails, extractColonHead } from './colon-prefix';
 import { digitIdentity, readNameDigits, type NameDigits } from './digit-identity';
 import { seriesBannerBrand } from './series-banner';
-import { styleGateFor } from './style-veto';
+import { styleGateFor, styleFamiliesContradict } from './style-veto';
 
 const NAME_FUZZY_THRESHOLD = 0.85;
 const NEAR_TOKEN_SIM = 0.75;
@@ -706,6 +706,89 @@ function normalizeIdentityAlias(s: string): string {
   return parts.slice(i).join(' ');
 }
 
+
+const SUPERSCRIPT_FOOTNOTE_RE = /[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s|\/|$)/gu;
+
+function extractBreweryRawTail(rawBrewery: string, candAlias: string): string | null {
+  const aliasTokens = candAlias.split(' ').filter(Boolean);
+  if (aliasTokens.length === 0) return null;
+
+  const cleaned = stripLegalForm(canonicalizeBreweryBrand(rawBrewery))
+    .replace(SUPERSCRIPT_FOOTNOTE_RE, '')
+    .trim();
+  if (!cleaned) return null;
+
+  const rawTokens = cleaned.split(/\s+/).filter(Boolean);
+  let rawIdx = 0;
+  let aliasIdx = 0;
+  let splitPrefixRemainder: string | null = null;
+
+  while (rawIdx < rawTokens.length && aliasIdx < aliasTokens.length) {
+    const rawTok = rawTokens[rawIdx];
+    const subNorms = baseNormalize(rawTok)
+      .split(' ')
+      .filter((t) => t && !BREWERY_NOISE.has(t) && !/^\d+$/.test(t));
+
+    if (subNorms.length === 0) {
+      rawIdx++;
+      continue;
+    }
+
+    const remaining = aliasTokens.length - aliasIdx;
+    if (subNorms.length <= remaining && subNorms.every((t, j) => t === aliasTokens[aliasIdx + j])) {
+      aliasIdx += subNorms.length;
+      rawIdx++;
+      continue;
+    }
+
+    if (subNorms.length > remaining) {
+      const pieces = rawTok.split(/([^\p{L}\p{N}]+)/u).filter(Boolean);
+      let pieceIdx = 0;
+      while (pieceIdx < pieces.length && aliasIdx < aliasTokens.length) {
+        const pieceNorms = baseNormalize(pieces[pieceIdx])
+          .split(' ')
+          .filter((t) => t && !BREWERY_NOISE.has(t) && !/^\d+$/.test(t));
+        if (pieceNorms.length === 0) {
+          pieceIdx++;
+          continue;
+        }
+        if (
+          pieceNorms.length <= aliasTokens.length - aliasIdx &&
+          pieceNorms.every((t, j) => t === aliasTokens[aliasIdx + j])
+        ) {
+          aliasIdx += pieceNorms.length;
+          pieceIdx++;
+        } else {
+          break;
+        }
+      }
+      if (aliasIdx === aliasTokens.length) {
+        while (pieceIdx < pieces.length && /^[^\p{L}\p{N}]+$/u.test(pieces[pieceIdx])) {
+          pieceIdx++;
+        }
+        const rem = pieces.slice(pieceIdx).join('').trim();
+        if (rem) splitPrefixRemainder = rem;
+        rawIdx++;
+        break;
+      }
+    }
+
+    return null;
+  }
+
+  if (aliasIdx < aliasTokens.length) return null;
+
+  const tailTokens = [
+    ...(splitPrefixRemainder ? [splitPrefixRemainder] : []),
+    ...rawTokens.slice(rawIdx),
+  ];
+  while (tailTokens.length > 0 && BREWERY_NOISE.has(baseNormalize(tailTokens[tailTokens.length - 1]))) {
+    tailTokens.pop();
+  }
+  const rawTail = tailTokens.join(' ').trim();
+  return rawTail || null;
+}
+
 export async function lookupBeer(
   args: LookupArgs,
   headRetried = false,
@@ -876,6 +959,95 @@ export async function lookupBeer(
     }
     return hits.size === 1 ? [...hits.values()][0] : null;
   };
+
+  // #933: Terminal rescue when a shop appends a beer descriptor/style tail into the brewery field
+  // (e.g. `Amber Bezalkoholowe IPA Brewery` / `IPA 0% 12°`). Reads only refusedStrictPools and seenCandidates.
+  const breweryTailSplitRescue = (pool: SearchResult[]): SearchResult | null => {
+    if (BREWERY_COLLAB_SEP.test(brewery)) return null;
+    const inputBreweryNorm = normalizeBrewery(brewery);
+    if (!inputBreweryNorm) return null;
+
+    if (
+      seenCandidates.some((c) =>
+        breweryAliases(c.brewery_name).some(
+          (ca) => ca === inputBreweryNorm || leadingRun(ca, inputBreweryNorm),
+        ),
+      )
+    ) {
+      return null;
+    }
+
+    const origClean = stripBreweryFromName(baseNormalize(stripSearchNoise(identityName)), inputBreweryNorm);
+    const cleanInput = stripBreweryFromName(baseNormalize(stripSearchNoise(name)), inputBreweryNorm);
+    const nonRestoredTargets = new Set(
+      [...targetNames, ...rowTargets].filter((t) => !t.restored).map((t) => t.value),
+    );
+    if (
+      pool.some((result) => {
+        const candNorm = baseNormalize(stripSearchNoise(result.beer_name));
+        const candId = candIdent(result);
+        const stripped = stripBreweryFromName(candNorm, normalizeBrewery(result.brewery_name));
+        return (
+          (cleanInput !== '' && (candNorm === cleanInput || stripped === cleanInput)) ||
+          (origClean !== '' && (candNorm === origClean || stripped === origClean)) ||
+          (!candId.restored && nonRestoredTargets.has(candId.value))
+        );
+      })
+    ) {
+      return null;
+    }
+
+    const hits = new Map<number, SearchResult>();
+    for (const result of pool) {
+      const matchingAliases = breweryAliases(result.brewery_name)
+        .filter((ca) => leadingRun(inputBreweryNorm, ca) && inputBreweryNorm !== ca)
+        .sort((a, b) => {
+          const tokDiff = b.split(' ').filter(Boolean).length - a.split(' ').filter(Boolean).length;
+          return tokDiff !== 0 ? tokDiff : b.length - a.length;
+        });
+
+      let matchedAlias: string | null = null;
+      let rawTail: string | null = null;
+      for (const ca of matchingAliases) {
+        const tail = extractBreweryRawTail(brewery, ca);
+        if (tail) {
+          matchedAlias = ca;
+          rawTail = tail;
+          break;
+        }
+      }
+      if (!matchedAlias || !rawTail) continue;
+
+      const reconstructedRaw = `${rawTail} ${identityName}`;
+      const reconNorm = stripBreweryFromName(normalizeName(reconstructedRaw), matchedAlias);
+      const reconSet = new Set(reconNorm.split(' ').filter(Boolean));
+      const candNormName = stripBreweryFromName(normalizeName(result.beer_name), normalizeBrewery(result.brewery_name));
+      const candSet = new Set(candNormName.split(' ').filter(Boolean));
+      if (reconSet.size === 0 || candSet.size === 0 || reconSet.size !== candSet.size) continue;
+      if ([...reconSet].some((t) => !candSet.has(t))) continue;
+
+      if (isAlcoholClassMismatch(abv, reconstructedRaw, result)) continue;
+      if (styleFamiliesContradict(reconstructedRaw, result.brewery_name, result.beer_name, result.brewery_name)) continue;
+      if (
+        digitIdentity(readNameDigits(reconstructedRaw), readNameDigits(result.beer_name), {
+          input: { name: reconstructedRaw, style: args.style, brewery: result.brewery_name },
+          candidate: { name: result.beer_name, style: result.style, brewery: result.brewery_name },
+        }) === 'different'
+      ) continue;
+
+      if (abv != null && Number.isFinite(abv)) {
+        if (result.abv == null || !Number.isFinite(result.abv)) continue;
+        const bothNonAlco = abv <= 0.7 && result.abv <= 0.7;
+        if (!bothNonAlco && !(result.abv > 0 && Math.abs(result.abv - abv) <= ABV_TOLERANCE)) continue;
+      } else if (reconSet.size < 2) {
+        continue;
+      }
+
+      if (!hits.has(result.bid)) hits.set(result.bid, result);
+    }
+    return hits.size === 1 ? [...hits.values()][0] : null;
+  };
+
   // #964: a tie between variants of one series `<head>: <tail>` whose head is the input name. Popularity cannot
   // break it (#487), but the input ABV can when exactly one variant of that series in an untruncated response
   // carries it and that variant is in the tie. Runs last, after every other refusal refinement.
@@ -1082,6 +1254,7 @@ export async function lookupBeer(
       colonPrefixRescue(refusedStrictPools) ??
       movedLetterRescue(refusedStrictPools) ??
       styleAleSuffixRescue(refusedStrictPools) ??
+      breweryTailSplitRescue(refusedStrictPools) ??
       seriesVariantAbvRescue(lastTie) ??
       initialismRescue(refusedStrictPools, lastTie);
     if (!rescued) return outcome;
@@ -1743,6 +1916,7 @@ export async function lookupBeer(
     : (colonPrefixRescue(refusedStrictPools) ??
       movedLetterRescue(refusedStrictPools) ??
       styleAleSuffixRescue(refusedStrictPools) ??
+      breweryTailSplitRescue(refusedStrictPools) ??
       seriesVariantAbvRescue(lastTie) ??
       initialismRescue(refusedStrictPools, lastTie));
   return rescued ? { kind: 'matched', result: rescued } : notFound();
