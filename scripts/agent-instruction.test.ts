@@ -1060,3 +1060,11 @@ test('AGY marks its run via MCP tool run_start in step 4a without stopping on fa
   expect(section4a).toContain('Будь-який код — і 0, і\n   ненульовий — прогін триває');
   expect(instruction).toContain('(для AGY — MCP-інструмент `run_start`)');
 });
+
+test('AGY run_start reminder appears at the very top before section 1', () => {
+  const reminder = instruction.indexOf('**Для сесії AGY (через MCP `wbb-agent`):**');
+  const section1 = instruction.indexOf('## 1. Хто ти і чого не робиш');
+  expect(reminder).toBeGreaterThan(-1);
+  expect(reminder).toBeLessThan(section1);
+  expect(instruction.slice(reminder, section1)).toContain('run_start');
+});
