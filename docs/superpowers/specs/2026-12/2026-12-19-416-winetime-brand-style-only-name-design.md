@@ -1,8 +1,8 @@
 # Промоція бренда в `name` при залишку із суто загальних слів стилю на WineTime (issue #416)
 
 Дата: 2026-12-19
-Статус: чернетка
-Spec-review: очікує на рев'ю
+Статус: чекає на затвердження
+Spec-review: codex/gpt-6.1-sol @ 6a32a97 (author: agy) — 0 findings: 0 fixed, 0 rejected
 
 Автор: агент triage-fixer (`docs/agent/triage-fixer.md`), автономний прогін Antigravity (`agy/issue-416-spec`).
 
@@ -117,3 +117,4 @@ Spec-review: очікує на рев'ю
 
 | № | Перевірка | Рішення | Причина / що змінено |
 |---|---|---|---|
+| — | `codex/gpt-6.1-sol @ 6a32a97` | без знахідок | рев'ю завершилось з `0` знахідками |
