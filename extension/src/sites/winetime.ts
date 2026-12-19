@@ -3,8 +3,11 @@ import { isNonBeerName } from './non-beer';
 
 const CARD_SELECTOR = 'a.product-micro';
 const CONTAINER_SELECTOR = '.products-column';
+const VOLUME_RE = /\s+(?:\d+(?:[,.]\d+)?\s*(?:л|l|ml|мл))$/iu;
 const DESCRIPTOR_RE =
   /\s+(?:світле|темне|напівтемне|нефільтроване|фільтроване|пастеризоване|безалкогольне|янтарне)$/iu;
+const GENERIC_ONLY_STYLE_RE =
+  /^(?:світле|фільтроване|пастеризоване)(?:\s+(?:світле|фільтроване|пастеризоване))*$/iu;
 
 // A leftover leading brewery-noise token after the brand prefix is stripped (e.g. title
 // "Пиво ДІДЬКО Brewery Double Trouble" with manufacturer "ДІДЬКО" → "Brewery Double Trouble").
@@ -114,7 +117,13 @@ function breweryPrefixes(brewery: string): string[] {
   return [base, withoutBrewerySuffix].filter((value, index, values) => value && values.indexOf(value) === index);
 }
 
-function cleanName(rawTitle: string, brewery: string): string {
+/**
+ * Cleans a WineTime product title against its brewery, promoting a bare beer brand
+ * from `brewery` into `name` (with `brewery: ''`) when stripping the prefix and
+ * volume leaves only generic pale/filtered/pasteurized words (#416).
+ */
+function cleanCardFields(rawTitle: string, rawBrewery: string): { brewery: string; name: string } {
+  const brewery = rawBrewery.trim();
   const original = rawTitle.replace(/\s+/g, ' ').trim();
   let name = stripPrefix(original, 'Пиво');
 
@@ -122,14 +131,21 @@ function cleanName(rawTitle: string, brewery: string): string {
     name = stripPrefix(name, prefix);
   }
 
-  let cleaned = name.replace(/\s+(?:\d+(?:[,.]\d+)?\s*(?:л|l|ml|мл))$/iu, '').trim();
+  const afterVolume = name.replace(VOLUME_RE, '').trim();
+  if (brewery && GENERIC_ONLY_STYLE_RE.test(afterVolume)) {
+    // Promoting the brand with an empty brewery avoids false-linking bare tokens like BUD
+    // while allowing full brand names (Blanche de Bruxelles, Pilsner Urquell, etc.) to match.
+    return { brewery: '', name: brewery };
+  }
+
+  let cleaned = afterVolume;
   while (DESCRIPTOR_RE.test(cleaned)) cleaned = cleaned.replace(DESCRIPTOR_RE, '').trim();
   for (const suffix of breweryPrefixes(brewery)) {
     cleaned = stripSuffix(cleaned, suffix);
   }
   cleaned = cleaned.replace(LEADING_BREWERY_NOISE_RE, '').trim();
 
-  return cleaned || name || original;
+  return { brewery, name: cleaned || name || original };
 }
 
 function visibleBrewery(el: Element): string {
@@ -156,8 +172,8 @@ export const winetime: SiteAdapter = {
         continue;
       }
 
-      const brewery = product?.manufacturer?.title?.trim() || visibleBrewery(el);
-      const name = cleanName(rawTitle, brewery);
+      const rawBrewery = product?.manufacturer?.title?.trim() || visibleBrewery(el);
+      const { brewery, name } = cleanCardFields(rawTitle, rawBrewery);
       if (!name) continue;
 
       cards.push({ el, brewery, name });
@@ -166,3 +182,4 @@ export const winetime: SiteAdapter = {
     return cards;
   },
 };
+
