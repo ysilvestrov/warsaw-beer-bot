@@ -24,6 +24,28 @@ function withVisibleBrewery(source: string, productKey: string, brewery: string)
   return doc.documentElement.outerHTML;
 }
 
+function cardDoc(id: number, title: string, manufacturerTitle: string | null, visibleBrewery = manufacturerTitle ?? ''): Document {
+  const productJson = JSON.stringify({
+    id,
+    title,
+    manufacturer: manufacturerTitle === null ? null : { title: manufacturerTitle },
+  });
+  return new DOMParser().parseFromString(
+    `
+      <a class="product-micro">
+        <span data-productkey="${id}"></span>
+        <div class="product-micro--title">${title}</div>
+        <div class="j-grow-1-xs j-size-0.75-xs">${visibleBrewery}</div>
+      </a>
+      <script>
+        window.initialData = {};
+        window.initialData.category = { "products": [${productJson}] };
+      </script>
+    `,
+    'text/html',
+  );
+}
+
 let cards: ReturnType<typeof winetime.parseCards>;
 beforeAll(() => {
   cards = winetime.parseCards(new DOMParser().parseFromString(html, 'text/html'));
@@ -250,7 +272,79 @@ describe('winetime adapter', () => {
     );
   });
 
+  it('promotes brand to name with empty brewery when remaining title has only generic pale/filtered/pasteurized words (#416)', () => {
+    const cases: Array<[number, string, string]> = [
+      [301, 'Пиво Blanche de Bruxelles світле 0,5 л', 'Blanche de Bruxelles'],
+      [302, 'Пиво Tripel Karmeliet світле фільтроване 0,33 л', 'Tripel Karmeliet'],
+      [303, 'Пиво BUD світле 0,5 л', 'BUD'],
+      [304, 'Пиво Tripel Karmeliet світле пастеризоване 0,5 л', 'Tripel Karmeliet'],
+    ];
+
+    for (const [id, title, brand] of cases) {
+      const parsed = winetime.parseCards(cardDoc(id, title, brand));
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0]).toEqual(expect.objectContaining({ brewery: '', name: brand }));
+    }
+  });
+
+  it('promotes visible brand to name without embedded category metadata (#416)', () => {
+    const doc = new DOMParser().parseFromString(
+      `
+        <a class="product-micro">
+          <span data-productkey="305"></span>
+          <div class="product-micro--title">Пиво Blanche de Bruxelles світле 0,5 л</div>
+          <div class="j-grow-1-xs j-size-0.75-xs">Blanche de Bruxelles</div>
+        </a>
+      `,
+      'text/html',
+    );
+
+    const parsed = winetime.parseCards(doc);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toEqual(expect.objectContaining({ brewery: '', name: 'Blanche de Bruxelles' }));
+  });
+
+  it('fixes Pilsner Urquell (13) and Corona Extra (3089) in the WineTime fixture without emptying brewery on the other 27 beer cards (#416)', () => {
+    const byKey = new Map(
+      cards.map((card) => [card.el.querySelector<HTMLElement>('[data-productkey]')?.dataset.productkey ?? '', card]),
+    );
+
+    expect(byKey.get('13')).toEqual(expect.objectContaining({ brewery: '', name: 'Pilsner Urquell' }));
+    expect(byKey.get('3089')).toEqual(expect.objectContaining({ brewery: '', name: 'Corona Extra' }));
+
+    const otherBeers = Array.from(byKey.entries())
+      .filter(([key, card]) => key !== '13' && key !== '3089' && !card.nonBeer)
+      .map(([, card]) => card);
+
+    expect(otherBeers).toHaveLength(27);
+    expect(otherBeers.every((card) => card.brewery.length > 0 && card.name !== 'світле')).toBe(true);
+  });
+
+  it('does not promote brand when remaining title has non-alcoholic, dark, amber, or unfiltered words (FP guard, #416)', () => {
+    const guards: Array<[number, string, string, string]> = [
+      [306, 'Пиво Stella Artois безалкогольне 0,5 л', 'Stella Artois', 'безалкогольне'],
+      [307, 'Пиво Guinness темне 0,44 л', 'Guinness', 'темне'],
+      [308, 'Пиво Kozel напівтемне 0,5 л', 'Kozel', 'напівтемне'],
+      [309, 'Пиво De Leite янтарне 0,33 л', 'De Leite', 'янтарне'],
+      [310, 'Пиво Weihenstephaner нефільтроване 0,5 л', 'Weihenstephaner', 'нефільтроване'],
+      [311, 'Пиво Weihenstephaner світле нефільтроване 0,5 л', 'Weihenstephaner', 'світле'],
+    ];
+
+    for (const [id, title, brewery, expectedName] of guards) {
+      const parsed = winetime.parseCards(cardDoc(id, title, brewery));
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0]).toEqual(expect.objectContaining({ brewery, name: expectedName }));
+    }
+  });
+
+  it('keeps style word when brewery is empty (boundary, #416)', () => {
+    const parsed = winetime.parseCards(cardDoc(312, 'світле', null, ''));
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toEqual(expect.objectContaining({ brewery: '', name: 'світле' }));
+  });
+
   it('does not define waitForGrid because WineTime renders cards in SSR HTML', () => {
     expect(winetime.waitForGrid).toBeUndefined();
   });
 });
+
