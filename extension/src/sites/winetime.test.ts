@@ -304,20 +304,46 @@ describe('winetime adapter', () => {
     expect(parsed[0]).toEqual(expect.objectContaining({ brewery: '', name: 'Blanche de Bruxelles' }));
   });
 
-  it('fixes Pilsner Urquell (13) and Corona Extra (3089) in the WineTime fixture without emptying brewery on the other 27 beer cards (#416)', () => {
-    const byKey = new Map(
-      cards.map((card) => [card.el.querySelector<HTMLElement>('[data-productkey]')?.dataset.productkey ?? '', card]),
-    );
+  it('fixes Pilsner Urquell (13) and Corona Extra (3089) in the WineTime fixture without altering the other 28 cards (#416)', () => {
+    const actual = cards.map((card) => ({
+      productKey: card.el.querySelector<HTMLElement>('[data-productkey]')?.dataset.productkey ?? '',
+      brewery: card.brewery,
+      name: card.name,
+      nonBeer: Boolean(card.nonBeer),
+    }));
 
-    expect(byKey.get('13')).toEqual(expect.objectContaining({ brewery: '', name: 'Pilsner Urquell' }));
-    expect(byKey.get('3089')).toEqual(expect.objectContaining({ brewery: '', name: 'Corona Extra' }));
-
-    const otherBeers = Array.from(byKey.entries())
-      .filter(([key, card]) => key !== '13' && key !== '3089' && !card.nonBeer)
-      .map(([, card]) => card);
-
-    expect(otherBeers).toHaveLength(27);
-    expect(otherBeers.every((card) => card.brewery.length > 0 && card.name !== 'світле')).toBe(true);
+    expect(actual).toEqual([
+      { productKey: '59191', brewery: 'Дідько', name: 'Travmato', nonBeer: false },
+      { productKey: '59174', brewery: 'Kyiv Local Brewery', name: 'Alco Free IPA', nonBeer: false },
+      { productKey: '59170', brewery: 'Ципа', name: 'Орєнтал', nonBeer: false },
+      { productKey: '59169', brewery: 'Ципа', name: 'з огірками', nonBeer: false },
+      { productKey: '59168', brewery: 'Ten Men brewery', name: 'Boom 100!', nonBeer: false },
+      { productKey: '10469', brewery: 'Meteor', name: 'Pils', nonBeer: false },
+      { productKey: '56100', brewery: 'X-mark', name: 'Flavoured Beer Agave CAN', nonBeer: false },
+      { productKey: '20402', brewery: 'Pohjala', name: 'Cozy Nights', nonBeer: false },
+      { productKey: '10468', brewery: 'Meteor', name: 'Blanche', nonBeer: false },
+      { productKey: '10471', brewery: 'Meteor', name: 'Lager', nonBeer: false },
+      { productKey: '56111', brewery: 'X-mark', name: 'Flavoured Beer Mojito CAN', nonBeer: false },
+      { productKey: '56101', brewery: 'X-mark', name: 'Flavoured Beer Cannabis', nonBeer: false },
+      { productKey: '16652', brewery: 'Warsteiner', name: 'Premium', nonBeer: false },
+      { productKey: '55823', brewery: 'Underwood Brewery', name: 'IPA', nonBeer: false },
+      { productKey: '56710', brewery: 'Underwood Brewery', name: 'Rising Sun', nonBeer: false },
+      { productKey: '55832', brewery: 'Underwood Brewery', name: 'Ukrainian Tomato Gose', nonBeer: false },
+      { productKey: '13', brewery: '', name: 'Pilsner Urquell', nonBeer: false },
+      { productKey: '3089', brewery: '', name: 'Corona Extra', nonBeer: false },
+      { productKey: '55820', brewery: 'Underwood Brewery', name: 'Kyiv Lager', nonBeer: false },
+      { productKey: '57739', brewery: 'Schwarzbrau', name: 'Schweden Pils', nonBeer: false },
+      { productKey: '57719', brewery: 'St-Feuillien', name: 'Saison', nonBeer: false },
+      { productKey: '57728', brewery: 'Schwarzbrau', name: 'Aged Bock 2018', nonBeer: false },
+      { productKey: '57734', brewery: 'Schwarzbrau', name: 'Hefe-Weissbier Dunkel', nonBeer: false },
+      { productKey: '11476', brewery: 'Meteor', name: 'IPA CAN', nonBeer: false },
+      { productKey: '57723', brewery: 'St-Feuillien', name: 'Blonde', nonBeer: false },
+      { productKey: '56104', brewery: 'Trio Stout', name: 'Extra CAN', nonBeer: false },
+      { productKey: '56856', brewery: '', name: '', nonBeer: true },
+      { productKey: '57738', brewery: 'Marie Hausbrendel', name: 'Hell', nonBeer: false },
+      { productKey: '57718', brewery: 'St-Feuillien', name: 'Belgian Coast IPA', nonBeer: false },
+      { productKey: '56099', brewery: 'X-mark', name: 'Flavoured Beer Cannabis CAN', nonBeer: false },
+    ]);
   });
 
   it('does not promote brand when remaining title has non-alcoholic, dark, amber, or unfiltered words (FP guard, #416)', () => {
