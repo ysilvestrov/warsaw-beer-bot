@@ -1,8 +1,8 @@
 ﻿# Термінальний порятунок описок у шумових словах броварні (`BREWERY_NOISE`) у `lookupBeer` (issue #483)
 
 Дата: 2026-12-20
-Статус: чернетка
-Spec-review: очікується
+Статус: чекає на затвердження
+Spec-review: codex/gpt-6.1-sol @ 513044a (author: agy) — 3 findings: 2 fixed, 1 rejected
 
 Автор: агент triage-fixer (`docs/agent/triage-fixer.md`), автономний прогін Antigravity (`agy/issue-483-spec`).
 
@@ -19,18 +19,18 @@ Spec-review: очікується
 - На поточному `origin/main` (`ee879813`) жива проба `#483` рятує `34816` (`Braurei eichhorn Brewery / Kellerbier` → `bid 343881` через наявну пару `ALIAS_PAIRS`), але відхиляє `30617` (`BRAURIE KEESMANN Brewery / Bambergen Herren`, `4.8%`) `[проба]` (П1).
 - Запит `"BRAURIE KEESMANN Bambergen Herren"` дає `0` результатів Untappd, тоді як `"KEESMANN Bambergen Herren"` повертає `Keesmann Bräu — Bamberger Herren Pils` (`bid 1672`, `4.8%`, `16 934` оцінок) і `lookupBeer` на очищеній броварні матчить `bid 1672` `[проба]` (П2).
 - `braurie` має відстань Левенштейна `3` від `brauerei` (через пропуск `e` та перестановку `ie`→`ei`, OSA-відстань `2` зі збереженим скелетом приголосних `brr`), тож запропонована в тексті issue відстань редагування `≤ 1` рядок `30617` не рятує `[проба]` (П1, П3).
-- Глобальне додавання нечітких збігів `BREWERY_NOISE` у `normalizeBrewery` або наївне `osa <= 2` ламає реальні бренди каталогу (`Wrowar`, `Brewers`, `BrewDog`, `The Bruery`, `BrewArt`, `Mad Brewger`, `Pilsvar`, `Berging`, `Brown`, `BREWERS Pub`); натомість термінальний фільтр за однаковим першим символом, довжиною `≥ 6`, OSA `1` або OSA `2` зі збереженим скелетом приголосних та залишковим токеном бренду довжиною `≥ 4` дає `0` хибних брендів серед `7 064` токенів пивоварень і знаходить усі `4` цільові сироти з `997` активних (`30617`, `32488`, `30391`, `34816`) `[проба]` (П3).
+- Глобальне додавання нечітких збігів `BREWERY_NOISE` у `normalizeBrewery` або наївне `osa <= 2` ламає реальні бренди каталогу (`Wrowar`, `Brewers`, `BrewDog`, `The Bruery`, `BrewArt`, `Mad Brewger`, `Pilsvar`, `Berging`, `Brown`, `BREWERS Pub`); натомість термінальний фільтр за однаковим першим символом, довжиною `≥ 6`, OSA `1` або OSA `2` зі збереженим скелетом приголосних та залишковим токеном бренду довжиною `≥ 4` не чіпає жодного з названих брендів серед `7 064` токенів (`50` спрацювань у `6 373` броварнях — переважно іншомовні/множинні форми на кшталт `Pivovara`, `Cervecera`, `Brasseries`, `Foam Brewers` та описки) і знаходить усі `4` цільові сироти з `997` активних (`30617`, `32488`, `30391`, `34816`) `[проба]` (П3).
 - Перевірка потрібна не лише при `0` результатах пошуку (`30617`), а й при ненульовій відмові (`not_found`), бо `30391` уже повертає `bid 358` із `Brouwerij Bosteels` і падає на гейті броварні, а `32488` отримує `1` сторонній `alias_alt`-хіт (`bid 3014076` `Brauerei Greifenklau`) `[проба]` (П2).
 
 **Ключові рішення.**
 1. **Термінальний крок `breweryNoiseTypoRescue` у `lookupBeer` (`src/domain/untappd-lookup.ts`), який не змінює `normalizeBrewery`, `cleanSearchQuery` та `matchPrepared` (`/match`).** Відкинуто: змінювати `normalizeBrewery()` у `src/domain/normalize.ts` — це перерахувало б `beers.normalized_brewery` для всіх `67k+` рядків і злило б реальні пивоварні (`Foam Brewers` → `foam`, `Wrowar` → `""`, `Unseen Contract Company` → `unseen`) у `/match`.
 2. **Вузьке правило детекції описки шумового слова (чистий хелпер `stripBreweryNoiseTypos` у `src/domain/normalize.ts`): токен `t` поза `BREWERY_NOISE` довжиною `≥ 6`, шумове слово `n ∈ BREWERY_NOISE` довжиною `≥ 6` із `t[0] === n[0]`, та або `osa(t, n) === 1`, або `osa(t, n) === 2` при однаковому скелеті приголосних (`replace(/[aeiou]/g, '')`), плюс обов'язковий залишок хоча б одного нешумового токена бренду довжиною `≥ 4`.** Відкинуто: загальне `osa <= 2` без скелета й однакового початку (зачіпає `BrewDog`, `The Bruery`, `Mad Brewger`, `Wrowar`, `Pilsvar`, `Brown`, П3); відстань `≤ 1` із тексту issue (пропускає `braurie` у `30617` і `32488`, П1).
-3. **Двокроковий порядок усередині термінального кроку: спершу повторна оцінка вже отриманих `seenCandidates` очищеною броварнею (без мережі), і лише за потреби — один прогін `searchQueryLadder(cleanedPart, name)` (пропускаючи вже виконані запити `triedQueries`), з ABV/alcohol-class запобіжниками та без `bareBrandTarget`-флагмана.** Відкинуто: обмежуватися лише `seenCandidates.length === 0` (пропускає `30391` і `32488`, П2); або дозволяти `bareBrandTarget` після зняття токена броварні (ризик вгадати чужий флагман).
+3. **Двокроковий порядок усередині термінального кроку (у тому числі після невдалих ретраїв назви `#271`/`#353`): спершу повторна оцінка вже отриманих `seenCandidates` очищеною броварнею (без мережі), і лише за потреби — повторний прохід `lookupBeer` із очищеною броварнею (`noiseTypoRetried: true`, пропускаючи вже виконані запити `triedQueries`), з ABV/alcohol-class запобіжниками та без `bareBrandTarget`-флагмана.** Відкинуто: обмежуватися лише `seenCandidates.length === 0` (пропускає `30391` і `32488`, П2); повертати `not_found` із ретраїв `#271`/`#353` до запуску цього кроку (не рятує `BRAURIE KEESMANN Brewery / Bambergen Herren IPA`); дозволяти `bareBrandTarget` після зняття токена броварні (ризик вгадати чужий флагман).
 - **Розглянуто стандартне:** одноразовий курований аліас `['braurie keesmann', 'keesmann brau']` у `ALIAS_PAIRS` або ручний пін (`decisions/`) для `30617 → 1672` — відкинуто, бо аліас не змінює `cleanSearchQuery` (запит `"BRAURIE KEESMANN Bambergen Herren"` далі дає `0` результатів, П2), а пін не вирішує `32488` і `30391` та майбутні описки шумових слів.
 
 **Що стане гірше.**
-- Якщо на крані з'явиться вигадане або рідкісне пиво справжньої багатотокенної броварні, у чиїй назві є слово на кшталт `Brewers`, `Cervecera`, `Pivovara` або `Contract` (`50` рядків у каталозі, П3), і основний пошук не знайде жодного збігу (`not_found`), термінальний крок виконає додатковий пошук без цього слова і прийме кандидата з іншою сумісною формою (`Foam` для `Foam Brewers`), якщо зійдуться назва й ABV.
-- Кожен неврятований `not_found`-рядок із таким токеном витрачатиме до 1–2 додаткових пошукових запитів Untappd (якщо запиту ще немає в `triedQueries`).
+- Якщо на крані з'явиться вигадане або рідкісне пиво справжньої багатотокенної броварні, у чиїй назві є слово на кшталт `Brewers`, `Cervecera`, `Pivovara` або `Contract` (`50` рядків у каталозі, П3), і основний пошук не знайде жодного збігу (`not_found`), термінальний крок виконає додатковий пошук без цього слова і прийме кандидата з іншою сумісною формою (або іншої броварні з тим самим залишковим префіксом), якщо зійдуться назва й ABV.
+- Кожен неврятований `not_found`-рядок із таким токеном витрачатиме додаткові пошукові запити Untappd (пошук без знятого токена, за потреби з `#271`/`#353`, пропускаючи вже виконані запити `triedQueries`).
 - У `lookupBeer` з'являється ще один термінальний крок, який потребує окремого абзацу в `spec.md`.
 
 **Оцінка.**
@@ -88,11 +88,11 @@ Spec-review: очікується
    - знаходить токени `t` поза `BREWERY_NOISE` довжиною `≥ 6`, для яких існує `n ∈ BREWERY_NOISE` (`n.length >= 6`, `t[0] === n[0]`) із `osa(t, n) === 1` або (`osa(t, n) === 2` і `consonantsWithY(t) === consonantsWithY(n)`), де `consonantsWithY(s) = s.replace(/[aeiou]/g, '')`;
    - якщо таких токенів немає — повертає `null`;
    - прибирає знайдені токени (порівнюючи кожен сирий токен за його нормалізованою формою) і перевіряє, що `normalizeBrewery(cleaned)` містить щонайменше один токен довжиною `≥ 4`; інакше повертає `null`.
-2. У `src/domain/untappd-lookup.ts` додати термінальний крок `breweryNoiseTypoRescue` наприкінці `lookupBeer` (коли всі чинні стадії та наявні термінальні кроки завершили пошук із `not_found`, і лише при `!headRetried && !descriptorRetried && !noiseTypoRetried`):
+2. У `src/domain/untappd-lookup.ts` додати термінальний крок `breweryNoiseTypoRescue` на зовнішньому рівні `lookupBeer` (`!headRetried && !descriptorRetried && !noiseTypoRetried`), який виконується в обох точках виходу з `not_found`: і коли основний пошук/існуючі термінальні кроки (`colonPrefixRescue`..`initialismRescue`) не знайшли збігу, і коли ретраї назви `#271` (`headBeforeTail`) або `#353` (`stripDescriptorAndPackaging`) повернули `not_found` (щоб ретрай назви не обходив цей крок достроково):
    - обчислює для кожної колаб-частини `part` її `cleanedPart = stripBreweryNoiseTypos(part) ?? part`; якщо жодна частина не змінилася — повертає `notFound()`;
-   - будує `cleanedBrewery` із `cleanedParts` і спершу оцінює вже зібрані унікальні за `bid` `seenCandidates` (щоб не витрачати мережевий запит на випадки на кшталт `30391`);
-   - якщо `seenCandidates` не дав збігу — для кожної зміненої частини проганяє `searchQueryLadder(cleanedPart, name)` (пропускаючи вже виконані запити `triedQueries`, з урахуванням ліміту/помилок мережі так само, як у головному циклі) і оцінює результати через `matchAgainst` із `cleanedBrewery`;
-   - на цьому шляху додатково діють запобіжники: без `bareBrandTarget`-флагмана, `!isAlcoholClassMismatch(abv, identityName, result)`, `!isDescriptorAbvMismatch(abv, result.abv)`, і якщо `abv != null`, вимагати відомий `result.abv` у межах `ABV_TOLERANCE` (або обидва `<= 0.7`).
+   - будує `cleanedBrewery` із `cleanedParts` і спершу оцінює вже зібрані унікальні за `bid` `seenCandidates` через `matchAgainst` із `cleanedBrewery` (щоб не витрачати мережевий запит на випадки на кшталт `30391`);
+   - якщо `seenCandidates` не дав збігу — запускає один прохід `lookupBeer` із `cleanedBrewery` і `noiseTypoRetried = true` (попередньо пропускаючи або кешуючи запити з `triedQueries`, щоб не повторювати вже виконані запити до Untappd, і передаючи `triedUrls` далі);
+   - на всьому шляху `breweryNoiseTypoRescue` додатково діють запобіжники: без `bareBrandTarget`-флагмана, `!isAlcoholClassMismatch(abv, identityName, result)`, `!isDescriptorAbvMismatch(abv, result.abv)`, і якщо `abv != null`, вимагати відомий `result.abv` у межах `ABV_TOLERANCE` (або обидва `<= 0.7`).
 3. Оновити `spec.md` (опис термінального кроку `breweryNoiseTypoRescue` у `lookupBeer` із застереженням, що `normalizeBrewery` і `/match` не змінюються).
 
 ## 3. Тести й доказ
@@ -101,9 +101,10 @@ Spec-review: очікується
   - `stripBreweryNoiseTypos`: очищає `BRAURIE KEESMANN Brewery` → `KEESMANN Brewery`, `Brouweriij Bosteels Brewery` → `Bosteels Brewery`, `Braurei eichhorn Brewery` → `eichhorn Brewery`, `Browaf Minister Brewery` → `Minister Brewery`; повертає `null` для `Brower`, `Browars`, `Wrowar Brewing`, `BREWERS Pub`, `BrewDog`, `The Bruery`, `Mad Brewger`, `Pilsvar`.
   - `lookupBeer`:
     - рятує `BRAURIE KEESMANN Brewery` / `Bambergen Herren` (`4.8%`) при порожньому першому пошуку й повторному запиті `"KEESMANN Bambergen Herren"` → `bid 1672` (`Keesmann Bräu — Bamberger Herren Pils`);
+    - рятує `BRAURIE KEESMANN Brewery` / `Bambergen Herren IPA` (`4.8%`), коли `#353` спершу знімає `IPA` і повертає `not_found` без зняття `BRAURIE`, після чого `breweryNoiseTypoRescue` із `cleanedBrewery` знаходить `bid 1672`;
     - рятує `BRAURIE KEESMANN Brewery` / `HELL` (`4.8%`) при сторонньому хіті першого пошуку й повторному запиті `"KEESMANN HELL"` → `bid 20175` (`Keesmann Bräu — Hell`);
     - рятує `Brouweriij Bosteels Brewery` / `Kwak` (`8.4%`) без додаткового пошуку прямо з `seenCandidates` → `bid 358` (`Brouwerij Bosteels — Pauwel Kwak`);
-    - не спрацьовує як наглядний негативний кейс для `Mad Brewger`, `BREWERS Pub`, `Wrowar Brewing`, `BrewDog Deutschland`, а також відмовляє при суперечності ABV або алкогольного класу та не викликає `bareBrandTarget`.
+    - не спрацьовує для контрольних негативних кейсів `Mad Brewger`, `BREWERS Pub`, `Wrowar Brewing`, `BrewDog Deutschland`, а також відмовляє при суперечності ABV або алкогольного класу та не викликає `bareBrandTarget`.
 - Повний гейт (`npm run typecheck && npm test`), `replay:links` / `replay:diff` та `replay:issue-diff` для `#483`.
 
 ## Заявка → доказ
@@ -111,10 +112,14 @@ Spec-review: очікується
 | Заявка | Де записується | Що це доводить | Сила |
 |---|---|---|---|
 | Очищення `BRAURIE` у `BRAURIE KEESMANN Brewery` рятує `30617` на живих результатах Untappd | `data_agent_search` + офлайн-прогін `lookupBeer` (П1, П2) і майбутній `replay:issue-diff` PR-у фіксу | Живий пошук `"KEESMANN Bambergen Herren"` уже повертає `bid 1672`, а чинний `matchAgainst` його приймає | сильна |
-| `stripBreweryNoiseTypos` із правилом першої літери, OSA + скелета приголосних та залишком `≥ 4` не чіпає реальні бренди (`BrewDog`, `The Bruery`, `Wrowar`, `BREWERS Pub`) | Скан `7 064` токенів / `6 373` броварень у `snapshot.db` (П3) + модульні тести | Жоден непов'язаний бренд у каталозі не потрапляє під фільтр, однотокенні й короткі залишки відсікаються | сильна |
+| Контрольні нецільові бренди (`BrewDog`, `The Bruery`, `Wrowar`, `Pilsvar`, `Mad Brewger`, `BREWERS Pub`) не змінюють поведінки | Скан `7 064` токенів / `6 373` броварень у `snapshot.db` (П3) + модульні тести | Ці конкретні бренди не проходять правило першої літери / OSA + скелета / довжини залишку `≥ 4`; водночас `50` багатотокенних рядків у каталозі проходять фільтр і в рідкісному промаху основного пошуку можуть підібрати іншу форму (ризик розкрито в «Що стане гірше») | середня |
 | Основні стадії `lookupBeer` і глобальний матчер `/match` не змінюються | Термінальна позиція кроку в `lookupBeer` + `normalizeBrewery` без змін + майбутній `replay:diff` | Регресій для пив, що вже матчилися раніше, немає; `match_links.id = 5331` автоматично успадковує `untappd_id` після порятунку `30617` | сильна |
 
 ## Рев'ю спеки
 
-(Заповнюється після запуску `cross-review`.)
+| № | Перевірка | Рішення | Причина / що змінено |
+|---|---|---|---|
+| 1 | [6] Невдалі ретраї назви `#271`/`#353` повертають `not_found` до досягнення зовнішнього термінального кроку (`Bambergen Herren IPA`) | виправлено | §2 і §3 оновлено: обидва повернення `not_found` з `#271`/`#353` на зовнішньому виклику передають керування в `breweryNoiseTypoRescue`, а сам крок запускає `lookupBeer` із `cleanedBrewery` і `noiseTypoRetried: true`; додано тест `BRAURIE KEESMANN Brewery / Bambergen Herren IPA` |
+| 2 | [3] Тест `Browaf Minister Brewery` нібито суперечить умові `t.length >= 6` | відхилено | `browaf` і `browar` мають по `6` символів (`b-r-o-w-a-f`, `b-r-o-w-a-r`), `t[0] === n[0]`, `osa("browaf", "browar") === 1`, тож правило `t.length >= 6` і П3 виконуються без змін |
+| 3 | [4] Заявка «`stripBreweryNoiseTypos` не чіпає реальні бренди» надто широка проти `50` спрацювань у П3 | виправлено | Таблицю «Заявка → доказ» і «На чому стоїть рішення» звужено до перевірених контрольних брендів (`сильна` → `середня`) із явним розмежуванням від ризику для `50` багатотокенних рядків у П3 |
 
