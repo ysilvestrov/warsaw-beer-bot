@@ -13,7 +13,7 @@ import {
   stripBreweryFromName,
   leadingRun,
 } from './matcher';
-import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
+import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
 import { styleNameIdentity } from './style-identity';
 import { extractGrade, isAleStyle, isDark, extraDescriptorCount } from './czech-grade';
 import {
@@ -145,6 +145,20 @@ function isDescriptorAbvMismatch(inputAbv: number | null | undefined, candAbv: n
     candAbv <= 0
   ) return false;
   return Math.abs(inputAbv - candAbv) > ABV_TOLERANCE;
+}
+
+function isNoiseTypoRescueSafe(
+  inputAbv: number | null | undefined,
+  identityName: string,
+  result: SearchResult,
+): boolean {
+  if (isAlcoholClassMismatch(inputAbv, identityName, result)) return false;
+  if (inputAbv != null && Number.isFinite(inputAbv)) {
+    if (result.abv == null || !Number.isFinite(result.abv)) return false;
+    if (inputAbv <= 0.7 && result.abv <= 0.7) return true;
+    return result.abv > 0 && !isDescriptorAbvMismatch(inputAbv, result.abv);
+  }
+  return !isDescriptorAbvMismatch(inputAbv, result.abv);
 }
 
 function fuzzyTargets(name: string, brewery: string): FuzzyTarget[] {
@@ -773,6 +787,7 @@ export async function lookupBeer(
   originalDigits?: NameDigits,
   // The same raw text supplies the ale-name veto even after retry stripping.
   originalName?: string,
+  noiseTypoRetried = false,
 ): Promise<LookupOutcome> {
   const { brewery, name, abv = null } = args;
   const inputBreweryAliases = breweryAliases(brewery);
@@ -814,6 +829,7 @@ export async function lookupBeer(
   const parts = brewerySearchParts(brewery);
   const triedUrls: string[] = [];
   const triedQueries = new Set<string>();
+  const queryCache = new Map<string, SearchResult[]>();
   const seenCandidates: SearchResult[] = [];
   const notFound = (): LookupOutcome => ({
     kind: 'not_found',
@@ -1219,7 +1235,12 @@ export async function lookupBeer(
   // Refinement of a refusal only: a matched outcome passes through untouched.
   const judge = (results: SearchResult[]): LookupOutcome | null => {
     const outcome = matchAgainst(results);
-    if (outcome?.kind === 'matched') return outcome;
+    if (outcome?.kind === 'matched') {
+      if (noiseTypoRetried && !isNoiseTypoRescueSafe(abv, identityName, outcome.result)) {
+        return null;
+      }
+      return outcome;
+    }
     if (results.length >= ALGOLIA_HITS_PER_PAGE) refusedTruncatedPage = true;
     for (const bid of lastIdentityHitBids) refusedIdentityBids.add(bid);
     refusedStrictPools.push(...lastStrictPool);
@@ -1233,6 +1254,9 @@ export async function lookupBeer(
       seriesVariantAbvRescue(lastTie) ??
       initialismRescue(refusedStrictPools, lastTie);
     if (!rescued) return outcome;
+    if (noiseTypoRetried && !isNoiseTypoRescueSafe(abv, identityName, rescued)) {
+      return outcome;
+    }
     rescueDecided = true;
     return { kind: 'matched', result: rescued };
   };
@@ -1718,6 +1742,7 @@ export async function lookupBeer(
     // `Kronenbourg 1664` the digits survive baseNormalize.
     const brandTokens = new Set(inputBreweryAliases.flatMap((a) => a.split(' ')).filter(Boolean));
     const bareBrandTarget =
+      !noiseTypoRetried &&
       brandTokens.size > 0 &&
       targetNames.length > 0 &&
       targetNames.every((target) => {
@@ -1746,6 +1771,7 @@ export async function lookupBeer(
       let results: SearchResult[];
       try {
         results = await args.search.search(query);
+      queryCache.set(query, results);
       } catch (error) {
         if (error instanceof HttpError && isBlockStatus(error.status)) {
           return { kind: 'blocked', searchUrl: buildSearchUrl(query) };
@@ -1783,6 +1809,7 @@ export async function lookupBeer(
       let results: SearchResult[];
       try {
         results = await args.search.search(query);
+      queryCache.set(query, results);
       } catch (error) {
         if (error instanceof HttpError && isBlockStatus(error.status)) {
           return { kind: 'blocked', searchUrl: buildSearchUrl(query) };
@@ -1817,6 +1844,7 @@ export async function lookupBeer(
       let results: SearchResult[];
       try {
         results = await args.search.search(query);
+      queryCache.set(query, results);
       } catch (error) {
         if (error instanceof HttpError && isBlockStatus(error.status)) {
           return { kind: 'blocked', searchUrl: buildSearchUrl(query) };
@@ -1841,13 +1869,9 @@ export async function lookupBeer(
   if (!hasExplicitSeriesMarker && !headRetried && nothingFound()) {
     const head = headBeforeTail(name);
     if (head) {
-      const retry = await lookupBeer({ ...args, name: head }, true, descriptorRetried, inputDigits, identityName);
+      const retry = await lookupBeer({ ...args, name: head }, true, descriptorRetried, inputDigits, identityName, noiseTypoRetried);
       if (retry.kind === 'not_found') {
-        return {
-          kind: 'not_found',
-          searchUrls: [...triedUrls, ...retry.searchUrls],
-          candidates: retry.candidates,
-        };
+        return breweryNoiseTypoRescue(retry.searchUrls, retry.candidates);
       }
       return retry;
     }
@@ -1859,7 +1883,7 @@ export async function lookupBeer(
   if (!hasExplicitSeriesMarker && !descriptorRetried && nothingFound()) {
     const stripped = stripDescriptorAndPackaging(name);
     if (stripped) {
-      const retry = await lookupBeer({ ...args, name: stripped }, headRetried, true, inputDigits, identityName);
+      const retry = await lookupBeer({ ...args, name: stripped }, headRetried, true, inputDigits, identityName, noiseTypoRetried);
       if (retry.kind === 'matched') {
         if (
           isAlcoholClassMismatch(abv, name, retry.result) ||
@@ -1874,11 +1898,7 @@ export async function lookupBeer(
         return retry;
       }
       if (retry.kind === 'not_found') {
-        return {
-          kind: 'not_found',
-          searchUrls: [...triedUrls, ...retry.searchUrls],
-          candidates: retry.candidates,
-        };
+        return breweryNoiseTypoRescue(retry.searchUrls, retry.candidates);
       }
       return retry;
     }
@@ -1894,5 +1914,87 @@ export async function lookupBeer(
       breweryTailSplitRescue(refusedStrictPools) ??
       seriesVariantAbvRescue(lastTie) ??
       initialismRescue(refusedStrictPools, lastTie));
-  return rescued ? { kind: 'matched', result: rescued } : notFound();
+  if (rescued && (!noiseTypoRetried || isNoiseTypoRescueSafe(abv, identityName, rescued))) {
+    return { kind: 'matched', result: rescued };
+  }
+  return breweryNoiseTypoRescue();
+
+  async function breweryNoiseTypoRescue(
+    extraUrls: string[] = [],
+    extraCandidates: SearchResult[] = [],
+  ): Promise<LookupOutcome> {
+    const combinedUrls = [...triedUrls, ...extraUrls];
+    const combinedCandidates = [...seenCandidates, ...extraCandidates];
+    const passThroughNotFound = (): LookupOutcome => ({
+      kind: 'not_found',
+      searchUrls: combinedUrls,
+      candidates: combinedCandidates,
+    });
+    if (headRetried || descriptorRetried || noiseTypoRetried) {
+      return passThroughNotFound();
+    }
+
+    const cleanedParts = parts.map((part) => stripBreweryNoiseTypos(part) ?? part);
+    if (!cleanedParts.some((cleanedPart, index) => cleanedPart !== parts[index])) {
+      return passThroughNotFound();
+    }
+    const fallbackNotFound = (moreUrls: string[] = [], moreCandidates: SearchResult[] = []): LookupOutcome => ({
+      kind: 'not_found',
+      searchUrls: Array.from(new Set([...combinedUrls, ...moreUrls])),
+      candidates: [...combinedCandidates, ...moreCandidates],
+    });
+    const cleanedBrewery = parts.length > 1 ? cleanedParts.join(' / ') : cleanedParts[0];
+
+    const uniqueSeen = Array.from(
+      new Map(combinedCandidates.map((candidate) => [candidate.bid, candidate])).values(),
+    );
+    if (uniqueSeen.length > 0) {
+      const seenOnly = await lookupBeer(
+        {
+          ...args,
+          brewery: cleanedBrewery,
+          search: { search: async () => uniqueSeen },
+        },
+        true,
+        true,
+        inputDigits,
+        identityName,
+        true,
+      );
+      if (seenOnly.kind === 'matched' && isNoiseTypoRescueSafe(abv, identityName, seenOnly.result)) {
+        return seenOnly;
+      }
+    }
+
+    const cachedSearch: BeerSearch = {
+      search: async (query: string) => {
+        const cached = queryCache.get(query);
+        if (cached !== undefined) return cached;
+        const fetched = await args.search.search(query);
+        queryCache.set(query, fetched);
+        return fetched;
+      },
+    };
+    const retried = await lookupBeer(
+      {
+        ...args,
+        brewery: cleanedBrewery,
+        search: cachedSearch,
+      },
+      false,
+      false,
+      inputDigits,
+      identityName,
+      true,
+    );
+    if (retried.kind === 'matched') {
+      return isNoiseTypoRescueSafe(abv, identityName, retried.result)
+        ? retried
+        : fallbackNotFound(retried.searchUrls, retried.candidates);
+    }
+    if (retried.kind === 'not_found') {
+      return fallbackNotFound(retried.searchUrls, retried.candidates);
+    }
+    return retried;
+  }
 }

@@ -1,4 +1,4 @@
-import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
+import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, stripBreweryNoiseTypos, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
 
 test('lowercases and strips diacritics', () => {
   expect(normalizeName('Atak Chmielu — Imperial')).toBe('atak chmielu');
@@ -763,5 +763,30 @@ describe('Roman calendar years MMX-MMXXIX (#961)', () => {
     expect(stripQueryTokenNoise('BrewDog MMXXX')).toBe('BrewDog MMXXX');
     expect(stripQueryTokenNoise('Series #MMXXV')).toBe('Series #MMXXV');
     expect(stripQueryTokenNoise('mmxxv-foo')).toBe('mmxxv-foo');
+  });
+});
+
+describe('stripBreweryNoiseTypos (#483)', () => {
+  test.each([
+    ['BRAURIE KEESMANN Brewery', 'KEESMANN Brewery'],
+    ['Brouweriij Bosteels Brewery', 'Bosteels Brewery'],
+    ['Braurei eichhorn Brewery', 'eichhorn Brewery'],
+    ['Browaf Minister Brewery', 'Minister Brewery'],
+  ])('strips typoed noise word in %s -> %s', (input, expected) => {
+    expect(stripBreweryNoiseTypos(input)).toBe(expected);
+  });
+
+  test.each([
+    'Brower',
+    'Browars',
+    'Wrowar Brewing',
+    'BREWERS Pub',
+    'BrewDog',
+    'The Bruery',
+    'Mad Brewger',
+    'Pilsvar',
+    '',
+  ])('returns null for %s', (input) => {
+    expect(stripBreweryNoiseTypos(input)).toBeNull();
   });
 });

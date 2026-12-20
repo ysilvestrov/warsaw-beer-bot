@@ -228,6 +228,71 @@ export function normalizeName(s: string): string {
   return tokens.join(' ');
 }
 
+const LONG_BREWERY_NOISE = [...BREWERY_NOISE].filter((n) => n.length >= 6);
+
+const consonantsWithY = (s: string): string => s.replace(/[aeiou]/g, '');
+
+function optimalStringAlignment(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = 0; i <= m; i += 1) dp[i][0] = i;
+  for (let j = 0; j <= n; j += 1) dp[0][j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let d = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d = Math.min(d, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = d;
+    }
+  }
+  return dp[m][n];
+}
+
+function isBreweryNoiseTypo(token: string): boolean {
+  if (token.length < 6 || BREWERY_NOISE.has(token) || isNumericNoise(token)) return false;
+  for (const noise of LONG_BREWERY_NOISE) {
+    if (token[0] !== noise[0]) continue;
+    if (Math.abs(token.length - noise.length) > 2) continue;
+    const distance = optimalStringAlignment(token, noise);
+    if (distance === 1 || (distance === 2 && consonantsWithY(token) === consonantsWithY(noise))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Strips tokens that are bounded typos of `BREWERY_NOISE` words (length >= 6,
+ * same leading letter, OSA 1 or OSA 2 with identical consonant skeleton) when
+ * at least one brand token of length >= 4 survives `normalizeBrewery`.
+ */
+export function stripBreweryNoiseTypos(part: string): string | null {
+  const normalizedTokens = baseNormalize(
+    stripLegalForm(canonicalizeBreweryBrand(part)).replace(SUPERSCRIPT_FOOTNOTE, ''),
+  )
+    .split(' ')
+    .filter(Boolean);
+  const typoTokens = new Set(normalizedTokens.filter(isBreweryNoiseTypo));
+  if (typoTokens.size === 0) return null;
+
+  const cleaned = part
+    .trim()
+    .split(/\s+/)
+    .filter((rawTok) => {
+      const norm = baseNormalize(rawTok.replace(SUPERSCRIPT_FOOTNOTE, ''));
+      return !typoTokens.has(norm);
+    })
+    .join(' ')
+    .trim();
+
+  if (!cleaned) return null;
+  const survivingTokens = normalizeBrewery(cleaned).split(' ').filter(Boolean);
+  return survivingTokens.some((token) => token.length >= 4) ? cleaned : null;
+}
+
 export function normalizeBrewery(s: string): string {
   const tokens = baseNormalize(
     stripLegalForm(canonicalizeBreweryBrand(s)).replace(SUPERSCRIPT_FOOTNOTE, ''),
