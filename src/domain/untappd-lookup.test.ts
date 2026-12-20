@@ -6192,4 +6192,38 @@ describe('#483 breweryNoiseTypoRescue', () => {
     });
     expect(nonAlcoPair).toMatchObject({ kind: 'matched', result: { bid: 1672 } });
   });
+
+  test('rescues hyphenated BRAURIE-KEESMANN Brewery and does not repeat queries already executed by #353 retry', async () => {
+    const hyphenatedQueries: string[] = [];
+    const hyphenatedOut = await lookupBeer({
+      brewery: 'BRAURIE-KEESMANN Brewery',
+      name: 'Bambergen Herren',
+      abv: 4.8,
+      search: fakeSearch((q) => {
+        hyphenatedQueries.push(q);
+        if (q === 'KEESMANN Bambergen Herren') {
+          return [
+            { bid: 1672, beer_name: 'Bamberger Herren Pils', brewery_name: 'Keesmann Bräu', style: 'Pilsner - German', abv: 4.8, rating_count: 16934, global_rating: 3.55 },
+          ];
+        }
+        return [];
+      }),
+    });
+    expect(hyphenatedOut).toMatchObject({ kind: 'matched', result: { bid: 1672 } });
+    expect(hyphenatedQueries).toContain('KEESMANN Bambergen Herren');
+
+    const collabQueries: string[] = [];
+    const collabOut = await lookupBeer({
+      brewery: 'BRAURIE KEESMANN Brewery / Other Brewery',
+      name: 'Bambergen Herren Niepasteryzowane',
+      abv: 4.8,
+      search: fakeSearch((q) => {
+        collabQueries.push(q);
+        return [];
+      }),
+    });
+    expect(collabOut.kind).toBe('not_found');
+    expect(collabQueries.filter((q) => q === 'Other Bambergen Herren')).toHaveLength(1);
+    expect(collabQueries.filter((q) => q === 'Other Bambergen Herren Niepasteryzowane')).toHaveLength(1);
+  });
 });

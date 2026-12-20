@@ -772,6 +772,8 @@ describe('stripBreweryNoiseTypos (#483)', () => {
     ['Brouweriij Bosteels Brewery', 'Bosteels Brewery'],
     ['Braurei eichhorn Brewery', 'eichhorn Brewery'],
     ['Browaf Minister Brewery', 'Minister Brewery'],
+    ['BRAURIE-KEESMANN Brewery', 'KEESMANN Brewery'],
+    ['KEESMANN-BRAURIE Brewery', 'KEESMANN Brewery'],
   ])('strips typoed noise word in %s -> %s', (input, expected) => {
     expect(stripBreweryNoiseTypos(input)).toBe(expected);
   });
