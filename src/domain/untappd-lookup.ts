@@ -1990,7 +1990,7 @@ export async function lookupBeer(
     if (retried.kind === 'matched') {
       return isNoiseTypoRescueSafe(abv, identityName, retried.result)
         ? retried
-        : fallbackNotFound(retried.searchUrls, retried.candidates);
+        : fallbackNotFound([], [retried.result]);
     }
     if (retried.kind === 'not_found') {
       return fallbackNotFound(retried.searchUrls, retried.candidates);
