@@ -6016,3 +6016,180 @@ describe('#933 brewery tail split rescue', () => {
     expect(out).toMatchObject({ kind: 'matched', result: { bid: 3806345 } });
   });
 });
+describe('#483 breweryNoiseTypoRescue', () => {
+  test('rescues BRAURIE KEESMANN Brewery / Bambergen Herren via cleaned brewery search', async () => {
+    const queries: string[] = [];
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      if (q === 'KEESMANN Bambergen Herren') {
+        return [
+          { bid: 1672, beer_name: 'Bamberger Herren Pils', brewery_name: 'Keesmann Bräu', style: 'Pilsner - German', abv: 4.8, rating_count: 16934, global_rating: 3.55 },
+        ];
+      }
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'BRAURIE KEESMANN Brewery',
+      name: 'Bambergen Herren',
+      abv: 4.8,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 1672 } });
+    expect(queries).toEqual(['BRAURIE KEESMANN Bambergen Herren', 'KEESMANN Bambergen Herren']);
+  });
+
+  test('rescues BRAURIE KEESMANN Brewery / Bambergen Herren Niepasteryzowane after #353 retry returns not_found', async () => {
+    const queries: string[] = [];
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      if (q === 'KEESMANN Bambergen Herren') {
+        return [
+          { bid: 1672, beer_name: 'Bamberger Herren Pils', brewery_name: 'Keesmann Bräu', style: 'Pilsner - German', abv: 4.8, rating_count: 16934, global_rating: 3.55 },
+        ];
+      }
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'BRAURIE KEESMANN Brewery',
+      name: 'Bambergen Herren Niepasteryzowane',
+      abv: 4.8,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 1672 } });
+    expect(queries).toContain('KEESMANN Bambergen Herren');
+  });
+
+  test('rescues BRAURIE KEESMANN Brewery / HELL after unrelated first-search hit', async () => {
+    const queries: string[] = [];
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      if (q === 'BRAURIE KEESMANN HELL') {
+        return [
+          { bid: 3014076, beer_name: 'Jubiläumsbier 200 Jahre Altenburgverein', brewery_name: 'Brauerei Greifenklau', style: 'Lager - Helles', abv: 4.9, rating_count: 42, global_rating: 3.4 },
+        ];
+      }
+      if (q === 'KEESMANN HELL') {
+        return [
+          { bid: 20175, beer_name: 'Hell', brewery_name: 'Keesmann Bräu', style: 'Lager - Helles', abv: 4.8, rating_count: 7679, global_rating: 3.48 },
+        ];
+      }
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'BRAURIE KEESMANN Brewery',
+      name: 'HELL',
+      abv: 4.8,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 20175 } });
+    expect(queries).toEqual(['BRAURIE KEESMANN HELL', 'KEESMANN HELL']);
+  });
+
+  test('rescues Brouweriij Bosteels Brewery / Kwak from seenCandidates without a second search', async () => {
+    const queries: string[] = [];
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      return [
+        { bid: 358, beer_name: 'Pauwel Kwak', brewery_name: 'Brouwerij Bosteels', style: 'Belgian Strong Golden Ale', abv: 8.4, rating_count: 323951, global_rating: 3.79 },
+      ];
+    });
+    const out = await lookupBeer({
+      brewery: 'Brouweriij Bosteels Brewery',
+      name: 'Kwak',
+      abv: 8.4,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 358 } });
+    expect(queries).toEqual(['Brouweriij Bosteels Kwak']);
+  });
+
+  test.each([
+    ['Mad Brewger', 'Galaxy', 6.0, 'Mad Brewger Galaxy'],
+    ['BREWERS Pub', 'House', 5.0, 'BREWERS Pub House'],
+    ['Wrowar Brewing', 'Klasyczny', 5.0, 'Wrowar Klasyczny'],
+    ['BrewDog Deutschland', 'Punk', 5.4, 'BrewDog Deutschland Punk'],
+  ])('does not trigger noise-typo retry for %s', async (brewery, name, abv, expectedQuery) => {
+    const queries: string[] = [];
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      return [];
+    });
+    const out = await lookupBeer({ brewery, name, abv, search });
+    expect(out.kind).toBe('not_found');
+    expect(queries).toEqual([expectedQuery]);
+  });
+
+  test('refuses ABV contradiction, null candidate ABV when input ABV is known, alcohol-class mismatch, and bareBrandTarget', async () => {
+    const abvMismatch = await lookupBeer({
+      brewery: 'BRAURIE KEESMANN Brewery',
+      name: 'Bambergen Herren',
+      abv: 4.8,
+      search: fakeSearch((q) =>
+        q === 'KEESMANN Bambergen Herren'
+          ? [{ bid: 1672, beer_name: 'Bamberger Herren Pils', brewery_name: 'Keesmann Bräu', style: 'Pilsner', abv: 6.0, rating_count: 16934, global_rating: 3.55 }]
+          : [],
+      ),
+    });
+    expect(abvMismatch.kind).toBe('not_found');
+
+    const nullAbv = await lookupBeer({
+      brewery: 'BRAURIE KEESMANN Brewery',
+      name: 'Bambergen Herren',
+      abv: 4.8,
+      search: fakeSearch((q) =>
+        q === 'KEESMANN Bambergen Herren'
+          ? [{ bid: 1672, beer_name: 'Bamberger Herren Pils', brewery_name: 'Keesmann Bräu', style: 'Pilsner', abv: null, rating_count: 16934, global_rating: 3.55 }]
+          : [],
+      ),
+    });
+    expect(nullAbv.kind).toBe('not_found');
+
+    const alcoholClassMismatch = await lookupBeer({
+      brewery: 'BRAURIE KEESMANN Brewery',
+      name: 'Bambergen Herren',
+      abv: 4.8,
+      search: fakeSearch((q) =>
+        q === 'KEESMANN Bambergen Herren'
+          ? [{ bid: 999002, beer_name: 'Bamberger Herren Pils', brewery_name: 'Keesmann Bräu', style: 'Non-Alcoholic - Pilsner', abv: 0.5, rating_count: 100, global_rating: 3.0 }]
+          : [],
+      ),
+    });
+    expect(alcoholClassMismatch.kind).toBe('not_found');
+
+    const bareBrand = await lookupBeer({
+      brewery: 'BRAURIE KEESMANN Brewery',
+      name: 'Keesmann',
+      abv: 4.8,
+      search: fakeSearch((q) =>
+        q === 'KEESMANN Keesmann' || q === 'KEESMANN'
+          ? [{ bid: 999001, beer_name: 'Bamberger Original', brewery_name: 'Keesmann Bräu', style: 'Lager', abv: 4.8, rating_count: 5000, global_rating: 3.5 }]
+          : [],
+      ),
+    });
+    expect(bareBrand.kind).toBe('not_found');
+
+    const nullInputAbv = await lookupBeer({
+      brewery: 'BRAURIE KEESMANN Brewery',
+      name: 'Bambergen Herren',
+      abv: null,
+      search: fakeSearch((q) =>
+        q === 'KEESMANN Bambergen Herren'
+          ? [{ bid: 1672, beer_name: 'Bamberger Herren Pils', brewery_name: 'Keesmann Bräu', style: 'Pilsner', abv: null, rating_count: 16934, global_rating: 3.55 }]
+          : [],
+      ),
+    });
+    expect(nullInputAbv).toMatchObject({ kind: 'matched', result: { bid: 1672 } });
+
+    const nonAlcoPair = await lookupBeer({
+      brewery: 'BRAURIE KEESMANN Brewery',
+      name: 'Bambergen Herren',
+      abv: 0.0,
+      search: fakeSearch((q) =>
+        q === 'KEESMANN Bambergen Herren'
+          ? [{ bid: 1672, beer_name: 'Bamberger Herren Pils', brewery_name: 'Keesmann Bräu', style: 'Non-Alcoholic - Pilsner', abv: 0.5, rating_count: 100, global_rating: 3.2 }]
+          : [],
+      ),
+    });
+    expect(nonAlcoPair).toMatchObject({ kind: 'matched', result: { bid: 1672 } });
+  });
+});
