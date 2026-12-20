@@ -788,6 +788,7 @@ export async function lookupBeer(
   // The same raw text supplies the ale-name veto even after retry stripping.
   originalName?: string,
   noiseTypoRetried = false,
+  sharedQueryCache?: Map<string, SearchResult[]>,
 ): Promise<LookupOutcome> {
   const { brewery, name, abv = null } = args;
   const inputBreweryAliases = breweryAliases(brewery);
@@ -829,7 +830,7 @@ export async function lookupBeer(
   const parts = brewerySearchParts(brewery);
   const triedUrls: string[] = [];
   const triedQueries = new Set<string>();
-  const queryCache = new Map<string, SearchResult[]>();
+  const queryCache = sharedQueryCache ?? new Map<string, SearchResult[]>();
   const seenCandidates: SearchResult[] = [];
   const notFound = (): LookupOutcome => ({
     kind: 'not_found',
@@ -1869,7 +1870,7 @@ export async function lookupBeer(
   if (!hasExplicitSeriesMarker && !headRetried && nothingFound()) {
     const head = headBeforeTail(name);
     if (head) {
-      const retry = await lookupBeer({ ...args, name: head }, true, descriptorRetried, inputDigits, identityName, noiseTypoRetried);
+      const retry = await lookupBeer({ ...args, name: head }, true, descriptorRetried, inputDigits, identityName, noiseTypoRetried, queryCache);
       if (retry.kind === 'not_found') {
         return breweryNoiseTypoRescue(retry.searchUrls, retry.candidates);
       }
@@ -1883,7 +1884,7 @@ export async function lookupBeer(
   if (!hasExplicitSeriesMarker && !descriptorRetried && nothingFound()) {
     const stripped = stripDescriptorAndPackaging(name);
     if (stripped) {
-      const retry = await lookupBeer({ ...args, name: stripped }, headRetried, true, inputDigits, identityName, noiseTypoRetried);
+      const retry = await lookupBeer({ ...args, name: stripped }, headRetried, true, inputDigits, identityName, noiseTypoRetried, queryCache);
       if (retry.kind === 'matched') {
         if (
           isAlcoholClassMismatch(abv, name, retry.result) ||

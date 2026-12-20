@@ -278,17 +278,29 @@ export function stripBreweryNoiseTypos(part: string): string | null {
   const typoTokens = new Set(normalizedTokens.filter(isBreweryNoiseTypo));
   if (typoTokens.size === 0) return null;
 
-  const cleaned = part
-    .trim()
-    .split(/\s+/)
-    .filter((rawTok) => {
-      const norm = baseNormalize(rawTok.replace(SUPERSCRIPT_FOOTNOTE, ''));
-      return !typoTokens.has(norm);
-    })
-    .join(' ')
-    .trim();
+  const chunks = part.trim().split(/([^\p{L}\p{N}⁰¹²³⁴⁵⁶⁷⁸⁹]+)/u).filter(Boolean);
+  const kept: string[] = [];
+  for (let i = 0; i < chunks.length; i += 1) {
+    const chunk = chunks[i];
+    if (/^[\p{L}\p{N}⁰¹²³⁴⁵⁶⁷⁸⁹]+$/u.test(chunk)) {
+      const norm = baseNormalize(chunk.replace(SUPERSCRIPT_FOOTNOTE, ''));
+      if (typoTokens.has(norm)) {
+        // Drop an immediately preceding connector-only separator (e.g. "Keesmann-Braurie")
+        // or wait to drop an immediately following connector (e.g. "Braurie-Keesmann").
+        if (kept.length > 0 && /^[-–—,:]+$/u.test(kept[kept.length - 1].trim())) {
+          kept.pop();
+        } else if (i + 1 < chunks.length && /^[-–—,:]+\s*$/u.test(chunks[i + 1])) {
+          i += 1;
+        }
+        kept.push(' ');
+        continue;
+      }
+    }
+    kept.push(chunk);
+  }
+  const cleaned = kept.join('').replace(/\s+/g, ' ').trim();
 
-  if (!cleaned) return null;
+  if (!cleaned || cleaned === part.trim()) return null;
   const survivingTokens = normalizeBrewery(cleaned).split(' ').filter(Boolean);
   return survivingTokens.some((token) => token.length >= 4) ? cleaned : null;
 }
