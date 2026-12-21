@@ -1,8 +1,8 @@
 # Термінальний порятунок перекладу суто стильових назв пива у `lookupBeer` (issue #843)
 
 Дата: 2026-12-21
-Статус: чернетка
-Spec-review: (очікує рев'ю)
+Статус: чекає на затвердження
+Spec-review: codex/gpt-6.1-sol @ dc0dd69 (author: agy) — 2 findings: 2 fixed, 0 rejected
 
 Автор: агент triage-fixer (`docs/agent/triage-fixer.md`), автономний прогін Antigravity (`agy/issue-843-spec`).
 
@@ -19,13 +19,13 @@ Spec-review: (очікує рев'ю)
 - На поточному `origin/main` (`142105c4`) жива проба `#843` (`replay:issue --max-rows 9 --calls-per-row 8`) пробує обидва живі рядки й не рятує жодного (`rescued: 0, unrescued: 2`) `[проба]` (П1).
 - Вже перший запит `searchQueryLadder` (`"Primator Psenicne"` та `"HOEGAARDEN WHITE"`) повертає з Untappd рівно потрібного єдиного кандидата (`bid 30947` `Primátor — Weizen` з `4.8%` та `bid 6422` `Brouwerij Hoegaarden — Hoegaarden Wit / Blanche` з `4.9%`), і обидва проходять строгий гейт броварні (`strictPool`) `[проба]` (П2).
 - Рядки провалюються лише на стадіях назви, бо `normalizeName` викидає `weizen`, але лишає `psenicne`, `white`, `wit`, `blanche`, тому `styleNameIdentity` і `nameIdentity` обох боків не збігаються (`psenicne` ≠ `weizen`, `white` ≠ `wit blanche`) `[проба]` (П2).
-- У всьому каталозі (`148` зматчених пив із `143` пар «броварня × чиста стильова група») немає жодної пари різних пив однієї броварні з тієї самої групи в межах `ABV_TOLERANCE` (`0` колізій), тоді як дві групи обов'язково мають бути розділеними: одна броварня (`d achouffe`, `богданівська броварня`, `пивна ресторація кант`) справді тримає одночасно і `Weizen`/`Weissbier`, і `Blanche`/`Witbier` (навіть на однакових `5.0%` ABV) `[проба]` (П3).
-- Усі контрольні не-стильові сусіди (`White IPA`, `Hoegaarden Blanc`, `Chonk: White Chocolate`, `Friedenfelser Hefeweizen Leicht`, `Weizen (2024)`) відсіюються вимогою, щоб усі токени `styleNameIdentity` збігалися з `qualifiedNameIdentity` і належали до однієї групи `[виведення]`.
+- У наявному локальному каталозі (`148` зматчених пив із `143` пар «броварня × чиста стильова група`) не виявлено колізій різних пив однієї броварні з тієї самої групи в межах `ABV_TOLERANCE` (`0` відомих колізій у `bot.db`, хоча це не виключає незареєстрованих у локальній БД сортів на Untappd), тоді як дві групи обов'язково мають бути розділеними: одна броварня (`d achouffe`, `богданівська броварня`, `пивна ресторація кант`) справді тримає одночасно і `Weizen`/`Weissbier`, і `Blanche`/`Witbier` (навіть на однакових `5.0%` ABV) `[проба]` (П3).
+- Усі контрольні не-стильові або кваліфіковані сусіди (`White IPA`, `Hoegaarden Blanc`, `Chonk: White Chocolate`, `Friedenfelser Hefeweizen Leicht`, `Weizen (2024)`, `White+`, `Wit+`) відсіюються вимогою, щоб усі токени `styleNameIdentity` збігалися з `qualifiedNameIdentity`, сирі залишкові токени містили лише літери (`/^\p{L}+$/u`), і всі токени належали до однієї групи `[виведення]`.
 
 **Ключові рішення.**
 1. **Термінальний крок `styleTranslationRescue` лише в `lookupBeer` (`src/domain/untappd-lookup.ts`), який читає тільки `refusedStrictPools` (без нових мережевих пошуків) і не змінює `normalizeName`, `STYLE_WORDS`, `FAMILY_RULES` та `/match`.** Відкинуто: додавати синоніми в `STYLE_WORDS` або змінювати `styleNameIdentity` для `/match` — це б згорнуло різні сусідні стилі в `/match` і в `nameKeys` для всіх пив без перевірки ABV та повної чистоти назви.
 2. **Дві окремі, неперетинні скінченні групи стильових синонімів у `src/domain/style-identity.ts`: `hefeweizen` (`weizen`, `hefeweizen`, `weissbier`, `weissen`, `weizenbier`, `psenicne`, `pszeniczne`, `pszenica`, `pszeniczny`, `psenicny`) і `witbier` (`white`, `wit`, `witbier`, `blanche`, `biale`, `bila`, `bile`), без змішування пшеничного гефевайцена з вітбіром і без додавання `wheat`/`pale`/`dark`.** Відкинуто: одна спільна група «Wheat» (зливає `Weissbier` 5.0% і `Witbier` 5.0% в одній броварні, П3); ширші групи `pale`/`dark` («Pale» означає також Pale Ale, «Dark» — Dark Mild, а в активних сиротах немає жодного рядка для такого перекладу, П3).
-3. **Суворі запобіжники термінального кроку: відомий скінченний ABV > 0 на обох боках (усі кандидати групи в пулі мають відомий ABV > 0), рівно `1` distinct `bid` у межах `ABV_TOLERANCE` (із запасом `1e-9` для конкурентів), усі токени `styleNameIdentity` == `qualifiedNameIdentity` і належать до однієї групи, вхідна назва не вкорочена ретраями `#271`/`#353`, у пулі немає прямого тотожного кандидата, сторінка не обрізана (`!refusedTruncatedPage`), `!isAlcoholClassMismatch` і `!styleFamiliesContradict`.** Відкинуто: дозволяти порятунок при `abv = null` (змінює поведінку `#1142` без захисту від кількох сортів однієї броварні на кшталт `Brater Blanche 5.5%` / `Witbier 4.0%`, П3).
+3. **Суворі запобіжники термінального кроку: відомий скінченний ABV > 0 на обох боках (усі кандидати групи в пулі мають відомий ABV > 0), рівно `1` distinct `bid` у межах `ABV_TOLERANCE` (із запасом `1e-9` для конкурентів), усі токени `styleNameIdentity` == `qualifiedNameIdentity`, сирі залишкові токени без символічних маркерів (`/^\p{L}+$/u`) і належать до однієї групи, вхідна назва не вкорочена ретраями `#271`/`#353`, у пулі немає прямого тотожного кандидата, сторінка не обрізана (`!refusedTruncatedPage`), `!isAlcoholClassMismatch` і `!styleFamiliesContradict`.** Відкинуто: дозволяти порятунок при `abv = null` (змінює поведінку `#1142` без захисту від кількох сортів однієї броварні на кшталт `Brater Blanche 5.5%` / `Witbier 4.0%`, П3).
 - **Розглянуто стандартне:** курований пін у `decisions/` для `39299 → 30947` і `68654 → 6422` — відкинуто, бо це систематичний дефект матчера на стильових перекладах (клас `matcher_bug` у `#843`), а не одноразова назва, яку неможливо вивести з тексту.
 
 **Що стане гірше.**
@@ -80,17 +80,18 @@ Spec-review: (очікує рев'ю)
 Зміни поведінки — лише в `src/domain/style-identity.ts`, `src/domain/untappd-lookup.ts` і `spec.md` (без змін у `normalizeName`, `normalizeBrewery`, `STYLE_WORDS`, `FAMILY_RULES`, `matcher.ts`, БД чи розширенні):
 
 1. У `src/domain/style-identity.ts`:
-   - винести спільну чисту функцію `qualifiedNameIdentity(rawName: string, breweryNorm: string): string` (щоб `untappd-lookup.ts` не дублював її для `#511` і нового кроку): знімає градуси Плато (`°`), `%`, `alc`/`abv`/`ibu`, лапки й кінцеву пунктуацію, виконує `baseNormalize` і `stripBreweryFromName`, але зберігає нечислові дужкові/кваліфікаторні токени й числа;
+   - винести спільні чисті функції `qualifiedNameIdentity(rawName: string, breweryNorm: string): string` та `survivingRawNameTokens(rawName: string, breweryNorm: string): string[]` (щоб `untappd-lookup.ts` не дублював їх для `#511` і нового кроку): `qualifiedNameIdentity` знімає градуси Плато (`°`), `%`, `alc`/`abv`/`ibu`, лапки й кінцеву пунктуацію, виконує `baseNormalize` і `stripBreweryFromName`, але зберігає нечислові дужкові/кваліфікаторні токени й числа; `survivingRawNameTokens` виділяє сирі токени після зняття `stripSearchNoise` і відлуння броварні (ріжучи лише на пробілах і `/`, відкидаючи лише автономні розділювачі `-`/`|`/тощо, щоб символи на кшталт `+` у `White+` або `White +` лишалися в сирому токені);
    - визначити скінченний список неперетинних груп:
      - `hefeweizen`: `weizen`, `hefeweizen`, `weissbier`, `weissen`, `weizenbier`, `psenicne`, `pszeniczne`, `pszenica`, `pszeniczny`, `psenicny`;
      - `witbier`: `white`, `wit`, `witbier`, `blanche`, `biale`, `bila`, `bile`;
    - додати експортовану чисту функцію `styleTranslationGroup(rawName: string, breweryNorm: string): string | null`:
      - обчислює `clean = styleNameIdentity(rawName, breweryNorm)`;
      - вимагає `clean !== ''` і `qualifiedNameIdentity(rawName, breweryNorm) === clean` (кваліфікатори на кшталт `(Light)`, `(2024)`, `Leicht`, `Dunkel`, серійні префікси або числа блокують);
+     - вимагає, щоб `rawTokens = survivingRawNameTokens(rawName, breweryNorm)` збігалися за кількістю токенів із `clean`, кожен сирий токен складався лише з літер (`/^\p{L}+$/u`) і його `baseNormalize(tok)` дорівнював відповідному токену `clean` (так символічні маркери видання на кшталт `White+`, `White +`, `Wit+` або `White#2` гарантовано відхиляються);
      - повертає назву групи, якщо всі токени `clean` непорожні й кожен входить в одну й ту саму групу (що дозволяє як однотокенні `Psenicne` / `White` / `Weizen`, так і двомовні скінченні назви на кшталт `Hoegaarden Wit / Blanche` → `wit blanche`); інакше `null`.
 
 2. У `src/domain/untappd-lookup.ts`:
-   - замінити локальну `qualifiedNameIdentity` на імпорт із `./style-identity`;
+   - замінити локальні `qualifiedNameIdentity` і `survivingRawNameTokens` на імпорт із `./style-identity`;
    - винести спільний детермінований компаратор спостережень `isBetterObservation` (або перевикористати з `initialismRescue`) для вибору найкращого спостереження в межах одного `bid`;
    - додати термінальний крок `styleTranslationRescue(pool: SearchResult[], tie: ScoredTie | null): SearchResult | null` у `judge()` (після `initialismRescue`) і у фінальний fallback `lookupBeer` перед `breweryNoiseTypoRescue`, який вимагає одночасно:
      1. відомий скінченний вхідний `abv != null && Number.isFinite(abv) && abv > 0` і `!refusedTruncatedPage`;
@@ -107,12 +108,12 @@ Spec-review: (очікує рев'ю)
 
 - Юніт-тести в `src/domain/style-identity.test.ts`:
   - `styleTranslationGroup` класифікує `Psenicne 12°` і `Weizen` як `hefeweizen`, `HOEGAARDEN WHITE 11,7°` і `Hoegaarden Wit / Blanche` як `witbier`;
-  - повертає `null` для `Hoegaarden White IPA`, `CHONK: White Chocolate`, `Friedenfelser Hefeweizen Leicht`, `Weizen (2024)`, `Classic: Weizen`, `White beer`, `Wheat Wine`, `Marcowe`.
+  - повертає `null` для `Hoegaarden White IPA`, `CHONK: White Chocolate`, `Friedenfelser Hefeweizen Leicht`, `Weizen (2024)`, `Classic: Weizen`, `White beer`, `Wheat Wine`, `Marcowe`, а також для символічних маркерів видання (`White+`, `White +`, `Wit+`).
 - Юніт-тести в `src/domain/untappd-lookup.test.ts`:
   - рятує `Primator Brewery` / `Psenicne 12°` (`4.8%`) → `Primátor — Weizen` (`bid 30947`, `4.8%`);
   - рятує `BROUWERIJ HOEGAARDEN Brewery` / `HOEGAARDEN WHITE 11,7°` (`4.9%`) → `Brouwerij Hoegaarden — Hoegaarden Wit / Blanche` (`bid 6422`, `4.9%`);
   - не змішує групи: `Weissbier` (`5.0%`) не рятується на `Witbier` (`5.0%`), `Blanche` (`5.0%`) не рятується на `Weizen` (`5.0%`), `HOEGAARDEN WHITE` (`4.9%`) не чіпає `HOEGAARDEN BLANC` (`4.9%`);
-  - відмовляє без `abv` (`abv: null`, кейси `#1142`), при `abv <= 0`, при різниці ABV > `0.3%`, при відсутності ABV у конкурента групи, при наявності `2` різних `bid` у групі з тим самим ABV, на обрізаній сторінці `ALGOLIA_HITS_PER_PAGE`, при прямому збігу `Weizen` у пулі, та після ретраю `#353` (`Psenicne IPA 12°`).
+  - відмовляє без `abv` (`abv: null`, кейси `#1142`), при `abv <= 0`, при різниці ABV > `0.3%`, при відсутності ABV у конкурента групи, при наявності `2` різних `bid` у групі з тим самим ABV, на обрізаній сторінці `ALGOLIA_HITS_PER_PAGE`, при прямому збігу `Weizen` у пулі, при символічному маркері видання (`White+` / `White +` / `Wit+`), та після ретраю `#353` (`Psenicne IPA 12°`).
 - Повний гейт (`npm run typecheck && npm test`), `replay:links` / `replay:diff` та `replay:issue-diff` для `#843`.
 
 ## Заявка → доказ
@@ -120,10 +121,12 @@ Spec-review: (очікує рев'ю)
 | Заявка | Де записується | Що це доводить | Сила |
 |---|---|---|---|
 | `styleTranslationRescue` рятує `39299` і `68654` на живих результатах Untappd без додаткових пошуків | `data_agent_search` (П2) + майбутні модульні тести та `replay:issue-diff` PR-у фіксу | Обидва рядки вже отримують правильних єдиних кандидатів у `strictPool` на першому запиті, а їхні групи й ABV тотожні | сильна |
-| `hefeweizen` і `witbier` не дають хибних збігів у наявному каталозі за умови збігу ABV | Скан `148` зматчених записів / `143` бакетів у `snapshot.db` (П3) + юніт-тести | `0` колізій різних `bid` у межах `ABV_TOLERANCE` у всьому каталозі; розділення груп прибирає колізію `Weissbier` vs `Witbier` на `5.0%` | сильна |
+| У локальному каталозі немає відомих колізій усередині `hefeweizen` чи `witbier` у межах `ABV_TOLERANCE` | Скан `148` уже злінкованих записів / `143` бакетів у `snapshot.db` (П3) + юніт-тести | Серед відомих записів локальної БД зафіксовано `0` колізій різних `bid` у межах `ABV_TOLERANCE`, а розділення груп прибирає колізію `Weissbier` vs `Witbier` на `5.0%`; це обмежене свідчення, яке не доводить повноти локальної БД щодо незареєстрованих або сезонних сортів на Untappd | середня |
 | Основні стадії `lookupBeer` і глобальний матчер `/match` не змінюються | Термінальна позиція кроку в `lookupBeer` + `normalizeName`/`STYLE_WORDS` без змін + майбутній `replay:diff` | Регресій для наявних матчів і `#1142` (`abv = null`) немає | сильна |
 
 ## Рев'ю спеки
 
 | № | Перевірка | Рішення | Причина / що змінено |
 |---|---|---|---|
+| 1 | [6] Символічні маркери видання (`White+`, `Wit+`) проходять перевірку `qualifiedNameIdentity === clean`, бо `baseNormalize` знімає `+` | виправлено | §2 і §3 оновлено: `styleTranslationGroup` додатково перевіряє сирі залишкові токени через спільний `survivingRawNameTokens` (кожний токен лише `/^\p{L}+$/u` і збігається з `clean`); додано тести на `White+`, `White +`, `Wit+` |
+| 2 | [4] Оцінка сили доказу з каталогу (`сильна`) завищена: скан П3 перевіряє лише вже злінковані записи в `bot.db`, а не повноту Untappd | виправлено | Таблицю «Заявка → доказ» і «На чому стоїть рішення» уточнено: звужено формулювання до відомих записів локального каталогу й знижено силу до `середня` з явним застереженням про межі П3 |
