@@ -2,7 +2,7 @@
 
 Дата: 2026-12-22
 Статус: чекає на затвердження
-Spec-review: (очікує рев'ю)
+Spec-review: codex/gpt-6.1-sol @ 84c76f3 (author: agy) — 3 findings: 3 fixed, 0 rejected
 
 Автор: агент triage-fixer (`docs/agent/triage-fixer.md`), автономний прогін Antigravity (`agy/issue-731-spec`).
 
@@ -12,7 +12,7 @@ Spec-review: (очікує рев'ю)
 
 **Що зміниться для тебе.**
 - Після мерджу цієї спеки наступний прогін реалізує фікс (відкриє PR `Refs #731`), а після мерджу й деплою коду запустить `adjudicate` / `apply` і закриє `#731` за `closeout`.
-- Нерозподілений сусідній рядок `25922` (`X-mark` / `Flavoured Beer Mojito CAN`, зараз `review_class: not_on_untappd`) також почне знаходитися автоматично на наступному тіку крона й зіллється з `64665` (`bid 3397424`), як і майбутні картки крамниць у форматі `X-mark / Flavoured Beer <смак>`.
+- Нерозподілений сусідній рядок `25922` (`X-mark` / `Flavoured Beer Mojito CAN`, зараз `review_class: not_on_untappd`, `untappd_lookup_count: 5`, `untappd_lookup_at: 2026-12-08`) також почне знаходитися цим механізмом і зіллється з `64665` (`bid 3397424`), коли настане його чергове вікно повторного пошуку за чинним backoff-розкладом (728 год від останньої спроби для `not_on_untappd`) або після ручного ре-арму; нові картки крамниць у форматі `X-mark / Flavoured Beer <смак>` рятуватимуться одразу.
 - Схема БД, міграції, ключі збережених рядків у `bot.db` і розширення не змінюються; деплой звичайний (без `[deploy:hold]`).
 
 **На чому стоїть рішення.**
@@ -25,7 +25,7 @@ Spec-review: (очікує рев'ю)
 **Ключові рішення.**
 1. **Додати пару `['x mark', 'united dutch breweries']` до курованого `ALIAS_PAIRS` (`src/domain/brewery-aliases.ts`).** Відкинуто: розслабляти `#138B` (`brandPool`), щоб він автоматично відкидав слово `beer` або приймав однотокенні назви без `nameKeys` — це загальне правило на всі бренди на полицях із вищим ризиком хибних збігів. Через наявні пари `x mark ↔ x marks the hops` та `trio stout ↔ united dutch breweries` обидві форми стають хабами в `KNOWN_HUBS`, а не-транзитивність таблиці гарантує, що `trio stout` і `x marks the hops` не зливаються між собою і не стають еквівалентами.
 2. **Винести зрізання провідного категорійного префікса (`flavoured beer` / `flavored beer` / `piwo aromatyzowane`) в окремий zero-hit fallback після `#353` (`stripLeadingCategoryDescriptor`), а не в `STYLE_WORDS` чи в основну хвостову функцію `stripDescriptorAndPackaging`.** Відкинуто: додавати `flavoured` / `beer` у `STYLE_WORDS` (руйнує нормалізацію назв пив на кшталт `Root Beer`, `Ginger Beer`, `Beer Geek`) або знімати префікс одночасно з `CAN` у `stripDescriptorAndPackaging` (для `25924` `Flavoured Beer Agave CAN` це перестрибнуло б `"X-mark Flavoured Beer Agave"`, що вже знаходить `bid 6786704`, на неоднозначний запит `"X-mark Agave"` із `bid 3383574`).
-3. **Запускати новий крок лише коли `#271` і `#353` усе ще залишають `0` кандидатів (`candidates.length === 0`), і лише коли після зняття префікса лишається непорожній `normalizeName(rest) !== ''` (не голе стильове слово чи число).** Відкинуто: переобробляти відхилених кандидатів (порушує інваріант `#353` про ретрай лише на порожньому пошуку) або дозволяти скорочення до голого `IPA`/`Pils`.
+3. **Запускати новий крок лише на зовнішньому рівні (`!headRetried && !descriptorRetried && !leadingDescriptorRetried && !noiseTypoRetried`), коли `#271` і `#353` усе ще залишають `0` кандидатів (`candidates.length === 0`), і лише коли після зняття префікса лишається непорожній `normalizeName(rest) !== ''` (не голе стильове слово чи число).** Відкинуто: запускати ретрай на внутрішніх рекурсивних кадрах `#353` (повторний запуск одного й того самого пошуку при розмотуванні), переобробляти відхилених кандидатів або дозволяти скорочення до голого `IPA`/`Pils`.
 - **Розглянуто стандартне:** закрити `25923` ручним курованим піном (`25923 → 3397548` / злиття в `64663`) без змін у коді — відкинуто, бо це залишає нерозв'язаним `25922` (`Flavoured Beer Mojito CAN`) і кожен майбутній смак лінійки `X-mark / Flavoured Beer <смак>`.
 
 **Що стане гірше.**
@@ -72,8 +72,8 @@ Spec-review: (очікує рев'ю)
 
 Скан усіх `67 522` записів `beers` (`66 400` злінкованих, `1 092` активних сиріт):
 - Провідний префікс `flavoured beer` / `flavored beer` / `piwo aromatyzowane` у `beers.name` зустрічається рівно `3` рази:
-  - `25922`: `X-mark` / `Flavoured Beer Mojito CAN` (`abv: null`, `untappd_id: null`, `review_class: "not_on_untappd"`);
-  - `25923`: `X-mark` / `Flavoured Beer Cannabis` (`abv: null`, `untappd_id: null`, `issue_number: 731`);
+  - `25922`: `X-mark` / `Flavoured Beer Mojito CAN` (`abv: null`, `untappd_id: null`, `review_class: "not_on_untappd"`, `untappd_lookup_count: 5`, `untappd_lookup_at: "2026-12-08T21:30:04.027Z"` — повторюваний backoff `728` год);
+  - `25923`: `X-mark` / `Flavoured Beer Cannabis` (`abv: null`, `untappd_id: null`, `issue_number: 731`, `untappd_lookup_count: 1`, `untappd_lookup_at: "2026-09-28T21:30:05.168Z"`);
   - `25924`: `X-mark` / `Flavoured Beer Agave CAN` (`abv: 0.0`, `untappd_id: 6786704`, уже закрито попереднім `#353`).
 - `0` живих `taps` і `0` `match_links` мають `x-mark` чи `flavoured beer`; серед `22` записів `beers` із нормалізованою броварнею з множини `{x mark, united dutch breweries, x marks the hops, trio stout}` `19` уже злінковано (зокрема `64663` для `bid 3397548`, `64664` для `bid 3383574`, `64665` для `bid 3397424`, `25924` для `bid 6786704`, `25908` для `bid 79060`), і лише `25922` та `25923` не мають `untappd_id`. При порятунку `25923` (`bid 3397548`) та `25922` (`bid 3397424`) наявний шлях `applyLookupOutcome` (`mergeIntoCanonical`) зіллє їх у `64663` і `64665`.
 
@@ -90,11 +90,14 @@ Spec-review: (очікує рев'ю)
      - перевіряє провідний префікс з уже курованих категорійних фраз: `^(?:flavoured\s+beer|flavored\s+beer|piwo\s+aromatyzowane)(?:\s*[:\-–—]\s*|\s+)(.+)$/iu`;
      - зрізає префікс і перевіряє, що залишок `rest` непорожній, відрізняється від очищеного входу й має ненульовий `normalizeName(rest) !== ''` (запобігає зрізанню до голого стильового слова на кшталт `"Flavoured Beer IPA"` або чистого числа).
 3. **`src/domain/untappd-lookup.ts`:**
-   - Додати параметр `leadingDescriptorRetried = false` до `lookupBeer`.
-   - У гілці `#353` (`!hasExplicitSeriesMarker && !descriptorRetried && nothingFound()`): якщо `stripDescriptorAndPackaging(name)` повернув `stripped`, а рекурсивний виклик повернув `not_found` з **непорожнім** `retry.candidates` (`retry.candidates.length > 0`), завершувати як раніше; якщо ж `retry.candidates.length === 0` (кандидатів досі нуль, як у `25922` після зняття `CAN`), накопичити `retry.searchUrls` у `triedUrls` і передати керування далі.
-   - Одразу після `#353`, за умови `!hasExplicitSeriesMarker && !leadingDescriptorRetried && nothingFound()`, викликати `stripLeadingCategoryDescriptor(stripped ?? name)`:
-     - якщо результат не `null`, виконати одноразовий рекурсивний виклик `lookupBeer({ ...args, name: leadingStripped }, headRetried, true, inputDigits, identityName, true)`;
-     - застосувати ті самі охорони безпеки, що й у `#353`: `isAlcoholClassMismatch(abv, name, retry.result)` та `isDescriptorAbvMismatch(abv, retry.result.abv)` (при порушенні — `not_found` зі збереженим кандидатом у `candidates`).
+   - Додати **останній (восьмий)** опційний параметр `leadingDescriptorRetried = false` до сигнатури `lookupBeer(..., noiseTypoRetried = false, sharedQueryCache?: Map<string, SearchResult[]>, leadingDescriptorRetried = false)`, щоб не змінювати позиційні виклики існуючих рекурсивних гілок (`#271`, `#353`, `#483`).
+   - У гілці `#353` (`!hasExplicitSeriesMarker && !descriptorRetried && nothingFound()`):
+     - якщо `stripDescriptorAndPackaging(name)` повернув `stripped`, а рекурсивний виклик повернув `not_found` із **непорожнім** `retry.candidates` (`retry.candidates.length > 0`), завершувати через `breweryNoiseTypoRescue(retry.searchUrls, retry.candidates)`, як раніше;
+     - якщо ж `retry.candidates.length === 0` (кандидатів досі нуль, як у `25922` після зняття `CAN`), додати `retry.searchUrls` до `triedUrls` і продовжити виконання далі; якщо після цього наступний крок не дасть результату, ці URL лишаються у `triedUrls` на виході в `breweryNoiseTypoRescue()`.
+   - Одразу після `#353`, лише на не-ретрайних за назвою/опискою кадрах (`!hasExplicitSeriesMarker && !headRetried && !descriptorRetried && !leadingDescriptorRetried && !noiseTypoRetried && nothingFound()`), викликати `stripLeadingCategoryDescriptor(stripped ?? name)` (де `stripped` — рядок із `#353`, якщо він виконувався й повернув `0` кандидатів, інакше `null`):
+     - якщо результат не `null`, виконати одноразовий рекурсивний виклик `lookupBeer({ ...args, name: leadingStripped }, headRetried, true, inputDigits, identityName, noiseTypoRetried, queryCache, true)`;
+     - застосувати ті самі охорони безпеки, що й у `#353`: `isAlcoholClassMismatch(abv, name, retry.result)` та `isDescriptorAbvMismatch(abv, retry.result.abv)` (при порушенні — `not_found` зі збереженим кандидатом у `candidates`, а `searchUrls` з `triedUrls`);
+     - якщо `retry.kind === 'not_found'`, передати керування в `breweryNoiseTypoRescue(retry.searchUrls, retry.candidates)` (тобто при порожньому пошуку ще може спрацювати зовнішній `#483`, а сам провідний ретрай ніколи не викликається вдруге при розмотуванні).
 4. **`spec.md`:**
    - Задокументувати `stripLeadingCategoryDescriptor` поруч із `#353` (`stripDescriptorAndPackaging`) та нову пару в курованих прикладах `ALIAS_PAIRS`.
 
@@ -104,8 +107,10 @@ Spec-review: (очікує рев'ю)
 - `src/domain/normalize.test.ts`: `stripLeadingCategoryDescriptor` для `'Flavoured Beer Cannabis'`, `'Flavoured Beer Mojito'`, `'Flavoured Beer: Cannabis'`, `'Piwo Aromatyzowane Wiśnia'`, а також повернення `null` для `'Flavoured Beer'`, `'Flavoured Beer IPA'`, `'Flavoured Beer 12°'`, `'Cannabis Flavoured Beer'` (не провідний).
 - `src/domain/untappd-lookup.test.ts`:
   - порятунок `X-mark` / `Flavoured Beer Cannabis` (`abv: null`) через `0` результатів на `"X-mark Flavoured Beer Cannabis"` і знахідку `United Dutch Breweries — X-Mark Cannabis Beer` (`bid 3397548`) на `"X-mark Cannabis"`;
-  - порятунок `X-mark` / `Flavoured Beer Mojito CAN` (`abv: null`) послідовно через зняття `CAN` (`0` результатів), зняття `Flavoured Beer` і знахідку `United Dutch Breweries — X-Mark Mojito Beer` (`bid 3397424`);
+  - порятунок `X-mark` / `Flavoured Beer Mojito CAN` (`abv: null`) послідовно через зняття `CAN` (`0` результатів), зняття `Flavoured Beer` і рівно один пошуковий виклик `"X-mark Mojito"` → `United Dutch Breweries — X-Mark Mojito Beer` (`bid 3397424`);
+  - одноразовість запиту при порожньому результаті: для `X-mark` / `Flavoured Beer Nonexistent CAN` на всіх порожніх відповідях запит `"X-mark Nonexistent"` виконується рівно `1` раз (не дублюється при розмотуванні `#353`);
   - збереження поведінки `X-mark` / `Flavoured Beer Agave CAN` (`abv: 0.0`) → `X Marks The Hops — X-mark Agave Flavoured Beer` (`bid 6786704`) на першому кроці `#353` без виклику `"X-mark Agave"`;
+  - сумісність з `abv` (не зламано `noiseTypoRetried`): при відомому вхідному `abv: 5.0` і кандидаті з `abv: null` провідний ретрай не відхиляється правилом `isNoiseTypoRescueSafe`;
   - відмова, якщо `#353` уже повернув кандидатів (відхилених матчером — провідний ретрай не запускається), а також відмова за `isAlcoholClassMismatch` і `isDescriptorAbvMismatch` (напр. `abv: 5.0` vs `0.0` або `abv: 8.0` vs `5.0`);
   - збереження відмови для `"Flavoured Beer IPA"` (голий стиль після префікса не запускає пошук).
 - Повний гейт (`npm run typecheck && npm test`), `replay:links` / `replay:diff` та `replay:issue-diff` для `#731`.
@@ -120,4 +125,9 @@ Spec-review: (очікує рев'ю)
 
 ## Рев'ю спеки
 
-(Заповнюється за результатами `cross-review`.)
+| № | Перевірка | Рішення | Причина / що змінено |
+|---|---|---|---|
+| 1 | [6] Прапор `leadingDescriptorRetried` не переживає розмотування `#353` при порожніх результатах і дублює пошук | виправлено | §2 і §3 оновлено: провідний ретрай запускається лише на зовнішньому рівні (`!headRetried && !descriptorRetried && !leadingDescriptorRetried && !noiseTypoRetried`), рекурсивний виклик `#353` має `descriptorRetried = true` і не запускає його; додано тест на одноразовість пошуку при порожніх відповідях |
+| 2 | [6] Позиційний 6-й аргумент у рекурсивному виклику стикається з `noiseTypoRetried` та `sharedQueryCache` | виправлено | §2 і §3 оновлено: `leadingDescriptorRetried = false` винесено в 8-й (останній) параметр `lookupBeer` після `noiseTypoRetried` і `sharedQueryCache`, усі існуючі рекурсивні виклики збережено без змін, додано тест на збереження ABV-правил |
+| 3 | [6] Обіцянка порятунку `25922` «на наступному тіку крона» не враховує backoff `not_on_untappd` (до 728 год) | виправлено | «Для власника» та П3 оновлено з точними даними зліпка (`untappd_lookup_count: 5`, `untappd_lookup_at: 2026-12-08`): `25922` зіллється при настанні чергового вікна backoff-розкладу (728 год) або після ручного ре-арму |
+
