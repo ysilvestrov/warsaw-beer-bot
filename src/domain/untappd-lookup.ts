@@ -14,7 +14,7 @@ import {
   leadingRun,
 } from './matcher';
 import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
-import { styleNameIdentity } from './style-identity';
+import { styleNameIdentity, survivingRawNameTokens, qualifiedNameIdentity, styleTranslationGroup } from './style-identity';
 import { extractGrade, isAleStyle, isDark, extraDescriptorCount } from './czech-grade';
 import {
   buildSearchUrl,
@@ -1079,50 +1079,77 @@ export async function lookupBeer(
     if (isAlcoholClassMismatch(abv, identityName, winner)) return null;
     return winner;
   };
-  // #511: Narrow refusal refinement for single-token initialisms (3..10 uppercase letters)
-  // and finite style abbreviations (STYLE_ABBR) with corroborating ABV and untruncated Algolia pages.
-  const survivingRawNameTokens = (rawName: string, breweryNorm: string): string[] => {
-    // NFC first, so a decomposed `S` + U+0301 is the one uppercase letter `Ś`. Split on whitespace and `/` only,
-    // so `Moczybroda/LSD` yields the brewery token and `LSD`, while other punctuation stays in its token
-    // (`LSD+` is another edition) and fails the all-uppercase check below. A standalone punctuation token
-    // stays too (`LSD +` is the same edition spelled apart); only a separator (`Moczybroda - LSD`) drops.
-    const tokens = stripSearchNoise(rawName.normalize('NFC'))
-      .split(/[\s/]+/u)
-      .filter(Boolean)
-      .filter((raw) => !/^[\p{Pd}|·•∙:]+$/u.test(raw))
-      .map((raw) => ({ raw, norm: baseNormalize(raw) }));
-    if (breweryNorm) {
-      const bt = breweryNorm.split(' ').filter(Boolean);
-      if (bt.length) {
-        for (let i = 0; i + bt.length <= tokens.length; ) {
-          if (tokens.length - bt.length >= 1 && bt.every((t, j) => tokens[i + j].norm === t)) {
-            tokens.splice(i, bt.length);
-          } else {
-            i++;
-          }
+  const collectExplicitAliasBids = (pool: SearchResult[], inputClean: string): Set<number> =>
+    new Set([
+      ...refusedIdentityBids,
+      ...pool
+        .filter((result) =>
+          (result.alias_alt ?? []).some(
+            (alias) =>
+              inputIdentityAliases.has(baseNormalize(alias)) ||
+              inputIdentityAliases.has(normalizeIdentityAlias(alias)) ||
+              styleNameIdentity(alias, normalizeBrewery(result.brewery_name)) === inputClean,
+          ),
+        )
+        .map((result) => result.bid),
+    ]);
+
+  const hasDirectPoolMatch = (pool: SearchResult[], inputClean: string): boolean =>
+    pool.some(
+      (result) =>
+        styleNameIdentity(result.beer_name, normalizeBrewery(result.brewery_name)) === inputClean ||
+        candIdent(result).value === inputClean,
+    );
+
+  const isBetterAbvObservation = (targetAbv: number, cand: SearchResult, prev: SearchResult): boolean => {
+    const candDiff = Math.abs((cand.abv as number) - targetAbv);
+    const prevDiff = Math.abs((prev.abv as number) - targetAbv);
+    if (candDiff !== prevDiff) return candDiff < prevDiff;
+    const num = (x: number | null | undefined): number => (typeof x === 'number' && Number.isFinite(x) ? x : -1);
+    if (num(cand.rating_count) !== num(prev.rating_count)) return num(cand.rating_count) > num(prev.rating_count);
+    if (num(cand.global_rating) !== num(prev.global_rating)) return num(cand.global_rating) > num(prev.global_rating);
+    const keys = (r: SearchResult): string[] => [
+      r.beer_name,
+      r.brewery_name,
+      r.style ?? '',
+      (r.alias_alt ?? []).join('\u0000'),
+      (r.brewery_alias ?? []).join('\u0000'),
+    ];
+    const candKeys = keys(cand);
+    const prevKeys = keys(prev);
+    const i = candKeys.findIndex((k, j) => k !== prevKeys[j]);
+    return i !== -1 && candKeys[i] < prevKeys[i];
+  };
+
+  const pickSingleAbvRescueCandidate = (
+    targetAbv: number,
+    matches: SearchResult[],
+    tie: ScoredTie | null,
+    isMatch: (result: SearchResult) => boolean,
+  ): SearchResult | null => {
+    if (matches.some((result) => result.abv == null || !Number.isFinite(result.abv) || result.abv <= 0)) {
+      return null;
+    }
+    const nearBids = new Set<number>();
+    const plainHits = new Map<number, SearchResult>();
+    for (const result of matches) {
+      const diff = Math.abs((result.abv as number) - targetAbv);
+      if (diff <= ABV_TOLERANCE + 1e-9) {
+        nearBids.add(result.bid);
+        if (diff <= ABV_TOLERANCE) {
+          const prev = plainHits.get(result.bid);
+          if (!prev || isBetterAbvObservation(targetAbv, result, prev)) plainHits.set(result.bid, result);
         }
-        while (tokens.length > 1 && BREWERY_NOISE.has(tokens[0].norm)) tokens.shift();
-        while (tokens.length > 1 && BREWERY_NOISE.has(tokens[tokens.length - 1].norm)) tokens.pop();
       }
     }
-    if (tokens.length >= 3 && tokens[0].norm === 'the') tokens.shift();
-    return tokens.map((t) => t.raw);
+    if (nearBids.size !== 1 || plainHits.size !== 1) return null;
+    const [winner] = plainHits.values();
+    if (tie !== null && !tie.tied.some((r) => r.bid === winner.bid && isMatch(r))) return null;
+    return winner;
   };
-  // Keep non-numeric parentheticals, bracketed adjuncts, and series prefixes, which stripSearchNoise drops,
-  // so an edition qualifier on either side vetoes the rescue; only specs, quotes and trailing punctuation go.
-  const qualifiedNameIdentity = (rawName: string, breweryNorm: string): string =>
-    stripBreweryFromName(
-      baseNormalize(
-        rawName
-          .replace(/\d+(?:[.,]\d+)?\s*°(?:\s*[·•∙]\s*[<>]?\s*\d+(?:[.,]\d+)?\s*%?)?/gu, ' ')
-          .replace(/[<>]?\s*\d+(?:[.,]\d+)?\s*%/g, ' ')
-          .replace(/\b(?:alc|abv|ibu)\b/gi, ' ')
-          .replace(/["“”„]/g, ' ')
-          .replace(/\s*[.!?,;:]+\s*$/, '')
-          .trim(),
-      ),
-      breweryNorm,
-    );
+
+  // #511: Narrow refusal refinement for single-token initialisms (3..10 uppercase letters)
+  // and finite style abbreviations (STYLE_ABBR) with corroborating ABV and untruncated Algolia pages.
   const initialismRescue = (pool: SearchResult[], tie: ScoredTie | null): SearchResult | null => {
     if (abv == null || !Number.isFinite(abv) || refusedTruncatedPage) return null;
     const breweryNorm = normalizeBrewery(brewery);
@@ -1147,29 +1174,8 @@ export async function lookupBeer(
       return null;
     }
 
-    // Explicit alias claims in the refused strict pools plus every identityHit of every refused page:
-    // more than one distinct bid claiming this name makes the row ambiguous, whichever page each came from.
-    const explicitAliasBids = new Set([
-      ...refusedIdentityBids,
-      ...pool
-        .filter((result) =>
-          (result.alias_alt ?? []).some(
-            (alias) =>
-              inputIdentityAliases.has(baseNormalize(alias)) ||
-              inputIdentityAliases.has(normalizeIdentityAlias(alias)) ||
-              // The pool already passed the brewery gate, so a bare `LSD` alias claims the name too.
-              styleNameIdentity(alias, normalizeBrewery(result.brewery_name)) === inputClean,
-          ),
-        )
-        .map((result) => result.bid),
-    ]);
-    if (
-      explicitAliasBids.size > 1 ||
-      pool.some((result) =>
-        styleNameIdentity(result.beer_name, normalizeBrewery(result.brewery_name)) === inputClean ||
-        candIdent(result).value === inputClean,
-      )
-    ) {
+    const explicitAliasBids = collectExplicitAliasBids(pool, inputClean);
+    if (explicitAliasBids.size > 1 || hasDirectPoolMatch(pool, inputClean)) {
       return null;
     }
 
@@ -1188,49 +1194,41 @@ export async function lookupBeer(
       return candTokens.map((t) => Array.from(t)[0] ?? '').join('') === inputClean;
     };
 
-    const expansions = pool.filter(isExpansionMatch);
-    if (expansions.some((result) => result.abv == null || !Number.isFinite(result.abv) || result.abv <= 0)) {
+    return pickSingleAbvRescueCandidate(abv, pool.filter(isExpansionMatch), tie, isExpansionMatch);
+  };
+
+  // #843: Terminal rescue for pure, unqualified style-word names (`Psenicne 12°` vs `Weizen`,
+  // `HOEGAARDEN WHITE 11,7°` vs `Hoegaarden Wit / Blanche`) within separate finite translation groups.
+  const styleTranslationRescue = (pool: SearchResult[], tie: ScoredTie | null): SearchResult | null => {
+    if (abv == null || !Number.isFinite(abv) || abv <= 0 || refusedTruncatedPage) return null;
+    const breweryNorm = normalizeBrewery(brewery);
+    const inputClean = styleNameIdentity(name, breweryNorm);
+    const inputGroup = styleTranslationGroup(name, breweryNorm);
+    if (
+      !inputGroup ||
+      styleTranslationGroup(identityName, breweryNorm) !== inputGroup ||
+      styleNameIdentity(identityName, breweryNorm) !== inputClean
+    ) {
       return null;
     }
 
-    // Count competitors with a float margin (7.9 - 7.6 is 0.3000000000000007) and pick the closest SearchResult deterministically.
-    const nearBids = new Set<number>();
-    const plainHits = new Map<number, SearchResult>();
-    const isBetterObservation = (cand: SearchResult, prev: SearchResult): boolean => {
-      const candDiff = Math.abs((cand.abv as number) - abv);
-      const prevDiff = Math.abs((prev.abv as number) - abv);
-      if (candDiff !== prevDiff) return candDiff < prevDiff;
-      // A missing or non-finite number (NaN compares false both ways) counts as absent.
-      const num = (x: number | null | undefined): number => (typeof x === 'number' && Number.isFinite(x) ? x : -1);
-      if (num(cand.rating_count) !== num(prev.rating_count)) return num(cand.rating_count) > num(prev.rating_count);
-      if (num(cand.global_rating) !== num(prev.global_rating)) return num(cand.global_rating) > num(prev.global_rating);
-      // Total order over the named SearchResult fields (never a serialization of the whole object, which
-      // adapter metadata could make throw): observations equal on all of them carry the same payload.
-      const keys = (r: SearchResult): string[] => [
-        r.beer_name,
-        r.brewery_name,
-        r.style ?? '',
-        (r.alias_alt ?? []).join('\u0000'),
-        (r.brewery_alias ?? []).join('\u0000'),
-      ];
-      const candKeys = keys(cand);
-      const prevKeys = keys(prev);
-      const i = candKeys.findIndex((k, j) => k !== prevKeys[j]);
-      return i !== -1 && candKeys[i] < prevKeys[i];
-    };
-    for (const result of expansions) {
-      const diff = Math.abs((result.abv as number) - abv);
-      if (diff <= ABV_TOLERANCE + 1e-9) {
-        nearBids.add(result.bid);
-        if (diff <= ABV_TOLERANCE) {
-          const prev = plainHits.get(result.bid);
-          if (!prev || isBetterObservation(result, prev)) plainHits.set(result.bid, result);
-        }
-      }
+    const explicitAliasBids = collectExplicitAliasBids(pool, inputClean);
+    if (explicitAliasBids.size > 1 || hasDirectPoolMatch(pool, inputClean)) {
+      return null;
     }
-    if (nearBids.size !== 1 || plainHits.size !== 1) return null;
-    const [winner] = plainHits.values();
-    if (tie !== null && !tie.tied.some((r) => r.bid === winner.bid && isExpansionMatch(r))) return null;
+
+    const isTranslationMatch = (result: SearchResult): boolean => {
+      if (isAlcoholClassMismatch(abv, identityName, result)) return false;
+      if (styleFamiliesContradict(identityName, brewery, result.beer_name, result.brewery_name)) return false;
+      const candBreweryNorm = normalizeBrewery(result.brewery_name);
+      const candClean = styleNameIdentity(result.beer_name, candBreweryNorm);
+      if (candClean === inputClean) return false;
+      return styleTranslationGroup(result.beer_name, candBreweryNorm) === inputGroup;
+    };
+
+    const winner = pickSingleAbvRescueCandidate(abv, pool.filter(isTranslationMatch), tie, isTranslationMatch);
+    if (!winner) return null;
+    if (explicitAliasBids.size === 1 && !explicitAliasBids.has(winner.bid)) return null;
     return winner;
   };
   // Refinement of a refusal only: a matched outcome passes through untouched.
@@ -1253,7 +1251,8 @@ export async function lookupBeer(
       styleAleSuffixRescue(refusedStrictPools) ??
       breweryTailSplitRescue(refusedStrictPools) ??
       seriesVariantAbvRescue(lastTie) ??
-      initialismRescue(refusedStrictPools, lastTie);
+      initialismRescue(refusedStrictPools, lastTie) ??
+      styleTranslationRescue(refusedStrictPools, lastTie);
     if (!rescued) return outcome;
     if (noiseTypoRetried && !isNoiseTypoRescueSafe(abv, identityName, rescued)) {
       return outcome;
@@ -1914,7 +1913,8 @@ export async function lookupBeer(
       styleAleSuffixRescue(refusedStrictPools) ??
       breweryTailSplitRescue(refusedStrictPools) ??
       seriesVariantAbvRescue(lastTie) ??
-      initialismRescue(refusedStrictPools, lastTie));
+      initialismRescue(refusedStrictPools, lastTie) ??
+      styleTranslationRescue(refusedStrictPools, lastTie));
   if (rescued && (!noiseTypoRetried || isNoiseTypoRescueSafe(abv, identityName, rescued))) {
     return { kind: 'matched', result: rescued };
   }

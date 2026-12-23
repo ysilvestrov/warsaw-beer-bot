@@ -47,3 +47,93 @@ export function styleNameIdentity(rawName: string, breweryNorm: string): string 
   const clean = baseNormalize(stripSearchNoise(rawName));
   return stripBreweryFromName(clean, breweryNorm).trim();
 }
+
+/**
+ * Extract surviving raw tokens after stripping search noise and brewery echo.
+ * Splits only on whitespace and `/` (dropping standalone `-`/`|`/`·`/`•`/`∙`/`:` separators)
+ * so symbolic edition markers such as `White+` or `White +` stay visible to callers.
+ */
+export function survivingRawNameTokens(rawName: string, breweryNorm: string): string[] {
+  const tokens = stripSearchNoise(rawName.normalize('NFC'))
+    .split(/[\s/]+/u)
+    .filter(Boolean)
+    .filter((raw) => !/^[\p{Pd}|·•∙:]+$/u.test(raw))
+    .map((raw) => ({ raw, norm: baseNormalize(raw) }));
+  if (breweryNorm) {
+    const bt = breweryNorm.split(' ').filter(Boolean);
+    if (bt.length) {
+      for (let i = 0; i + bt.length <= tokens.length; ) {
+        if (tokens.length - bt.length >= 1 && bt.every((t, j) => tokens[i + j].norm === t)) {
+          tokens.splice(i, bt.length);
+        } else {
+          i++;
+        }
+      }
+      while (tokens.length > 1 && BREWERY_NOISE.has(tokens[0].norm)) tokens.shift();
+      while (tokens.length > 1 && BREWERY_NOISE.has(tokens[tokens.length - 1].norm)) tokens.pop();
+    }
+  }
+  if (tokens.length >= 3 && tokens[0].norm === 'the') tokens.shift();
+  return tokens.map((t) => t.raw);
+}
+
+/**
+ * Keep non-numeric parentheticals, bracketed adjuncts, and series prefixes that
+ * `stripSearchNoise` drops, so an edition qualifier on either side vetoes rescue;
+ * only specs, quotes, and trailing punctuation are removed.
+ */
+export function qualifiedNameIdentity(rawName: string, breweryNorm: string): string {
+  return stripBreweryFromName(
+    baseNormalize(
+      rawName
+        .replace(/\d+(?:[.,]\d+)?\s*°(?:\s*[·•∙]\s*[<>]?\s*\d+(?:[.,]\d+)?\s*%?)?/gu, ' ')
+        .replace(/[<>]?\s*\d+(?:[.,]\d+)?\s*%/g, ' ')
+        .replace(/\b(?:alc|abv|ibu)\b/gi, ' ')
+        .replace(/["“”„]/g, ' ')
+        .replace(/\s*[.!?,;:]+\s*$/, '')
+        .trim(),
+    ),
+    breweryNorm,
+  );
+}
+
+const STYLE_TRANSLATION_GROUPS: ReadonlyMap<string, string> = new Map([
+  ['weizen', 'hefeweizen'],
+  ['hefeweizen', 'hefeweizen'],
+  ['weissbier', 'hefeweizen'],
+  ['weissen', 'hefeweizen'],
+  ['weizenbier', 'hefeweizen'],
+  ['psenicne', 'hefeweizen'],
+  ['pszeniczne', 'hefeweizen'],
+  ['pszenica', 'hefeweizen'],
+  ['pszeniczny', 'hefeweizen'],
+  ['psenicny', 'hefeweizen'],
+  ['white', 'witbier'],
+  ['wit', 'witbier'],
+  ['witbier', 'witbier'],
+  ['blanche', 'witbier'],
+  ['biale', 'witbier'],
+  ['bila', 'witbier'],
+  ['bile', 'witbier'],
+]);
+
+/**
+ * #843 — classify pure, unqualified style-word beer names into a finite
+ * translation group (`hefeweizen` or `witbier`), or `null` if any qualifier,
+ * non-letter edition marker, or non-group token is present.
+ */
+export function styleTranslationGroup(rawName: string, breweryNorm: string): string | null {
+  const clean = styleNameIdentity(rawName, breweryNorm);
+  if (!clean || qualifiedNameIdentity(rawName, breweryNorm) !== clean) return null;
+  const cleanTokens = clean.split(' ').filter(Boolean);
+  const rawTokens = survivingRawNameTokens(rawName, breweryNorm);
+  if (cleanTokens.length === 0 || rawTokens.length !== cleanTokens.length) return null;
+  for (let i = 0; i < cleanTokens.length; i++) {
+    if (!/^\p{L}+$/u.test(rawTokens[i]) || baseNormalize(rawTokens[i]) !== cleanTokens[i]) {
+      return null;
+    }
+  }
+  const group = STYLE_TRANSLATION_GROUPS.get(cleanTokens[0]);
+  if (!group) return null;
+  return cleanTokens.every((t) => STYLE_TRANSLATION_GROUPS.get(t) === group) ? group : null;
+}
