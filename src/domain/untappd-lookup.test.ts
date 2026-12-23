@@ -6380,6 +6380,7 @@ describe('#843 style-translation rescue', () => {
       ['White +', 'Hoegaarden Wit / Blanche'],
       ['Wit+', 'Hoegaarden Blanche'],
       ['White Hoegaarden+', 'Hoegaarden Wit / Blanche'],
+      ['White Brewery+', 'Hoegaarden Wit / Blanche'],
     ] as const) {
       const marked = await lookupBeer({
         brewery: 'BROUWERIJ HOEGAARDEN Brewery',
@@ -6436,6 +6437,6 @@ describe('#843 style-translation rescue', () => {
         return [{ bid: 30947, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 4.8, rating_count: 37037, global_rating: 3.45 }];
       }),
     });
-    expect(sameBidNullDuplicate).toMatchObject({ kind: 'matched', result: { bid: 30947 } });
+    expect(sameBidNullDuplicate.kind).toBe('not_found');
   });
 });

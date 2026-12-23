@@ -64,6 +64,7 @@ describe('styleTranslationGroup (#843)', () => {
     expect(styleTranslationGroup('White#2', 'hoegaarden')).toBeNull();
     expect(styleTranslationGroup('White Hoegaarden+', 'hoegaarden')).toBeNull();
     expect(styleTranslationGroup('White/Hoegaarden+', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('White Brewery+', 'hoegaarden')).toBeNull();
   });
 
   it('exposes qualifiedNameIdentity and survivingRawNameTokens consistently', () => {
