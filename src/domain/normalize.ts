@@ -403,6 +403,39 @@ function unicodeFoldToken(tok: string): string {
   return stripDiacritics(tok).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 }
 
+// The brewery field as the search query sees it: legal forms, structural search noise, footnote marks
+// and query-only token noise removed. Shared by buildSearchQuery and breweryBrandTokens (#882).
+function cleanBreweryForQuery(breweryRaw: string): string {
+  return stripQueryTokenNoise(
+    stripSearchNoise(stripLegalForm(canonicalizeBreweryBrand(repairHomoglyphs(breweryRaw))))
+      .replace(SUPERSCRIPT_FOOTNOTE, ''),
+  );
+}
+
+// Brewery brand tokens: split collab separators (defensive — detaches glued junk like
+// "collab/"), then whitespace; drop BREWERY_NOISE and empty folds; dedup by fold.
+function queryBrandTokens(
+  cleanBrewery: string,
+  fold: (tok: string) => string,
+): { tokens: string[]; folds: Set<string> } {
+  const tokens: string[] = [];
+  const folds = new Set<string>();
+  for (const tok of cleanBrewery.split(BREWERY_COLLAB_SEP).join(' ').split(/\s+/)) {
+    const f = fold(tok);
+    if (!f || f.length < MIN_QUERY_TOKEN_LENGTH || BREWERY_NOISE.has(f) || folds.has(f)) continue;
+    folds.add(f);
+    tokens.push(tok);
+  }
+  return { tokens, folds };
+}
+
+// #882: the brand tokens of one brewery part exactly as the wide query rung takes them (raw form, order
+// of appearance). Not the last-resort fallback of buildSearchQuery: `Browar Brewery` has none. Tokens
+// that fold to nothing (non-Latin script) are not included.
+export function breweryBrandTokens(part: string): string[] {
+  return queryBrandTokens(cleanBreweryForQuery(part), foldToken).tokens;
+}
+
 // Build an Untappd search query from a shop brewery+name without doubling the brewery.
 // Cleans the COMBINED "brewery name" string: strip legal-entity forms from the brewery
 // (as stripBreweryNoise did), drop BREWERY_NOISE tokens, and dedup repeated tokens (by
@@ -415,25 +448,12 @@ function buildSearchQuery(
   nameRaw: string,
   fold: (tok: string) => string,
 ): string {
-  const brewery = repairHomoglyphs(breweryRaw);
   const name = repairHomoglyphs(nameRaw);
-  const cleanBrewery = stripQueryTokenNoise(
-    stripSearchNoise(stripLegalForm(canonicalizeBreweryBrand(brewery)))
-      .replace(SUPERSCRIPT_FOOTNOTE, ''),
-  );
+  const cleanBrewery = cleanBreweryForQuery(breweryRaw);
   const markedName = name.replace(SEARCH_SERIES_MARKER, (_, digits: string) => ` #${digits} `);
   const cleanName = stripQueryTokenNoise(stripSearchNoise(markedName));
 
-  // Brewery brand tokens: split collab separators (defensive — detaches glued junk like
-  // "collab/"), then whitespace; drop BREWERY_NOISE and empty folds; dedup by fold.
-  const brandTokens: string[] = [];
-  const brandFolds = new Set<string>();
-  for (const tok of cleanBrewery.split(BREWERY_COLLAB_SEP).join(' ').split(/\s+/)) {
-    const f = fold(tok);
-    if (!f || f.length < MIN_QUERY_TOKEN_LENGTH || BREWERY_NOISE.has(f) || brandFolds.has(f)) continue;
-    brandFolds.add(f);
-    brandTokens.push(tok);
-  }
+  const { tokens: brandTokens, folds: brandFolds } = queryBrandTokens(cleanBrewery, fold);
 
   // Name tokens: whitespace split, "/" -> space (unambiguous collab slash); drop one-character
   // folds (incl. the lone collab connector "x"), empty folds, and BREWERY_NOISE anywhere. The name

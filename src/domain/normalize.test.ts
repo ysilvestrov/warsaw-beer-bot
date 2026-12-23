@@ -1,4 +1,4 @@
-import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, stripBreweryNoiseTypos, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
+import { breweryBrandTokens, normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, stripBreweryNoiseTypos, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
 
 test('lowercases and strips diacritics', () => {
   expect(normalizeName('Atak Chmielu — Imperial')).toBe('atak chmielu');
@@ -790,5 +790,27 @@ describe('stripBreweryNoiseTypos (#483)', () => {
     '',
   ])('returns null for %s', (input) => {
     expect(stripBreweryNoiseTypos(input)).toBeNull();
+  });
+});
+
+describe('breweryBrandTokens (#882)', () => {
+  test.each<[string, string[]]>([
+    ['Reden Chorzów Brewery', ['Reden', 'Chorzów']],
+    ['Mini Browar Reden Brewery', ['Mini', 'Reden']],
+    ['Reden Brewery', ['Reden']],
+    ['Browar Brewery', []],
+    ['', []],
+    ['Пивоварня Brewery', []],
+  ])('%s → %j', (part, tokens) => {
+    expect(breweryBrandTokens(part)).toEqual(tokens);
+  });
+
+  test.each<[string, string]>([
+    ['Reden Chorzów Brewery', 'Reden Chorzów'],
+    ['Mini Browar Reden Brewery', 'Mini Reden'],
+    ['Reden Brewery', 'Reden'],
+  ])('the tokens of %s are the brewery terms of the query', (part, query) => {
+    expect(cleanSearchQuery(part, '')).toBe(query);
+    expect(breweryBrandTokens(part).join(' ')).toBe(query);
   });
 });

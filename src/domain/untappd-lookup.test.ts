@@ -3361,15 +3361,15 @@ test('#664 lookup rejects missing hard LAB8 and retains the returned evidence', 
 describe('#664 numbered-series retry', () => {
   test.each<[string, string, string[]]>([
     ['Messorem', 'Temporalis #0061 Citra Dynaboost Nectaron Strata Hyperboost', ['Messorem Temporalis #0061 Citra Dynaboost Nectaron Strata Hyperboost', 'Messorem Temporalis #0061']],
-    ['Dziki Wschod', '10th Anniversary no.5 Citrus', ['Dziki Wschod 10th Anniversary #5 Citrus', 'Dziki Wschod 10th Anniversary #5']],
-    ['Dziki Wschod', '10th Anniversary nr.5 Citrus', ['Dziki Wschod 10th Anniversary #5 Citrus', 'Dziki Wschod 10th Anniversary #5']],
+    ['Dziki Wschod', '10th Anniversary no.5 Citrus', ['Dziki Wschod 10th Anniversary #5 Citrus', 'Dziki 10th Anniversary #5 Citrus', 'Wschod 10th Anniversary #5 Citrus', 'Dziki Wschod 10th Anniversary #5']],
+    ['Dziki Wschod', '10th Anniversary nr.5 Citrus', ['Dziki Wschod 10th Anniversary #5 Citrus', 'Dziki 10th Anniversary #5 Citrus', 'Wschod 10th Anniversary #5 Citrus', 'Dziki Wschod 10th Anniversary #5']],
     ['Other', 'Beer #5', ['Other Beer #5']],
     ['Other', 'Beer #5 #6 Citrus', ['Other Beer #5 #6 Citrus']],
     ['Other', 'Beer #5 2024 Citrus', ['Other Beer #5 Citrus']],
     ['Other', 'Beer #5 9.0 Citrus', ['Other Beer #5 9.0 Citrus']],
     ['Other', 'Beer #5 11 Citrus', ['Other Beer #5 11 Citrus']],
     ['Other', 'Beer #5 29 Citrus', ['Other Beer #5 29 Citrus']],
-    ['Pracownia Piwa', 'Beer #5 LAB8 Citrus', ['Pracownia Piwa Beer #5 LAB8 Citrus']],
+    ['Pracownia Piwa', 'Beer #5 LAB8 Citrus', ['Pracownia Piwa Beer #5 LAB8 Citrus', 'Pracownia Beer #5 LAB8 Citrus', 'Piwa Beer #5 LAB8 Citrus']],
     ['Moersleutel', 'Beer #5 EL29 Citrus', ['Moersleutel Beer #5 EL29 Citrus']],
     ['Other', 'Beer #5 HBC472 Citrus', ['Other Beer #5 HBC472 Citrus', 'Other Beer #5']],
     ['Other', 'Beer #5 14°', ['Other Beer #5']],
@@ -6035,7 +6035,8 @@ describe('#483 breweryNoiseTypoRescue', () => {
       search,
     });
     expect(out).toMatchObject({ kind: 'matched', result: { bid: 1672 } });
-    expect(queries).toEqual(['BRAURIE KEESMANN Bambergen Herren', 'KEESMANN Bambergen Herren']);
+    // #882: the brewery-token rung asks `BRAURIE …` and `KEESMANN …` first; the noise-typo retry then reuses the cached answer.
+    expect(queries).toEqual(['BRAURIE KEESMANN Bambergen Herren', 'BRAURIE Bambergen Herren', 'KEESMANN Bambergen Herren']);
   });
 
   test('rescues BRAURIE KEESMANN Brewery / Bambergen Herren Niepasteryzowane after #353 retry returns not_found', async () => {
@@ -6104,11 +6105,12 @@ describe('#483 breweryNoiseTypoRescue', () => {
   });
 
   test.each([
-    ['Mad Brewger', 'Galaxy', 6.0, 'Mad Brewger Galaxy'],
-    ['BREWERS Pub', 'House', 5.0, 'BREWERS Pub House'],
-    ['Wrowar Brewing', 'Klasyczny', 5.0, 'Wrowar Klasyczny'],
-    ['BrewDog Deutschland', 'Punk', 5.4, 'BrewDog Deutschland Punk'],
-  ])('does not trigger noise-typo retry for %s', async (brewery, name, abv, expectedQuery) => {
+    // #882: the brewery-token rung queries (tokens of length >= 4 of a two-token brewery) are not the noise-typo retry.
+    ['Mad Brewger', 'Galaxy', 6.0, ['Mad Brewger Galaxy', 'Brewger Galaxy']],
+    ['BREWERS Pub', 'House', 5.0, ['BREWERS Pub House', 'BREWERS House']],
+    ['Wrowar Brewing', 'Klasyczny', 5.0, ['Wrowar Klasyczny']],
+    ['BrewDog Deutschland', 'Punk', 5.4, ['BrewDog Deutschland Punk', 'BrewDog Punk', 'Deutschland Punk']],
+  ])('does not trigger noise-typo retry for %s', async (brewery, name, abv, expectedQueries) => {
     const queries: string[] = [];
     const search = fakeSearch((q) => {
       queries.push(q);
@@ -6116,7 +6118,7 @@ describe('#483 breweryNoiseTypoRescue', () => {
     });
     const out = await lookupBeer({ brewery, name, abv, search });
     expect(out.kind).toBe('not_found');
-    expect(queries).toEqual([expectedQuery]);
+    expect(queries).toEqual(expectedQueries);
   });
 
   test('refuses ABV contradiction, null candidate ABV when input ABV is known, alcohol-class mismatch, and bareBrandTarget', async () => {

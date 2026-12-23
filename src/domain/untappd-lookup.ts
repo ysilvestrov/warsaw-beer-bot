@@ -13,7 +13,7 @@ import {
   stripBreweryFromName,
   leadingRun,
 } from './matcher';
-import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
+import { baseNormalize, breweryBrandTokens, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
 import { styleNameIdentity } from './style-identity';
 import { extractGrade, isAleStyle, isDark, extraDescriptorCount } from './czech-grade';
 import {
@@ -844,6 +844,8 @@ export async function lookupBeer(
   const refusedStrictPools: SearchResult[] = [];
   // The rescue decides at most once per lookup: a match judge() proposed and a caller vetoed is not revived.
   let rescueDecided = false;
+  // #882: true while the brewery-token rung judges its own candidates; the #487 flagship stage is off then.
+  let brandTokenRungJudging = false;
   // #511: true if any refused matchAgainst call saw a truncated Algolia page.
   let refusedTruncatedPage = false;
   // #511: distinct bids of every explicit identityHit (alias_alt) seen by a refused matchAgainst call, accumulated
@@ -1744,6 +1746,7 @@ export async function lookupBeer(
     const brandTokens = new Set(inputBreweryAliases.flatMap((a) => a.split(' ')).filter(Boolean));
     const bareBrandTarget =
       !noiseTypoRetried &&
+      !brandTokenRungJudging &&
       brandTokens.size > 0 &&
       targetNames.length > 0 &&
       targetNames.every((target) => {
@@ -1833,6 +1836,76 @@ export async function lookupBeer(
   }
   const nothingFound = () => seenCandidates.length === bannerSeen;
 
+  // #882: an extra non-brand token in the brewery field (a city — `Reden Chorzów Brewery`; a split prefix —
+  // `Mini Browar Reden Brewery`) zeroes the AND query, and nothing above drops it. Only when everything so
+  // far found NOTHING and only on the outer call (never inside the name retries or the noise-typo retry):
+  // one query per brand token (length >= 4) of a part with two or more, in order, at most two in all, and
+  // every one is sent. Each result list is judged by the matcher against the RAW input brewery, in isolation
+  // (no refusedStrictPools, no seenCandidates, no flagship), plus the alcohol-class guard and a known ABV
+  // on both sides within ABV_TOLERANCE. The rung matches only when every accepted hit is ONE bid: a second
+  // bid (a brewery whose name is the extra token, `Browar Chorzów`) means the token is ambiguous.
+  // Its candidates are triage evidence only (rungCandidates), so the retries and rescues below see the
+  // same inputs as without the rung.
+  const rungCandidates: SearchResult[] = [];
+  if (!headRetried && !descriptorRetried && !noiseTypoRetried && nothingFound()) {
+    const queries: string[] = [];
+    for (const part of parts) {
+      const tokens = breweryBrandTokens(part);
+      if (tokens.length < 2) continue;
+      for (const token of tokens) {
+        if (token.length < 4) continue;
+        const query = searchQueryLadder(token, name)[0];
+        if (triedQueries.has(query) || queries.includes(query)) continue;
+        queries.push(query);
+      }
+    }
+    const accepted = new Map<number, SearchResult>();
+    for (const query of queries.slice(0, 2)) {
+      triedQueries.add(query);
+      triedUrls.push(buildSearchUrl(query));
+      let results: SearchResult[];
+      try {
+        results = await args.search.search(query);
+        queryCache.set(query, results);
+      } catch (error) {
+        if (error instanceof HttpError && isBlockStatus(error.status)) {
+          return { kind: 'blocked', searchUrl: buildSearchUrl(query) };
+        }
+        return { kind: 'transient', error };
+      }
+      rungCandidates.push(...results);
+      if (results.length === 0) continue;
+      const savedStrictPool: SearchResult[] = lastStrictPool;
+      const savedTie: ScoredTie | null = lastTie;
+      const savedIdentityHitBids: number[] = lastIdentityHitBids;
+      brandTokenRungJudging = true;
+      let outcome: LookupOutcome | null;
+      try {
+        outcome = matchAgainst(results);
+      } finally {
+        brandTokenRungJudging = false;
+        lastStrictPool = savedStrictPool;
+        lastTie = savedTie;
+        lastIdentityHitBids = savedIdentityHitBids;
+      }
+      if (outcome?.kind !== 'matched') continue;
+      const hit = outcome.result;
+      if (isAlcoholClassMismatch(abv, identityName, hit)) continue;
+      if (abv == null || !Number.isFinite(abv) || hit.abv == null || !Number.isFinite(hit.abv) || hit.abv <= 0) continue;
+      if (Math.abs(hit.abv - abv) > ABV_TOLERANCE) continue;
+      accepted.set(hit.bid, hit);
+    }
+    if (accepted.size === 1) return { kind: 'matched', result: [...accepted.values()][0] };
+    if (accepted.size > 1) {
+      return { kind: 'not_found', searchUrls: triedUrls, candidates: [...seenCandidates, ...rungCandidates] };
+    }
+  }
+  // Every not_found below carries the rung's candidates as evidence; nothing else reads them.
+  const withRungEvidence = (outcome: LookupOutcome): LookupOutcome =>
+    outcome.kind === 'not_found' && rungCandidates.length > 0
+      ? { ...outcome, candidates: [...outcome.candidates, ...rungCandidates] }
+      : outcome;
+
   // #664: shorten only the query. This invocation's matchAgainst closure retains the full input.
   const seriesHead = !headRetried && !descriptorRetried && nothingFound()
     ? numberedSeriesHead(name, brewery) : null;
@@ -1858,7 +1931,7 @@ export async function lookupBeer(
         isAlcoholClassMismatch(abv, identityName, outcome.result)
         || isDescriptorAbvMismatch(abv, outcome.result.abv)
       )) continue;
-      if (outcome) return outcome;
+      if (outcome) return withRungEvidence(outcome);
     }
   }
 
@@ -1872,9 +1945,9 @@ export async function lookupBeer(
     if (head) {
       const retry = await lookupBeer({ ...args, name: head }, true, descriptorRetried, inputDigits, identityName, noiseTypoRetried, queryCache);
       if (retry.kind === 'not_found') {
-        return breweryNoiseTypoRescue(retry.searchUrls, retry.candidates);
+        return withRungEvidence(await breweryNoiseTypoRescue(retry.searchUrls, retry.candidates));
       }
-      return retry;
+      return withRungEvidence(retry);
     }
   }
 
@@ -1890,18 +1963,18 @@ export async function lookupBeer(
           isAlcoholClassMismatch(abv, name, retry.result) ||
           isDescriptorAbvMismatch(abv, retry.result.abv)
         ) {
-          return {
+          return withRungEvidence({
             kind: 'not_found',
             searchUrls: triedUrls,
             candidates: [retry.result],
-          };
+          });
         }
         return retry;
       }
       if (retry.kind === 'not_found') {
-        return breweryNoiseTypoRescue(retry.searchUrls, retry.candidates);
+        return withRungEvidence(await breweryNoiseTypoRescue(retry.searchUrls, retry.candidates));
       }
-      return retry;
+      return withRungEvidence(retry);
     }
   }
 
@@ -1918,7 +1991,7 @@ export async function lookupBeer(
   if (rescued && (!noiseTypoRetried || isNoiseTypoRescueSafe(abv, identityName, rescued))) {
     return { kind: 'matched', result: rescued };
   }
-  return breweryNoiseTypoRescue();
+  return withRungEvidence(await breweryNoiseTypoRescue());
 
   async function breweryNoiseTypoRescue(
     extraUrls: string[] = [],

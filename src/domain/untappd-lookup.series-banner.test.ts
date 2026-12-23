@@ -72,9 +72,12 @@ describe('#732 series-banner rung', () => {
     const search = scriptedSearch({});
     const out = await lookupBeer({ brewery: 'PINTA Miesiaca Listopad Brewery', name: 'Ponga Pilsner 12°', abv: 5.0, search });
     expect(out.kind).toBe('not_found');
+    // #882: the brewery-token rung adds one query per remaining brand token before the #353 retry.
     expect(search.queries).toEqual([
       'PINTA Miesiaca Listopad Ponga Pilsner',
       'PINTA Ponga Pilsner',
+      'Miesiaca Ponga Pilsner',
+      'Listopad Ponga Pilsner',
       'PINTA Miesiaca Listopad Ponga',
     ]);
   });
@@ -83,9 +86,12 @@ describe('#732 series-banner rung', () => {
     const search = scriptedSearch({ 'PINTA Ponga Pilsner': BRONCO, 'PINTA Miesiaca Listopad Ponga': PONGA });
     const out = await lookupBeer({ brewery: 'PINTA Miesiaca Listopad Brewery', name: 'Ponga Pilsner 12°', abv: 5.0, search });
     expect(out).toMatchObject({ kind: 'matched', result: { bid: 7640270 } });
+    // #882: the brewery-token rung adds one query per remaining brand token before the #353 retry.
     expect(search.queries).toEqual([
       'PINTA Miesiaca Listopad Ponga Pilsner',
       'PINTA Ponga Pilsner',
+      'Miesiaca Ponga Pilsner',
+      'Listopad Ponga Pilsner',
       'PINTA Miesiaca Listopad Ponga',
     ]);
   });
@@ -103,21 +109,21 @@ describe('#732 series-banner rung', () => {
     const search = scriptedSearch({ 'PINTA Ponga': PONGA });
     const out = await lookupBeer({ brewery: 'PINTA Miesiaca Listopad Brewery', name: 'Ponga 12°', abv: 0.5, search });
     expect(out.kind).toBe('not_found');
-    expect(search.queries).toEqual(['PINTA Miesiaca Listopad Ponga', 'PINTA Ponga']);
+    expect(search.queries).toEqual(['PINTA Miesiaca Listopad Ponga', 'PINTA Ponga', 'Miesiaca Ponga', 'Listopad Ponga']);
   });
 
   test('a brand hit whose ABV contradicts the tap is refused', async () => {
     const search = scriptedSearch({ 'PINTA Ponga': PONGA });
     const out = await lookupBeer({ brewery: 'PINTA Miesiaca Listopad Brewery', name: 'Ponga 12°', abv: 7.0, search });
     expect(out.kind).toBe('not_found');
-    expect(search.queries).toEqual(['PINTA Miesiaca Listopad Ponga', 'PINTA Ponga']);
+    expect(search.queries).toEqual(['PINTA Miesiaca Listopad Ponga', 'PINTA Ponga', 'Miesiaca Ponga', 'Listopad Ponga']);
   });
 
   test('banner in a collab: the brand query only for the banner part', async () => {
     const search = scriptedSearch({});
     const out = await lookupBeer({ brewery: 'PINTA Miesiaca Listopad Brewery / Other Brewery', name: 'Ponga 12°', abv: 5.0, search });
     expect(out.kind).toBe('not_found');
-    expect(search.queries).toEqual(['PINTA Miesiaca Listopad Ponga', 'Other Ponga', 'PINTA Ponga']);
+    expect(search.queries).toEqual(['PINTA Miesiaca Listopad Ponga', 'Other Ponga', 'PINTA Ponga', 'Miesiaca Ponga', 'Listopad Ponga']);
   });
 
   test('a brewery without a banner gets no brand query on a zero result', async () => {
