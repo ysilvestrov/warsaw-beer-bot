@@ -65,11 +65,13 @@ describe('styleTranslationGroup (#843)', () => {
     expect(styleTranslationGroup('White Hoegaarden+', 'hoegaarden')).toBeNull();
     expect(styleTranslationGroup('White/Hoegaarden+', 'hoegaarden')).toBeNull();
     expect(styleTranslationGroup('White Brewery+', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('The+ Wit Blanche', 'hoegaarden')).toBeNull();
   });
 
   it('exposes qualifiedNameIdentity and survivingRawNameTokens consistently', () => {
     expect(qualifiedNameIdentity('Weizen (2024) 12°', 'primator')).toBe('weizen 2024');
     expect(survivingRawNameTokens('Hoegaarden Wit / Blanche', 'hoegaarden')).toEqual(['Wit', 'Blanche']);
     expect(survivingRawNameTokens('White+', 'hoegaarden')).toEqual(['White+']);
+    expect(survivingRawNameTokens('Moczybroda: LSD', 'moczybroda')).toEqual(['LSD']);
   });
 });

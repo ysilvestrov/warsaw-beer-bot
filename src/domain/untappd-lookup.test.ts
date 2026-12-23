@@ -6381,6 +6381,7 @@ describe('#843 style-translation rescue', () => {
       ['Wit+', 'Hoegaarden Blanche'],
       ['White Hoegaarden+', 'Hoegaarden Wit / Blanche'],
       ['White Brewery+', 'Hoegaarden Wit / Blanche'],
+      ['The+ Wit Blanche', 'Witbier'],
     ] as const) {
       const marked = await lookupBeer({
         brewery: 'BROUWERIJ HOEGAARDEN Brewery',
