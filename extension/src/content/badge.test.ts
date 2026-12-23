@@ -306,10 +306,10 @@ describe('#648 renderState', () => {
     expect(icons(host)).toEqual(['star']);
   });
 
-  // jsdom provides NEITHER window.matchMedia NOR Element.animate, so both are defined
-  // here and put back afterwards — otherwise every later test in the file inherits a
-  // fake the suite never asked for. That jsdom lacks matchMedia is also why the guard
-  // in `spinning` is load-bearing and not defensive noise.
+  // Both APIs are set here explicitly and put back afterwards — otherwise every later
+  // test in the file inherits a fake the suite never asked for. 'absent' has to remove
+  // matchMedia itself: jsdom has provided one since 31.1, so leaving it alone would
+  // exercise the real API and never reach the guard in `spinning`.
   function withSpinnerEnv(reduceMotion: boolean | 'absent', body: (animate: () => void) => void): void {
     const w = window as unknown as { matchMedia?: unknown };
     const proto = SVGElement.prototype as unknown as { animate?: unknown };
@@ -318,11 +318,9 @@ describe('#648 renderState', () => {
     const hadAnim = Object.prototype.hasOwnProperty.call(proto, 'animate');
     const prevAnim = proto.animate;
     const animate = vi.fn();
-    if (reduceMotion !== 'absent') {
-      w.matchMedia = (q: string) => ({
-        matches: reduceMotion, media: q, addEventListener() {}, removeEventListener() {},
-      });
-    }
+    w.matchMedia = reduceMotion === 'absent' ? undefined : (q: string) => ({
+      matches: reduceMotion, media: q, addEventListener() {}, removeEventListener() {},
+    });
     proto.animate = animate;
     try {
       body(animate);
