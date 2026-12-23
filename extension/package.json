@@ -22,6 +22,7 @@
     "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.12",
     "cheerio": "^1.2.0",
+    "domutils": "file:../deploy/vendor/domutils-4.1.2.tgz",
     "fake-indexeddb": "^6.2.9",
     "jsdom": "^31.3.0",
     "playwright": "^1.66.0",
@@ -31,6 +32,10 @@
     "vitest": "^5.1.2"
   },
   "overrides": {
-    "css-what": "^8.1.0"
+    "css-what": "^8.1.0",
+    "domutils": "$domutils",
+    "parse5": "^8.1.1",
+    "parse5-htmlparser2-tree-adapter": "^8.0.2",
+    "parse5-parser-stream": "^8.1.1"
   }
 }

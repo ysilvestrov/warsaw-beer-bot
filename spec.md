@@ -53,7 +53,7 @@ Telegram-бот для пивних краулів у Варшаві. Він д�
 | Мова | **TypeScript** (strict) | уся кодова база |
 | Telegram | **Telegraf 4.x** | бот-фреймворк, long polling |
 | База даних | **better-sqlite3** (SQLite, WAL) | увесь персистентний стан |
-| Парсинг HTML | **cheerio** | ontap.pl + сторінки пива Untappd |
+| Парсинг HTML | **cheerio** | ontap.pl + сторінки пива Untappd. `domutils` ставиться з архіву `deploy/vendor/` (версія 4 з шістьма функціями, яких бракує `cheerio`), доки `cheerio` не перейде на виправлений `domutils` сам (#1168) |
 | Імпорт історії | **csv-parse**, **stream-json**, **yauzl** | streaming-парсинг CSV / JSON / ZIP |
 | Fuzzy-матчинг | **fast-fuzzy** | зіставлення назв пива (token-set) |
 | Планувальник | **node-cron** | періодичні джоби в процесі |
@@ -3495,7 +3495,9 @@ Browser/extension relay не гейтиться цими breaker-ами: бло�
   `node:24-bookworm`, runtime `node:24-bookworm-slim`, обидва за digest із `mirror.gcr.io`;
   runtime-digest — літерал у `FROM`, щоб його бампав Dependabot `docker`). У `/app` — payload
   `package_runtime.py` (як нижче, плюс `scripts/autodeploy/audit-verdict*.ts`), `trial-migrate.cjs`,
-  `start-check.cjs` і `.content-digest`. Мітка `wbb.content` — sha256 маніфесту payload-у без
+  `start-check.cjs` і `.content-digest`. Production `node_modules` ставляться в окремій теці, куди
+  build-stage поруч із `package.json` і lockfile копіює `deploy/vendor/domutils-4.1.2.tgz`: без архіву
+  `npm ci` падає. Копія зникне разом із прокладкою (#1168). Мітка `wbb.content` — sha256 маніфесту payload-у без
   `release.json` разом із digest-ом runtime-бази: однакова мітка означає той самий runtime
   (майбутній noop на хості). Smoke у CI, усе з `--read-only --network=none` і підставним оточенням:
   старт до `api listening` і `/health` з правильним `releaseSha` (`start-check` запускає бота з
