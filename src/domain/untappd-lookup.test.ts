@@ -6379,6 +6379,7 @@ describe('#843 style-translation rescue', () => {
       ['White+', 'Hoegaarden Wit / Blanche'],
       ['White +', 'Hoegaarden Wit / Blanche'],
       ['Wit+', 'Hoegaarden Blanche'],
+      ['White Hoegaarden+', 'Hoegaarden Wit / Blanche'],
     ] as const) {
       const marked = await lookupBeer({
         brewery: 'BROUWERIJ HOEGAARDEN Brewery',
@@ -6423,5 +6424,18 @@ describe('#843 style-translation rescue', () => {
       ]),
     });
     expect(nonAlcoCandidate.kind).toBe('not_found');
+
+    const sameBidNullDuplicate = await lookupBeer({
+      brewery: 'First Brewery / Primator Brewery',
+      name: 'Psenicne 12°',
+      abv: 4.8,
+      search: fakeSearch((q) => {
+        if (q.includes('First')) {
+          return [{ bid: 30947, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: null, rating_count: 37037, global_rating: 3.45 }];
+        }
+        return [{ bid: 30947, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 4.8, rating_count: 37037, global_rating: 3.45 }];
+      }),
+    });
+    expect(sameBidNullDuplicate).toMatchObject({ kind: 'matched', result: { bid: 30947 } });
   });
 });

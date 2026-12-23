@@ -63,7 +63,10 @@ export function survivingRawNameTokens(rawName: string, breweryNorm: string): st
     const bt = breweryNorm.split(' ').filter(Boolean);
     if (bt.length) {
       for (let i = 0; i + bt.length <= tokens.length; ) {
-        if (tokens.length - bt.length >= 1 && bt.every((t, j) => tokens[i + j].norm === t)) {
+        if (
+          tokens.length - bt.length >= 1 &&
+          bt.every((t, j) => /^[\p{L}\p{N}'’.]+$/u.test(tokens[i + j].raw) && tokens[i + j].norm === t)
+        ) {
           tokens.splice(i, bt.length);
         } else {
           i++;
