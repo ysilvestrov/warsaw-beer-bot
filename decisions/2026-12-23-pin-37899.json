@@ -1,0 +1,25 @@
+{
+  "kind": "pin",
+  "id": "2026-12-23-pin-37899",
+  "issue": 714,
+  "beer": {
+    "id": 37899,
+    "brewery": "Spółdzielczy/Hopito Brewery",
+    "name": "Kotwiczne 3.0",
+    "abv": 8.5
+  },
+  "links": [
+    {
+      "ontapRef": "Kotwiczne 3.0",
+      "breweryRef": "Spółdzielczy/Hopito Brewery"
+    }
+  ],
+  "target": {
+    "bid": 4198765,
+    "brewery": "Browar Spółdzielczy",
+    "name": "Kotwiczne 3.0 Four Roses BA"
+  },
+  "outcome": {
+    "kind": "set"
+  }
+}
