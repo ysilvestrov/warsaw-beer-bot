@@ -1,7 +1,7 @@
 # Вразливості в залежностях cheerio: прокладка для domutils (#1168)
 
 Дата: 2026-12-23
-Статус: чекає на затвердження
+Статус: затверджено 2026-12-23
 Spec-review: codex/gpt-6.1-sol @ f306a6f (author: claude) — 1 findings: 1 fixed, 0 rejected
 
 ## Для власника
