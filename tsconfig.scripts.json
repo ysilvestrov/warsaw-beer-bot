@@ -19,6 +19,8 @@
     // Artifact deployment Ядро-1: the workflow contract of the runtime artifact.
     "scripts/release.test.ts",
     "scripts/ops.test.ts",
+    // The domutils compatibility package and its typings (#1168).
+    "scripts/domutils-compat.test.ts",
     "scripts/autodeploy/**/*",
     // Migration contract lint (spec 2026-10-11 §6.5).
     "scripts/migrations/**/*",

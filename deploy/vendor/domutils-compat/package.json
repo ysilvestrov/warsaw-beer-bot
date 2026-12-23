@@ -1,0 +1,15 @@
+{
+  "name": "domutils",
+  "version": "4.1.2",
+  "description": "domutils 4 plus the six node checks cheerio 1.2.0 still takes from domutils 3 (#1168)",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "types": "./index.d.ts",
+    "default": "./index.js"
+  },
+  "dependencies": {
+    "domhandler": "^6.0.1",
+    "domutils-4": "npm:domutils@4.1.2"
+  }
+}

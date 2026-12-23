@@ -27,6 +27,7 @@ RUN --mount=type=secret,id=ca,required=false \
  && npx tsc -p tsconfig.release.json --outDir /tmp/dist \
  && mkdir /tmp/prod \
  && cp package.json package-lock.json /tmp/prod/ \
+ && install -D -m 0644 -t /tmp/prod/deploy/vendor deploy/vendor/domutils-4.1.2.tgz \
  && cd /tmp/prod && npm ci --omit=dev --no-audit --no-fund
 
 # Declared after the dependency step so a new commit or run reuses its cache.
