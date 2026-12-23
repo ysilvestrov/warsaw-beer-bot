@@ -76,17 +76,20 @@ jobs:
           failed=0
 
           qualify_one() {
-            local pr=$1 base_ref out verdict reason label
+            local pr=$1 base_ref head_sha out verdict reason label
 
             base_ref=$(gh pr view "$pr" --json baseRefName --jq .baseRefName) || return 1
 
-            # pull/N/head works for any PR without needing the branch name, and
-            # the checkout above fetched only `main`.
-            git fetch -q origin "pull/${pr}/head" "$base_ref" || return 1
+            head_sha=$(gh pr view "$pr" --json headRefOid --jq .headRefOid) || return 1
+
+            # The checkout above fetched only `main`. By commit, not by
+            # pull/N/head: GitHub may never create that ref (#1171 had only
+            # pull/1171/merge), and the PR then got no verdict on any run.
+            git fetch -q origin "$head_sha" "$base_ref" || return 1
 
             rm -rf /tmp/q && mkdir -p /tmp/q/base /tmp/q/head
 
-            # Two-dot (`origin/${base_ref}..FETCH_HEAD`, or the plain two-arg
+            # Two-dot (`origin/${base_ref}..${head_sha}`, or the plain two-arg
             # `git diff A B` used here, which is the same comparison) reports
             # EVERY difference between the two trees — including commits that
             # landed on the base branch after the PR's branch point, which the
@@ -95,14 +98,14 @@ jobs:
             # fail the allowlist, and get mislabelled `deps-manual` — silently
             # disabling the whole feature. Three-dot (merge-base) is the PR's
             # OWN change. Do not "simplify" this back to two-dot.
-            merge_base=$(git merge-base "origin/${base_ref}" FETCH_HEAD) || return 1
+            merge_base=$(git merge-base "origin/${base_ref}" "$head_sha") || return 1
 
             # Data only — NEVER a checkout. This job holds a write token.
             for f in package.json package-lock.json; do
               git show "${merge_base}:${f}" > "/tmp/q/base/${f}" || return 1
-              git show "FETCH_HEAD:${f}"    > "/tmp/q/head/${f}" || return 1
+              git show "${head_sha}:${f}"   > "/tmp/q/head/${f}" || return 1
             done
-            git diff --name-only "${merge_base}" FETCH_HEAD > /tmp/q/changed.txt || return 1
+            git diff --name-only "${merge_base}" "$head_sha" > /tmp/q/changed.txt || return 1
 
             # `npm audit` exits non-zero when it FINDS something, so `|| true` is
             # required — but stderr is deliberately NOT silenced: after the C1 fix
