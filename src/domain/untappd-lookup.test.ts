@@ -5505,7 +5505,7 @@ describe('#511 initialism and style abbreviation lookup', () => {
   test('abstains on a truncated search page (15 results)', async () => {
     const fillers: SearchResult[] = Array.from({ length: 14 }, (_, i) => ({
       bid: 9200000 + i,
-      beer_name: `Unrelated Lager ${i + 1}`,
+      beer_name: `Unrelated Lager ${String.fromCharCode(65 + i)}`,
       brewery_name: 'Moczybroda',
       style: 'Lager',
       abv: 5.0,
@@ -6225,5 +6225,203 @@ describe('#483 breweryNoiseTypoRescue', () => {
     expect(collabOut.kind).toBe('not_found');
     expect(collabQueries.filter((q) => q === 'Other Bambergen Herren')).toHaveLength(1);
     expect(collabQueries.filter((q) => q === 'Other Bambergen Herren Niepasteryzowane')).toHaveLength(1);
+  });
+});
+
+describe('#843 style-translation rescue', () => {
+  test('rescues 39299 Primator Brewery / Psenicne 12° @ 4.8 to Primátor — Weizen (bid 30947)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 30947, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 4.8, rating_count: 37037, global_rating: 3.45, alias_alt: ['weizen psenicne'] },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Primator Brewery',
+      name: 'Psenicne 12°',
+      abv: 4.8,
+      style: 'Weizen',
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 30947 } });
+  });
+
+  test('rescues 68654 BROUWERIJ HOEGAARDEN Brewery / HOEGAARDEN WHITE 11,7° @ 4.9 to Hoegaarden Wit / Blanche (bid 6422)', async () => {
+    const search = fakeSearch(() => [
+      { bid: 6422, beer_name: 'Hoegaarden Wit / Blanche', brewery_name: 'Brouwerij Hoegaarden', style: 'Wheat Beer - Witbier / Blanche', abv: 4.9, rating_count: 497310, global_rating: 3.56, alias_alt: ['belgian white', 'white ale', 'wit blanche'] },
+    ]);
+    const out = await lookupBeer({
+      brewery: 'BROUWERIJ HOEGAARDEN Brewery',
+      name: 'HOEGAARDEN WHITE 11,7°',
+      abv: 4.9,
+      style: 'WITBIER',
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 6422 } });
+  });
+
+  test('keeps hefeweizen and witbier groups separate and ignores non-group Blanc', async () => {
+    const weissToWit = await lookupBeer({
+      brewery: 'Kant Brewery',
+      name: 'Weissbier',
+      abv: 5.0,
+      search: fakeSearch(() => [
+        { bid: 980001, beer_name: 'Witbier', brewery_name: 'Kant', style: 'Wheat Beer - Witbier', abv: 5.0, rating_count: 100, global_rating: 3.5 },
+      ]),
+    });
+    expect(weissToWit.kind).toBe('not_found');
+
+    const blancheToWeizen = await lookupBeer({
+      brewery: 'Kant Brewery',
+      name: 'Blanche',
+      abv: 5.0,
+      search: fakeSearch(() => [
+        { bid: 980002, beer_name: 'Weizen', brewery_name: 'Kant', style: 'Wheat Beer - Hefeweizen', abv: 5.0, rating_count: 100, global_rating: 3.5 },
+      ]),
+    });
+    expect(blancheToWeizen.kind).toBe('not_found');
+
+    const whiteToBlanc = await lookupBeer({
+      brewery: 'BROUWERIJ HOEGAARDEN Brewery',
+      name: 'HOEGAARDEN WHITE 11,7°',
+      abv: 4.9,
+      search: fakeSearch(() => [
+        { bid: 980003, beer_name: 'HOEGAARDEN BLANC', brewery_name: 'Brouwerij Hoegaarden', style: 'Witbier', abv: 4.9, rating_count: 100, global_rating: 3.5 },
+      ]),
+    });
+    expect(whiteToBlanc.kind).toBe('not_found');
+  });
+
+  test('abstains when ABV is null, zero, outside tolerance, or missing on a group competitor', async () => {
+    const nullAbv = await lookupBeer({
+      brewery: 'BROUWERIJ HOEGAARDEN Brewery',
+      name: 'White',
+      abv: null,
+      search: fakeSearch(() => [
+        { bid: 6422, beer_name: 'Hoegaarden Wit / Blanche', brewery_name: 'Brouwerij Hoegaarden', style: 'Witbier', abv: 4.9, rating_count: 497310, global_rating: 3.56 },
+      ]),
+    });
+    expect(nullAbv.kind).toBe('not_found');
+
+    const zeroAbv = await lookupBeer({
+      brewery: 'Primator Brewery',
+      name: 'Psenicne',
+      abv: 0,
+      search: fakeSearch(() => [
+        { bid: 980010, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 0.0, rating_count: 10, global_rating: 3.0 },
+      ]),
+    });
+    expect(zeroAbv.kind).toBe('not_found');
+
+    const abvDiff = await lookupBeer({
+      brewery: 'Primator Brewery',
+      name: 'Psenicne 12°',
+      abv: 4.8,
+      search: fakeSearch(() => [
+        { bid: 980011, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 5.2, rating_count: 100, global_rating: 3.4 },
+      ]),
+    });
+    expect(abvDiff.kind).toBe('not_found');
+
+    const nullCompetitorAbv = await lookupBeer({
+      brewery: 'Primator Brewery',
+      name: 'Psenicne 12°',
+      abv: 4.8,
+      search: fakeSearch(() => [
+        { bid: 30947, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 4.8, rating_count: 37037, global_rating: 3.45 },
+        { bid: 980012, beer_name: 'Weissbier', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: null, rating_count: 10, global_rating: null },
+      ]),
+    });
+    expect(nullCompetitorAbv.kind).toBe('not_found');
+  });
+
+  test('abstains on duplicate group bids, truncated pages, direct pool match, symbolic markers, and #353 retry', async () => {
+    const twoBids = await lookupBeer({
+      brewery: 'Primator Brewery',
+      name: 'Psenicne 12°',
+      abv: 4.8,
+      search: fakeSearch(() => [
+        { bid: 30947, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 4.8, rating_count: 37037, global_rating: 3.45 },
+        { bid: 980020, beer_name: 'Weissbier', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 4.8, rating_count: 50, global_rating: 3.2 },
+      ]),
+    });
+    expect(twoBids.kind).toBe('not_found');
+
+    const fillers: SearchResult[] = Array.from({ length: 14 }, (_, i) => ({
+      bid: 981000 + i,
+      beer_name: `Unrelated Lager ${String.fromCharCode(65 + i)}`,
+      brewery_name: 'Primátor',
+      style: 'Lager',
+      abv: 5.0,
+      rating_count: 5,
+      global_rating: null,
+    }));
+    const truncated = await lookupBeer({
+      brewery: 'Primator Brewery',
+      name: 'Psenicne 12°',
+      abv: 4.8,
+      search: fakeSearch(() => [
+        { bid: 30947, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 4.8, rating_count: 37037, global_rating: 3.45 },
+        ...fillers,
+      ]),
+    });
+    expect(truncated.kind).toBe('not_found');
+
+    const directMatchInPool = await lookupBeer({
+      brewery: 'Primator Brewery',
+      name: 'Weizen 12°',
+      abv: 4.8,
+      search: fakeSearch(() => [
+        { bid: 980030, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 6.0, rating_count: 50, global_rating: 3.2 },
+        { bid: 980031, beer_name: 'Pszeniczne', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 4.8, rating_count: 50, global_rating: 3.2 },
+      ]),
+    });
+    expect(directMatchInPool.kind).toBe('not_found');
+
+    for (const [markerName, candName] of [
+      ['White+', 'Hoegaarden Wit / Blanche'],
+      ['White +', 'Hoegaarden Wit / Blanche'],
+      ['Wit+', 'Hoegaarden Blanche'],
+    ] as const) {
+      const marked = await lookupBeer({
+        brewery: 'BROUWERIJ HOEGAARDEN Brewery',
+        name: markerName,
+        abv: 4.9,
+        search: fakeSearch(() => [
+          { bid: 6422, beer_name: candName, brewery_name: 'Brouwerij Hoegaarden', style: 'Witbier', abv: 4.9, rating_count: 497310, global_rating: 3.56 },
+        ]),
+      });
+      expect(marked.kind).toBe('not_found');
+    }
+
+    const retried353 = await lookupBeer({
+      brewery: 'Primator Brewery',
+      name: 'Psenicne IPA 12°',
+      abv: 4.8,
+      search: fakeSearch((q) =>
+        q.includes('IPA')
+          ? []
+          : [{ bid: 30947, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 4.8, rating_count: 37037, global_rating: 3.45 }],
+      ),
+    });
+    expect(retried353.kind).toBe('not_found');
+
+    const foreignAliasClaim = await lookupBeer({
+      brewery: 'Primator Brewery',
+      name: 'Psenicne 12°',
+      abv: 4.8,
+      search: fakeSearch(() => [
+        { bid: 30947, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 4.8, rating_count: 37037, global_rating: 3.45 },
+        { bid: 980040, beer_name: 'Other Wheat', brewery_name: 'Primátor', style: 'Wheat Beer - Hefeweizen', abv: 6.2, rating_count: 10, global_rating: null, alias_alt: ['Psenicne'] },
+      ]),
+    });
+    expect(foreignAliasClaim.kind).toBe('not_found');
+
+    const nonAlcoCandidate = await lookupBeer({
+      brewery: 'Primator Brewery',
+      name: 'Psenicne 12°',
+      abv: 4.8,
+      search: fakeSearch(() => [
+        { bid: 980041, beer_name: 'Weizen', brewery_name: 'Primátor', style: 'Non-Alcoholic - Wheat Beer', abv: 0.5, rating_count: 10, global_rating: null },
+      ]),
+    });
+    expect(nonAlcoCandidate.kind).toBe('not_found');
   });
 });

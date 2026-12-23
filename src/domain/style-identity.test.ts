@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { styleNameIdentity } from './style-identity';
+import { styleNameIdentity, styleTranslationGroup, qualifiedNameIdentity, survivingRawNameTokens } from './style-identity';
 
 describe('styleNameIdentity', () => {
   it('strips extract grades and specs while keeping the style word', () => {
@@ -35,5 +35,38 @@ describe('styleNameIdentity', () => {
     expect(styleNameIdentity('Stout', 'magic road')).not.toBe(styleNameIdentity('LAGER', 'magic road'));
     expect(styleNameIdentity('Pils 12°', 'remeslo')).not.toBe(styleNameIdentity('WEIZEN', 'remeslo'));
     expect(styleNameIdentity('LAGER 10.5°', 'funky fluid')).not.toBe(styleNameIdentity('21', 'funky fluid'));
+  });
+});
+
+describe('styleTranslationGroup (#843)', () => {
+  it('classifies pure single-language and bilingual style names into hefeweizen or witbier', () => {
+    expect(styleTranslationGroup('Psenicne 12°', 'primator')).toBe('hefeweizen');
+    expect(styleTranslationGroup('Weizen', 'primator')).toBe('hefeweizen');
+    expect(styleTranslationGroup('Weissbier', 'kaiserdom')).toBe('hefeweizen');
+    expect(styleTranslationGroup('HOEGAARDEN WHITE 11,7°', 'hoegaarden')).toBe('witbier');
+    expect(styleTranslationGroup('Hoegaarden Wit / Blanche', 'hoegaarden')).toBe('witbier');
+    expect(styleTranslationGroup('Blanche', 'd achouffe')).toBe('witbier');
+  });
+
+  it('returns null for qualified, non-style, mixed-group, and symbolic-marker names', () => {
+    expect(styleTranslationGroup('Hoegaarden White IPA', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('CHONK: White Chocolate', 'drekker')).toBeNull();
+    expect(styleTranslationGroup('Friedenfelser Hefeweizen Leicht', 'friedenfelser')).toBeNull();
+    expect(styleTranslationGroup('Weizen (2024)', 'primator')).toBeNull();
+    expect(styleTranslationGroup('Classic: Weizen', 'primator')).toBeNull();
+    expect(styleTranslationGroup('White beer', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('Wheat Wine', 'primator')).toBeNull();
+    expect(styleTranslationGroup('Marcowe', 'primator')).toBeNull();
+    expect(styleTranslationGroup('Weizen Blanche', 'primator')).toBeNull();
+    expect(styleTranslationGroup('White+', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('White +', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('Wit+', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('White#2', 'hoegaarden')).toBeNull();
+  });
+
+  it('exposes qualifiedNameIdentity and survivingRawNameTokens consistently', () => {
+    expect(qualifiedNameIdentity('Weizen (2024) 12°', 'primator')).toBe('weizen 2024');
+    expect(survivingRawNameTokens('Hoegaarden Wit / Blanche', 'hoegaarden')).toEqual(['Wit', 'Blanche']);
+    expect(survivingRawNameTokens('White+', 'hoegaarden')).toEqual(['White+']);
   });
 });
