@@ -41,7 +41,8 @@ export function evaluateDeploy(d: DeployFacts, now: Date): Evaluation {
       const age = since === null ? null : now.getTime() - since.ms;
       if (since === null || age === null) yellows.push('зміни для прода чекають, відколи — нема даних');
       else if (age > R.deployRedHours * HOUR) reds.push(`зміни для прода не їдуть ${since.text}`);
-      else if (age > R.deployYellowHours * HOUR) yellows.push(`зміни для прода чекають ${since.text}`);
+      // «At least» sets no upper bound: a wait that may be longer is never green.
+      else if (age > R.deployYellowHours * HOUR || waiting.since?.atLeast) yellows.push(`зміни для прода чекають ${since.text}`);
     }
   }
   if (d.lag.ok && d.lag.value.kind === 'off-main') {

@@ -124,21 +124,41 @@ describe('the wait', () => {
   });
   const ROOTS = ['package.json', 'package-lock.json', 'tsconfig.json', 'src', 'scripts', 'deploy'];
   const emptyRoots = Object.fromEntries(ROOTS.map((r) => [history(r), []]));
-  test('more than ten files are asked for by the six roots', async () => {
-    const files = Array.from({ length: 11 }, (_, i) => file(`src/f${i}.ts`));
-    expect(await lagOf({ ...emptyRoots, [COMPARE]: ahead([commit(HEAD, D3)], files), [history('src')]: [commit(HEAD, D3)] }))
-      .toEqual({ ok: true, value: { kind: 'waiting', since: { at: D3, atLeast: false } } });
+  const eleven = Array.from({ length: 11 }, (_, i) => file(`src/f${i}.ts`));
+  const touching = (...files: object[]) => ({ files });
+  const others = ['b', 'c', 'd', 'e'].map((n, i) => commit(n.repeat(40), `2026-12-21T0${i}:00:00Z`));
+  test('more than ten files: six roots, then the oldest commit that touched one of them', async () => {
+    const gh = github({
+      ...QUIET, ...emptyRoots, [COMPARE]: ahead([others[0], commit(HEAD, H1)], eleven),
+      [history('src')]: [commit(HEAD, H1), others[0], commit(PROD, PROD_DATE)],
+      [`commits/${others[0].sha}`]: touching(file('src/reverted.ts')), [`commits/${HEAD}`]: touching(file('docs/a.md'), file('src/f3.ts')),
+    });
+    expect((await gh.read()).lag).toEqual({ ok: true, value: { kind: 'waiting', since: { at: H1, atLeast: false } } });
+    expect(gh.calls.length).toBe(11);
+  });
+  test('after four commits that touched nothing that still differs the start is unknown', async () => {
+    expect(await lagOf({
+      ...emptyRoots, [COMPARE]: ahead([...others, commit(HEAD, H1)], eleven), [history('src')]: [commit(HEAD, H1), ...others],
+      ...Object.fromEntries(others.map((c) => [`commits/${c.sha}`, touching(file('src/reverted.ts'))])),
+      [`commits/${HEAD}`]: touching(file('src/f0.ts')),
+    })).toEqual({ ok: true, value: { kind: 'waiting', since: null } });
   });
   const docs300 = Array.from({ length: 300 }, (_, i) => file(`docs/${i}.md`));
-  test('a cut file list without a shipping file is decided by the roots', async () => {
+  test('a cut file list proves a wait only by a file that ships', async () => {
     expect([
-      await lagOf({ ...emptyRoots, [COMPARE]: ahead([commit(HEAD, D3)], docs300), [history('deploy')]: [commit(HEAD, D3)] }),
-      await lagOf({ ...emptyRoots, [COMPARE]: ahead([commit(HEAD, D3)], docs300) }),
       await lagOf({ [COMPARE]: ahead([commit(HEAD, D3)], docs300) }),
+      await lagOf({
+        ...emptyRoots, [COMPARE]: ahead([commit(HEAD, D3)], [...docs300.slice(1), file('src/x.ts')]),
+        [history('src')]: [commit(HEAD, D3)], [`commits/${HEAD}`]: touching(file('src/x.ts')),
+      }),
+      await lagOf({
+        ...emptyRoots, [COMPARE]: ahead([commit(HEAD, D3)], [...docs300.slice(1), file('src/x.ts')]),
+        [history('src')]: [commit(HEAD, D3)], [`commits/${HEAD}`]: touching(...docs300),
+      }),
     ]).toEqual([
-      { ok: true, value: { kind: 'waiting', since: { at: D3, atLeast: false } } },
-      { ok: true, value: { kind: 'none' } },
-      { ok: false, reason: 'HTTP 404' },
+      { ok: false, reason: 'змін понад 300 файлів' },
+      { ok: true, value: { kind: 'waiting', since: { at: D3, atLeast: true } } },
+      { ok: true, value: { kind: 'waiting', since: null } },
     ]);
   });
   test('a full page of history is "at least since"', async () => {
