@@ -16,6 +16,9 @@ export const STATUS_RULES = {
   // Фест — multiples of the job's own cycle
   festYellowCycles: 2,
   festRedCycles: 4,
+  // Деплой — a normal merge is live within the hour
+  deployYellowHours: 2,
+  deployRedHours: 24,
   // Інфраструктура — the resource monitor's own values (scripts/ops/resource_monitor.py)
   diskYellowBytes: 10 * GIB_BYTES,
   diskRedBytes: 5 * GIB_BYTES,

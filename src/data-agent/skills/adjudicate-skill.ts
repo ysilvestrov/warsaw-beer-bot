@@ -10,7 +10,7 @@ import type { DB } from '../../storage/db';
 import { GateRefused, type GateRefusal, type HydratingSearch, type UntappdGate } from '../untappd-gate';
 import type { VerdictStore } from '../verdict-store';
 import type { BudgetRemaining } from '../search-budget';
-import type { DeployedRevision } from '../revision';
+import type { DeployedRevision } from '../../release/deployed-revision';
 import type { SkillDef, SkillOutcome } from './registry';
 
 const MAX_ROWS = 200;

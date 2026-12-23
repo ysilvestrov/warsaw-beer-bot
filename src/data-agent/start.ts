@@ -8,7 +8,7 @@ import { openReadOnlyDb as openReadOnlyDbFile } from './db';
 import { openPinned } from './db-identity';
 import type { DataAgentEnv } from './env';
 import { githubFetch, proveMerged } from './merge-proof';
-import type { DeployedRevision } from './revision';
+import type { DeployedRevision } from '../release/deployed-revision';
 import { createSearchBudget } from './search-budget';
 import { createDataAgentApp } from './server';
 import { adjudicateSkill } from './skills/adjudicate-skill';

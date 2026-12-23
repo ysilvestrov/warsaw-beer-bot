@@ -41,6 +41,12 @@ export function warsawClock(iso: string): string {
   }).format(new Date(iso));
 }
 
+/** 'DD.MM HH:mm' in Warsaw. */
+export function warsawDayClock(iso: string): string {
+  const day = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Warsaw', day: '2-digit', month: '2-digit' }).format(new Date(iso));
+  return `${day.replace('/', '.')} ${warsawClock(iso)}`;
+}
+
 export function groupThousands(n: number): string {
   return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 }

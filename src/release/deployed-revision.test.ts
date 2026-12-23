@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { distDirOf, readDeployedRevision, REVISION_FILE } from './revision';
+import { deployedCommit, distDirOf, readDeployedRevision, REVISION_FILE } from './deployed-revision';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 
@@ -51,4 +51,12 @@ test('a file written by deploy.sh on the real file system gives its sha', () => 
 
 test('the entry directory dist/data-agent maps to dist, where deploy.sh writes REVISION', () => {
   expect(distDirOf('/x/dist/data-agent')).toBe('/x/dist');
+});
+
+test('deployedCommit prefers the release identity and falls back to REVISION', () => {
+  const dist = mkdtempSync(join(tmpdir(), 'wbb-revision-'));
+  writeFileSync(join(dist, REVISION_FILE), `${SHA}\n`);
+  const release = 'f'.repeat(40);
+  expect([deployedCommit(release, dist), deployedCommit(null, dist), deployedCommit(null, join(dist, 'none'))])
+    .toEqual([release, SHA, null]);
 });

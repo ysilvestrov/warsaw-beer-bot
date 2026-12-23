@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { readDeployedRevision } from '../../src/data-agent/revision';
+import { readDeployedRevision } from '../../src/release/deployed-revision';
 
 /**
  * deploy.sh restarts wbb-data-agent after the bot when its unit is installed, and a failure of
