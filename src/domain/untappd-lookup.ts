@@ -1127,12 +1127,17 @@ export async function lookupBeer(
     tie: ScoredTie | null,
     isMatch: (result: SearchResult) => boolean,
   ): SearchResult | null => {
-    if (matches.some((result) => result.abv == null || !Number.isFinite(result.abv) || result.abv <= 0)) {
+    // Every distinct matched BID must have at least one observation with known finite ABV > 0;
+    // a duplicate observation of the same BID with abv: null on another page does not veto it.
+    const validMatches = matches.filter((result) => result.abv != null && Number.isFinite(result.abv) && result.abv > 0);
+    const bidsWithValidAbv = new Set(validMatches.map((result) => result.bid));
+    if (matches.some((result) => !bidsWithValidAbv.has(result.bid))) {
       return null;
     }
+    // Count competitors with a float margin (7.9 - 7.6 is 0.3000000000000007) and pick the closest SearchResult deterministically.
     const nearBids = new Set<number>();
     const plainHits = new Map<number, SearchResult>();
-    for (const result of matches) {
+    for (const result of validMatches) {
       const diff = Math.abs((result.abv as number) - targetAbv);
       if (diff <= ABV_TOLERANCE + 1e-9) {
         nearBids.add(result.bid);
