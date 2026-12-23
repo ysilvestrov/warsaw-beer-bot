@@ -61,7 +61,7 @@ export function survivingRawNameTokens(rawName: string, breweryNorm: string): st
     .map((raw) => ({ raw, norm: baseNormalize(raw) }));
   if (breweryNorm) {
     const bt = breweryNorm.split(' ').filter(Boolean);
-    const isPlainRawToken = (raw: string): boolean => /^[\p{L}\p{N}'’.]+$/u.test(raw);
+    const isPlainRawToken = (raw: string): boolean => /^[\p{L}\p{N}'’.]+:?$/u.test(raw);
     if (bt.length) {
       for (let i = 0; i + bt.length <= tokens.length; ) {
         if (
@@ -77,7 +77,7 @@ export function survivingRawNameTokens(rawName: string, breweryNorm: string): st
       while (tokens.length > 1 && isPlainRawToken(tokens[tokens.length - 1].raw) && BREWERY_NOISE.has(tokens[tokens.length - 1].norm)) tokens.pop();
     }
   }
-  if (tokens.length >= 3 && tokens[0].norm === 'the') tokens.shift();
+  if (tokens.length >= 3 && /^\p{L}+$/u.test(tokens[0].raw) && tokens[0].norm === 'the') tokens.shift();
   return tokens.map((t) => t.raw);
 }
 
