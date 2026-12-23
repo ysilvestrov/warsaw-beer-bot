@@ -37,6 +37,7 @@ test.each<[string, Partial<DeployFacts>, 'green' | 'yellow' | 'red', string[]]>(
   ['exactly 24 hours', { lag: waiting(at('2026-12-22T08:00:00Z')) }, 'yellow', ['зміни для прода чекають з 22.12 09:00']],
   ['a second over 24 hours', { lag: waiting(at('2026-12-22T07:59:59Z')) }, 'red', ['зміни для прода не їдуть з 22.12 08:59']],
   ['over 24 hours, at least', { lag: waiting(at('2026-12-20T08:00:00Z', true)) }, 'red', ['зміни для прода не їдуть щонайменше з 20.12 09:00']],
+  ['minutes, but at least', { lag: waiting(at('2026-12-23T07:55:00Z', true)) }, 'yellow', ['зміни для прода чекають щонайменше з 23.12 08:55']],
   ['over 24 hours, main unread', { main: no('HTTP 403'), lag: waiting(at('2026-12-20T08:00:00Z')) }, 'red',
     ['зміни для прода не їдуть з 20.12 09:00', 'нема даних: стан main — HTTP 403']],
   ['a wait of unknown start', { lag: waiting(null) }, 'yellow', ['зміни для прода чекають, відколи — нема даних']],

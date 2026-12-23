@@ -8,8 +8,9 @@ import { SHIPPED_DIRS, SHIPPED_FILES, shipsToProduction } from '../domain/status
 
 const RUNS = 30;
 const PAGE = 100;
-const COMPARE_FILES_MAX = 300; // GitHub cuts the comparison's file list here
+const COMPARE_FILES_MAX = 300; // GitHub cuts the file list of a comparison or a commit here
 const EXACT_PATHS_MAX = 10;
+const COMMIT_CHECKS_MAX = 4;   // with the six roots, as many requests as ten exact paths
 
 export interface DeployStateConfig {
   repo: string;
@@ -122,29 +123,42 @@ async function readLag(get: Get, deployed: string): Promise<{ lag: DeployLag; he
   const cut = files.length >= COMPARE_FILES_MAX;
   const differing = [...new Set(files.flatMap((f) =>
     [str(f.filename), ...(f.previous_filename === undefined ? [] : [str(f.previous_filename)])]))].filter(shipsToProduction);
-  if (differing.length === 0 && !cut) return { lag: { kind: 'none' }, head };
+  if (differing.length === 0) {
+    // The unlisted files may ship or not, and commits that touched production code may have been
+    // reverted since: neither a wait nor its absence is proven.
+    if (cut) throw new Error(`змін понад ${COMPARE_FILES_MAX} файлів`);
+    return { lag: { kind: 'none' }, head };
+  }
 
   // Since when: the oldest commit in the range that touched a file which STILL differs, so a change
   // reverted since then does not age the wait.
-  const paths = cut || differing.length > EXACT_PATHS_MAX ? [...SHIPPED_FILES, ...SHIPPED_DIRS] : differing;
+  const exact = !cut && differing.length <= EXACT_PATHS_MAX;
   const base = committedAt(rec(cmp.base_commit));
   // `since` includes the deployed commit itself. When the comparison did not list every commit, its
   // date separates the two sides instead.
   const inRange = (c: Rec): boolean => (wholeRange ? range.has(str(c.sha)) : Date.parse(committedAt(c)) > Date.parse(base));
   let since: Onset = null;
   try {
-    const pages = await Promise.all(paths.map(async (path) => list(await get(
+    const pages = await Promise.all((exact ? differing : [...SHIPPED_FILES, ...SHIPPED_DIRS]).map(async (path) => list(await get(
       `commits?${new URLSearchParams({ sha: head ?? 'main', path, since: base, per_page: String(PAGE) })}`,
     ))));
-    const found = pages.flatMap((p) => p.filter(inRange).map(committedAt)).sort((a, b) => Date.parse(a) - Date.parse(b));
-    if (found.length > 0) {
-      since = { at: found[0], atLeast: pages.some((p) => p.length === PAGE && inRange(p[PAGE - 1])) };
-    } else if (differing.length === 0) return { lag: { kind: 'none' }, head }; // the unlisted files do not ship either
-  } catch (e) {
-    if (differing.length === 0) throw e; // only the history could prove a wait here
-    // Otherwise the comparison has proven it; only its start is unknown.
-  }
+    const touched = new Map(pages.flatMap((p) => p.filter(inRange).map((c) => [str(c.sha), committedAt(c)] as const)));
+    const oldestFirst = [...touched].sort(([, a], [, b]) => Date.parse(a) - Date.parse(b));
+    const at = exact ? oldestFirst[0]?.[1] : await firstTouching(get, oldestFirst, new Set(differing));
+    // A full page that ends inside the range, or a cut file list, may hide an older commit.
+    if (at !== undefined) since = { at, atLeast: cut || pages.some((p) => p.length === PAGE && inRange(p[PAGE - 1])) };
+  } catch { /* the wait is proven by the comparison; only its start is unknown */ }
   return { lag: { kind: 'waiting', since }, head };
+}
+
+/** The date of the oldest commit that touched one of `files`; undefined when a few checks did not find it. */
+async function firstTouching(get: Get, oldestFirst: [string, string][], files: Set<string>): Promise<string | undefined> {
+  for (const [sha, at] of oldestFirst.slice(0, COMMIT_CHECKS_MAX)) {
+    const changed = list(rec(await get(`commits/${sha}`)).files);
+    if (changed.some((f) => files.has(str(f.filename)) || (typeof f.previous_filename === 'string' && files.has(f.previous_filename)))) return at;
+    if (changed.length >= COMPARE_FILES_MAX) return undefined; // its own list is cut: not proven either way
+  }
+  return undefined;
 }
 
 async function readAdvisory(get: Get): Promise<number | null> {
