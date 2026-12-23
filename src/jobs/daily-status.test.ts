@@ -1,6 +1,6 @@
 import pino from 'pino';
 import { tmpdir } from 'node:os';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import childProcess from 'node:child_process';
 import { loadEnv } from '../config/env';
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { BugReportSummary } from '../domain/bug-report-types';
 import { openDb } from '../storage/db';
 import { migrate } from '../storage/schema';
-import { buildBugReportLine, buildDailyReport, dailyStatus, dailyStatusEnvDeps, shouldSendDailyStatus, EVENTS_FOOTER, resetDailyStatusFallbackForTests } from './daily-status';
+import { buildBugReportLine, buildDailyReport, dailyStatus, dailyStatusEnvDeps, type DailyStatusDeps, shouldSendDailyStatus, EVENTS_FOOTER, resetDailyStatusFallbackForTests } from './daily-status';
 import { getJobState, setJobState } from '../storage/job_state';
 import { insertReport, markDone } from '../storage/bug_reports';
 import { recordMatchUsage } from '../storage/api_usage';
@@ -210,7 +210,7 @@ test('dailyStatus sends the traffic light and writes today\'s snapshot first', a
     sent.length,
     sent[0].split('\n')[0],
     sent[0].includes(`ℹ️ ${EVENTS_FOOTER}`),
-    sent[0].split('\n').includes('ℹ️ не виміряно: помилки /match і MCP, стан деплою, GitHub — ще не підключені (етап 2)'),
+    sent[0].split('\n').includes('ℹ️ не виміряно: помилки /match і MCP — ще не підключені (етап 2)'),
     sent[0].includes('  • скрейпів кранів немає взагалі'),
     db.prepare('SELECT date FROM status_snapshots').all(),
     getJobState(db, 'daily_status_last_sent'),
@@ -249,7 +249,7 @@ test('a week of history removes the history footer', async () => {
     notifyAdmin: async (t) => { sent.push(t); } });
   expect(sent[0].split('\n').filter((l) => l.startsWith('ℹ️'))).toEqual([
     `ℹ️ ${EVENTS_FOOTER}`,
-    'ℹ️ не виміряно: помилки /match і MCP, стан деплою, GitHub — ще не підключені (етап 2)',
+    'ℹ️ не виміряно: помилки /match і MCP — ще не підключені (етап 2)',
   ]);
 });
 
@@ -447,14 +447,14 @@ test('an unreadable failures table is «нема даних» in the report, not
 describe('dailyStatusEnvDeps', () => {
   const base = { TELEGRAM_BOT_TOKEN: 'abc:1234567', DATABASE_PATH: '/tmp/bot.db', OSRM_BASE_URL: 'https://osrm.example', NOMINATIM_USER_AGENT: 'ua' };
   it('carries WBB_OPERATOR_UID as the monitor owner', () => {
-    expect(dailyStatusEnvDeps(loadEnv({ ...base, WBB_OPERATOR_UID: '1001' })))
-      .toEqual({ repo: 'ysilvestrov/warsaw-beer-bot', testDiagnosticsUid: 1001, festEyes: { mcp: false, server: false } });
+    expect(dailyStatusEnvDeps(loadEnv({ ...base, WBB_OPERATOR_UID: '1001' }), null))
+      .toEqual({ repo: 'ysilvestrov/warsaw-beer-bot', testDiagnosticsUid: 1001, festEyes: { mcp: false, server: false }, deployState: expect.any(Function) });
   });
   it('without it the owner is left to the reader (`id -u ysi`, as before)', () => {
-    expect(dailyStatusEnvDeps(loadEnv(base))).toEqual({ repo: 'ysilvestrov/warsaw-beer-bot', testDiagnosticsUid: undefined, festEyes: { mcp: false, server: false } });
+    expect(dailyStatusEnvDeps(loadEnv(base), null)).toEqual({ repo: 'ysilvestrov/warsaw-beer-bot', testDiagnosticsUid: undefined, festEyes: { mcp: false, server: false }, deployState: expect.any(Function) });
   });
   it('reads the agents from GitHub only when a token is configured', () => {
-    expect('agentActivity' in dailyStatusEnvDeps(loadEnv(base))).toBe(false);
+    expect('agentActivity' in dailyStatusEnvDeps(loadEnv(base), null)).toBe(false);
   });
   it('with a token, reads the configured repository with that token', async () => {
     const seen: [string, string | null][] = [];
@@ -463,7 +463,7 @@ describe('dailyStatusEnvDeps', () => {
       return new Response('[]', { status: 200 });
     });
     try {
-      const deps = dailyStatusEnvDeps(loadEnv({ ...base, GITHUB_TOKEN: 'ghp_x', GITHUB_REPO: 'someone/fork' }));
+      const deps = dailyStatusEnvDeps(loadEnv({ ...base, GITHUB_TOKEN: 'ghp_x', GITHUB_REPO: 'someone/fork' }), null);
       expect(await deps.agentActivity!('2026-10-04T22:00:00.000Z', '2026-10-05T22:00:00.000Z')).toEqual({
         ok: true, value: { claude: { specs: 0, prs: 0, decisions: 0, closed: 0 }, agy: { specs: 0, prs: 0, decisions: 0, closed: 0 } },
       });
@@ -476,7 +476,7 @@ describe('dailyStatusEnvDeps', () => {
     ]);
   });
   it('tells the status which fest eyes are configured (#885)', () => {
-    expect(dailyStatusEnvDeps(loadEnv({ ...base, FEST_MCP_URL: 'https://mcp.example/mcp', UNTAPPD_SESSION_COOKIE: 'c' })).festEyes)
+    expect(dailyStatusEnvDeps(loadEnv({ ...base, FEST_MCP_URL: 'https://mcp.example/mcp', UNTAPPD_SESSION_COOKIE: 'c' }), null).festEyes)
       .toEqual({ mcp: true, server: true });
   });
 });
@@ -562,6 +562,44 @@ describe('dailyStatus: agents', () => {
       '🟡 Агенти', '  • нема даних: GitHub — socket hang up',
     ]);
     expect(lines).toContain('  • Claude: PR — нема даних (1 run)');
+  });
+
+  test('the deploy state is read beside the agents and lands in its own row', async () => {
+    const db = emptyDb();
+    const sent: string[] = [];
+    await dailyStatus({
+      db, log: silentLog, now, ...missingMonitor, notifyAdmin: async (m) => { sent.push(m); },
+      deployState: async () => ({
+        main: { ok: true, value: { state: 'red', since: { at: '2026-10-05T23:29:31Z', atLeast: false }, jobs: ['image'] } },
+        lag: { ok: true, value: { kind: 'waiting', since: { at: '2026-10-05T23:35:59Z', atLeast: false } } },
+        advisory: { ok: true, value: null },
+      }),
+    });
+    const lines = sent[0].split('\n');
+    expect(lines.slice(lines.indexOf('🔴 Деплой'), lines.indexOf('🔴 Деплой') + 3)).toEqual([
+      '🔴 Деплой', '  • main червоний з 06.10 01:29 (image) — зміни для прода не їдуть з 06.10 01:35', '',
+    ]);
+  });
+
+  test.each<[string, Pick<DailyStatusDeps, 'deployState'>, string]>([
+    ['no reader', {}, 'не підключено'],
+    ['a reader that throws', { deployState: async () => { throw new Error('socket hang up'); } }, 'socket hang up'],
+  ])('%s: «Деплой» is no data, never green', async (_name, deps, reason) => {
+    const sent: string[] = [];
+    await dailyStatus({ db: emptyDb(), log: silentLog, now, ...missingMonitor, ...deps, notifyAdmin: async (m) => { sent.push(m); } });
+    const lines = sent[0].split('\n');
+    expect(lines.slice(lines.indexOf('🟡 Деплой'), lines.indexOf('🟡 Деплой') + 4)).toEqual([
+      '🟡 Деплой', `  • нема даних: стан main — ${reason}`, `  • нема даних: відставання прода — ${reason}`, `  • нема даних: issue аудиту — ${reason}`,
+    ]);
+  });
+
+  test('both calls in src/index.ts are given the commit the process runs', () => {
+    const index = readFileSync(join(__dirname, '../index.ts'), 'utf8');
+    expect([
+      index.split('const deployedSha = deployedCommit(identity.releaseSha, __dirname);').length - 1,
+      index.split('dailyStatus({ db, log, notifyAdmin, ...dailyStatusEnvDeps(env, deployedSha) })').length - 1,
+      index.split('dailyStatus({').length - 1,
+    ]).toEqual([1, 2, 2]);
   });
 
   test('an unreadable agent_runs table is «нема даних», not a lost report', () => {

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { inspectOrphanIssue } from '../../jobs/orphan-closeout';
 import type { DB } from '../../storage/db';
-import type { DeployedRevision } from '../revision';
+import type { DeployedRevision } from '../../release/deployed-revision';
 import type { SkillDef } from './registry';
 
 const Input = z.strictObject({ issue: z.number().int().positive() });

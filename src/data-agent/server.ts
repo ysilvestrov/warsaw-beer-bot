@@ -9,7 +9,7 @@ import {
 } from '@a2a-js/sdk/server';
 import { UserBuilder, agentCardHandler, jsonRpcHandler, restHandler } from '@a2a-js/sdk/server/express';
 import { isAuthorized } from './auth';
-import type { DeployedRevision } from './revision';
+import type { DeployedRevision } from '../release/deployed-revision';
 import { refusalText } from './skills/refusal';
 import { createSkillRegistry, type SkillDef } from './skills/registry';
 import { snapshotFilePath } from './skills/snapshot-skill';

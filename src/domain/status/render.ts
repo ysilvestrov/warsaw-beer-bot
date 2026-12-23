@@ -7,7 +7,7 @@ const EMOJI: Record<Colour, string> = { green: '🟢', yellow: '🟡', red: '�
 const VERDICT: Record<Colour, string> = { green: 'все гаразд', yellow: 'потребує уваги', red: 'потрібна реакція' };
 const NAME: Record<SubsystemId, string> = {
   taps: 'Крани', untappd: 'Untappd', orphans: 'Сироти', channels: 'Канали', fest: 'Фест', agents: 'Агенти',
-  infra: 'Інфраструктура',
+  deploy: 'Деплой', infra: 'Інфраструктура',
 };
 
 export interface StatusReport {

@@ -28,3 +28,7 @@ export function readDeployedRevision(
   const sha = text.trim();
   return SHA.test(sha) ? sha : null;
 }
+
+/** The commit this process runs: release.json's sha in an image, dist/REVISION on the flat host. */
+export const deployedCommit = (releaseSha: string | null, distDir: string): DeployedRevision =>
+  releaseSha ?? readDeployedRevision(distDir);

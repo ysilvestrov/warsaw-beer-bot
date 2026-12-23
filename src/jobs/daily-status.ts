@@ -20,14 +20,15 @@ import { computeTrends } from '../domain/status/trends';
 import { renderStatusReport } from '../domain/status/render';
 import { shiftDate } from '../domain/status/helpers';
 import { STATUS_RULES } from '../domain/status/rules';
-import { collectStatusInputs, previousWarsawDay, type StatusInputOptions } from './status-inputs';
+import { collectStatusInputs, previousWarsawDay, unreadDeploy, type StatusInputOptions } from './status-inputs';
 import { agentLines } from '../domain/status/agents';
 import { TRACKED_AGENTS } from '../domain/status/rules';
 import type { AgentId } from '../domain/agents';
 import type { AgentCounts } from '../domain/agent-activity';
-import type { Avail } from '../domain/status/types';
+import type { Avail, DeployFacts } from '../domain/status/types';
 import { pruneAgentRuns } from '../storage/agent_runs';
 import { readAgentActivity } from './agent-activity';
+import { readDeployState } from './deploy-state';
 
 const group = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 
@@ -89,17 +90,21 @@ export interface DailyStatusDeps {
   festEyes?: { mcp: boolean; server: boolean };
   /** The agents' GitHub records in [from, to); absent without GITHUB_TOKEN (the status says so). */
   agentActivity?: (from: string, to: string) => Promise<Avail<Record<AgentId, AgentCounts>>>;
+  /** Production against main, from GitHub's public API. */
+  deployState?: () => Promise<DeployFacts>;
 }
 
 // The env half of DailyStatusDeps (composition root). WBB_OPERATOR_UID, when set, is the owner the
 // monitor reader trusts instead of resolving `id -u ysi` — there is no such account in a container.
 export function dailyStatusEnvDeps(
   env: Pick<Env, 'GITHUB_REPO' | 'GITHUB_TOKEN' | 'WBB_OPERATOR_UID' | 'FEST_MCP_URL' | 'UNTAPPD_SESSION_COOKIE'>,
-): Pick<DailyStatusDeps, 'repo' | 'testDiagnosticsUid' | 'festEyes' | 'agentActivity'> {
+  deployedSha: string | null,
+): Pick<DailyStatusDeps, 'repo' | 'testDiagnosticsUid' | 'festEyes' | 'agentActivity' | 'deployState'> {
   const token = env.GITHUB_TOKEN;
   return {
     repo: env.GITHUB_REPO, testDiagnosticsUid: env.WBB_OPERATOR_UID,
     festEyes: { mcp: Boolean(env.FEST_MCP_URL), server: Boolean(env.UNTAPPD_SESSION_COOKIE) },
+    deployState: () => readDeployState({ repo: env.GITHUB_REPO, deployedSha }),
     ...(token ? { agentActivity: (from: string, to: string) => readAgentActivity({ token, repo: env.GITHUB_REPO }, from, to) } : {}),
   };
 }
@@ -109,9 +114,8 @@ const DAILY_STATUS_KEY = 'daily_status_last_sent';
 // Stage 1 of the traffic light reads no event log yet, so an incident that ended before 09:00 is
 // invisible; the report says so instead of letting 🟢 claim it (spec, "Claims and evidence").
 export const EVENTS_FOOTER = 'події: ще не підключені — нічні інциденти, що вже минули, звіт поки не бачить';
-// Stage 1 reads only the bug-report worker for Канали and no deploy/GitHub state for Інфраструктура,
-// so a 🟢 there must not claim those inputs (spec, "Claims and evidence").
-export const NOT_MEASURED_FOOTER = 'не виміряно: помилки /match і MCP, стан деплою, GitHub — ще не підключені (етап 2)';
+// Stage 1 reads only the bug-report worker for Канали, so a 🟢 there must not claim those inputs (spec, "Claims and evidence").
+export const NOT_MEASURED_FOOTER = 'не виміряно: помилки /match і MCP — ще не підключені (етап 2)';
 const FALLBACK_SENT_KEY = 'daily_status_fallback_sent';
 // Warsaw date a fallback was delivered in this process; covers a DB that cannot hold the marker.
 let fallbackSentInProcess: string | null = null;
@@ -223,23 +227,27 @@ async function assembleAndSend(
 ): Promise<void> {
   const { db, log } = deps;
   // Async, so read before the synchronous report; a failure is a value the report colours.
-  let agentsGithub: Avail<Record<AgentId, AgentCounts>> | undefined;
-  if (deps.agentActivity && markerReadable) {
+  const why = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 120);
+  const readAgentsGithub = async (): Promise<Avail<Record<AgentId, AgentCounts>> | undefined> => {
+    if (!deps.agentActivity || !markerReadable) return undefined;
     const { from, to } = previousWarsawDay(now);
-    try { agentsGithub = await deps.agentActivity(from, to); } catch (e) {
-      agentsGithub = { ok: false, reason: (e instanceof Error ? e.message : String(e)).slice(0, 120) };
-    }
-  }
+    try { return await deps.agentActivity(from, to); } catch (e) { return { ok: false, reason: why(e) }; }
+  };
+  const readDeploy = async (): Promise<DeployFacts | undefined> => {
+    if (!deps.deployState || !markerReadable) return undefined;
+    try { return await deps.deployState(); } catch (e) { return unreadDeploy(why(e)); }
+  };
+  const [agentsGithub, deploy] = await Promise.all([readAgentsGithub(), readDeploy()]);
   // The clock again after the wait: the local sources (canary, breakers) may have written meanwhile,
   // and against the tick's own time a fresh stamp would read as "from the future". The date stays the
   // tick's: it is the date this run claimed.
   let text: string;
   try {
     if (!markerReadable) throw new Error('daily-status: last-sent marker unreadable');
-    const reportNow = deps.agentActivity ? (deps.now ?? (() => new Date()))() : now;
+    const reportNow = deps.agentActivity || deps.deployState ? (deps.now ?? (() => new Date()))() : now;
     text = buildDailyReport(db, reportNow, dateKey, {
       repo: deps.repo, testDiagnosticsPath: deps.testDiagnosticsPath, testDiagnosticsUid: deps.testDiagnosticsUid,
-      hostPatchPath: deps.hostPatchPath, hostPatchUid: deps.hostPatchUid, festEyes: deps.festEyes, agentsGithub,
+      hostPatchPath: deps.hostPatchPath, hostPatchUid: deps.hostPatchUid, festEyes: deps.festEyes, agentsGithub, deploy,
     });
   } catch (e) {
     // The report itself broke. Say so once per Warsaw day instead of going silent; the delivery

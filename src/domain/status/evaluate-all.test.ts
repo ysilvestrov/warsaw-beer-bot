@@ -83,14 +83,14 @@ describe('evaluateAll', () => {
     const result = evaluateAll(greenInputs({ history: pastDays(3) }));
     expect(result).toEqual({
       overall: 'green',
-      subsystems: ['taps', 'untappd', 'orphans', 'channels', 'agents', 'infra'].map((subsystem) => ({ subsystem, colour: 'green', reasons: [] })),
+      subsystems: ['taps', 'untappd', 'orphans', 'channels', 'agents', 'deploy', 'infra'].map((subsystem) => ({ subsystem, colour: 'green', reasons: [] })),
       footers: ['історія: 3/7 днів — порівняльні правила без потрібних днів ще не діють'],
     });
   });
   test('fest sits before agents and infra when present, and the overall colour is the worst', () => {
     const result = evaluateAll(greenInputs({ history: pastDays(7), fest, algoliaOpenUntil: '2026-10-06T10:00:00.000Z' }));
     expect([result.overall, result.subsystems.map((s) => s.subsystem), result.footers]).toEqual([
-      'red', ['taps', 'untappd', 'orphans', 'channels', 'fest', 'agents', 'infra'], [],
+      'red', ['taps', 'untappd', 'orphans', 'channels', 'fest', 'agents', 'deploy', 'infra'], [],
     ]);
   });
   test('a tracked agent without a run turns the overall yellow', () => {

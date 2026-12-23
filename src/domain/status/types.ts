@@ -6,7 +6,7 @@ import type { AgentCounts } from '../agent-activity';
 
 // Daily status traffic light (spec 2026-10-06-daily-status-traffic-light-design.md).
 export type Colour = 'green' | 'yellow' | 'red';
-export type SubsystemId = 'taps' | 'untappd' | 'orphans' | 'channels' | 'fest' | 'agents' | 'infra';
+export type SubsystemId = 'taps' | 'untappd' | 'orphans' | 'channels' | 'fest' | 'agents' | 'deploy' | 'infra';
 
 export interface Evaluation {
   subsystem: SubsystemId;
@@ -68,6 +68,23 @@ export interface FestInputs {
   } | null;
 }
 
+/** When something began: `atLeast` = the data read reaches no further back; null = could not be read. */
+export type Onset = { at: string; atLeast: boolean } | null;
+export type MainCi =
+  | { state: 'green' }
+  | { state: 'red'; since: Onset; jobs: string[] }
+  | { state: 'checking'; previousRed: { since: Onset } | null }; // the head's own run has not finished
+export type DeployLag =
+  | { kind: 'none' }                    // nothing that ships differs between production and main
+  | { kind: 'waiting'; since: Onset }
+  | { kind: 'off-main'; sha: string };  // production runs a commit main does not have
+// Three independent reads: one that failed must not hide what the others say.
+export interface DeployFacts {
+  main: Avail<MainCi>;
+  lag: Avail<DeployLag>;
+  advisory: Avail<number | null>;       // the open `prod-audit` issue
+}
+
 export interface StatusInputs {
   now: Date;
   dateKey: string;                 // Warsaw date of this report
@@ -86,6 +103,7 @@ export interface StatusInputs {
   runtimeNode: string;             // process.versions.node of the bot (spec 2026-10-11 §10)
   fest: FestInputs | null;         // null = no current or upcoming fest
   agents: AgentsInputs;            // spec 2026-12-12-agent-daily-metrics: the previous Warsaw day
+  deploy: DeployFacts;             // spec 2026-12-23-daily-status-deploy-row
 }
 
 // What the agents did in the previous Warsaw day: runs from agent_runs, the rest from GitHub. The two

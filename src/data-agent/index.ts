@@ -1,6 +1,6 @@
 import pino from 'pino';
 import { loadDataAgentEnv } from './env';
-import { distDirOf, readDeployedRevision } from './revision';
+import { distDirOf, readDeployedRevision } from '../release/deployed-revision';
 import { startDataAgent } from './start';
 
 const env = loadDataAgentEnv();

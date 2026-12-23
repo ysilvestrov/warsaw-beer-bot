@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { applyVerdicts, isVerdictFileStale, type SkipReason } from '../../jobs/adjudicate-apply';
 import { tallyVerdicts } from '../../jobs/adjudicate-issue-rows';
 import type { DB } from '../../storage/db';
-import type { DeployedRevision } from '../revision';
+import type { DeployedRevision } from '../../release/deployed-revision';
 import type { VerdictStore } from '../verdict-store';
 import type { RefusalReason } from './refusal';
 import type { SkillDef, SkillOutcome } from './registry';

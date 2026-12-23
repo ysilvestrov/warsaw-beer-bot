@@ -1,5 +1,5 @@
 import type { DB } from '../storage/db';
-import type { AgentsInputs, Avail, FestInputs, StatusInputs } from '../domain/status/types';
+import type { AgentsInputs, Avail, DeployFacts, FestInputs, StatusInputs } from '../domain/status/types';
 import type { AgentId } from '../domain/agents';
 import type { AgentCounts } from '../domain/agent-activity';
 import { warsawDayStartUtc } from '../domain/warsaw-time';
@@ -34,6 +34,8 @@ export interface StatusInputOptions {
   hostPatchUid?: number;
   /** The agents' GitHub records for the previous Warsaw day, read before the report (it is async). */
   agentsGithub?: Avail<Record<AgentId, AgentCounts>>;
+  /** Production against main, read from GitHub before the report (it is async). */
+  deploy?: DeployFacts;
 }
 
 /** The previous Warsaw calendar day as a UTC [from, to), DST included. */
@@ -51,6 +53,12 @@ function readAgents(db: DB, now: Date, github: StatusInputOptions['agentsGithub'
     runs = { ok: false, reason: 'таблицю прогонів не прочитано' };
   }
   return { runs, github: github ?? { ok: false, reason: 'GitHub не налаштовано' } };
+}
+
+/** Every part of the deploy state as «нема даних» for one reason. */
+export function unreadDeploy(reason: string): DeployFacts {
+  const none = { ok: false as const, reason };
+  return { main: none, lag: none, advisory: none };
 }
 
 const parse = (raw: string | null): unknown => {
@@ -219,5 +227,6 @@ export function collectStatusInputs(db: DB, now: Date, dateKey: string, opts: St
     runtimeNode: process.versions.node,
     fest: readFest(db, now, opts.festEyes ?? { mcp: false, server: false }),
     agents: readAgents(db, now, opts.agentsGithub),
+    deploy: opts.deploy ?? unreadDeploy('не підключено'),
   };
 }

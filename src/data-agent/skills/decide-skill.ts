@@ -9,7 +9,7 @@ import { findActiveDispositionForBeer } from '../../storage/legacy-orphan-dispos
 import { tapBreweryKey } from '../../storage/match_links';
 import type { IssueRead } from '../github-issue';
 import type { MergeProof } from '../merge-proof';
-import type { DeployedRevision } from '../revision';
+import type { DeployedRevision } from '../../release/deployed-revision';
 import { GateRefused, type UntappdGate } from '../untappd-gate';
 import type { RefusalReason } from './refusal';
 import { examineRemap, RemapStale, targetScope, writeRemap, type RemapStaleField } from './decide-remap';
