@@ -809,6 +809,9 @@ describe('stripLeadingCategoryDescriptor (#731)', () => {
     'Flavoured Beer IPA',
     'Flavoured Beer 12\u00b0',
     'Cannabis Flavoured Beer',
+    'Flavoured Beer:CAN',
+    'Flavoured Beer: 500ml',
+    'Flavoured Beer: 4-pack',
     '',
   ])('returns null for %s', (input) => {
     expect(stripLeadingCategoryDescriptor(input)).toBeNull();

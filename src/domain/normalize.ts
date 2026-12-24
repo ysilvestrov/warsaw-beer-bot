@@ -526,5 +526,7 @@ export function stripLeadingCategoryDescriptor(rawName: string): string | null {
   const match = LEADING_CATEGORY_DESCRIPTOR_PATTERN.exec(clean);
   if (!match) return null;
   const rest = match[1].trim();
-  return rest.length > 0 && rest !== clean && normalizeName(rest) !== '' ? rest : null;
+  if (rest.length === 0 || rest === clean || normalizeName(rest) === '') return null;
+  const withoutPackaging = rest.replace(PACKAGING_PATTERN, '').trim();
+  return normalizeName(withoutPackaging) !== '' ? rest : null;
 }
