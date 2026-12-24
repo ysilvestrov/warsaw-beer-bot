@@ -516,3 +516,15 @@ export function stripDescriptorAndPackaging(rawName: string): string | null {
   const originalClean = stripSearchNoise(rawName);
   return name.length > 0 && name !== originalClean ? name : null;
 }
+
+const LEADING_CATEGORY_DESCRIPTOR_PATTERN = /^(?:flavoured\s+beer|flavored\s+beer|piwo\s+aromatyzowane)(?:\s*[:\-\u2013\u2014]\s*|\s+)(.+)$/iu;
+
+// #731: Strip a leading category descriptor ("Flavoured Beer Cannabis") only after #353
+// leaves 0 candidates, and never when the remainder collapses to bare style/noise/digits.
+export function stripLeadingCategoryDescriptor(rawName: string): string | null {
+  const clean = stripSearchNoise(rawName);
+  const match = LEADING_CATEGORY_DESCRIPTOR_PATTERN.exec(clean);
+  if (!match) return null;
+  const rest = match[1].trim();
+  return rest.length > 0 && rest !== clean && normalizeName(rest) !== '' ? rest : null;
+}

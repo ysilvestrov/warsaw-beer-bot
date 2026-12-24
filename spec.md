@@ -1683,7 +1683,7 @@ Fuzzy-матч дає `matched_beer` (глобальний рейтинг); як
 **Curated brewery-aliases (#202).** Поверх токен-префіксного гейта `breweryAliases()`
 розширює набір аліасів на **один хоп** зі скінченного, вручну-курованого списку пар
 нормалізованих форм пивоварень (`src/domain/brewery-aliases.ts`): напр. `nepomucen`↔`nepo`,
-`umanpivo`↔`уманьпиво`, `grimbergen`↔`alken maes`, `starkaft`↔`starkraft`. Пари **симетричні й
+`umanpivo`↔`уманьпиво`, `grimbergen`↔`alken maes`, `starkaft`↔`starkraft`, `x mark`↔`united dutch breweries`. Пари **симетричні й
 нетранзитивні**: розширення **hub-aware** — вузол-хаб (≥2 партнери, як `kasteel vanhonsebrouck`)
 розкривається в усі свої спиці, але спиця НЕ додає хаб, тож дві спиці не успадковують спільний
 аліас хаба й не матчаться між собою (`van honsebrouck` ≠ `bacchus`). Реальний матч завжди має
@@ -2180,6 +2180,7 @@ unicode-згортка (`\p{L}\p{N}`), тож кириличний токен в
    `Malt Beer KVAS`, `hard seltzer` тощо), за умови наявності брендових токенів перед ними.
 3. Якщо скорочена назва непорожня й відрізняється від очищеної вхідної, виконується повторний
    запит `lookupBeer` з прапорцем `descriptorRetried`.
+   Якщо пошук після `#353` усе ще повертає **0 кандидатів**, лише на зовнішньому рівні (`!headRetried && !descriptorRetried && !leadingDescriptorRetried && !noiseTypoRetried`) спрацьовує `stripLeadingCategoryDescriptor(stripped ?? name)` (#731): зрізає провідний категорійний дескриптор (`Flavoured Beer`, `Flavored Beer`, `Piwo Aromatyzowane`), якщо `normalizeName(залишок) !== ''` (не голе стильове слово чи число), і один раз викликає `lookupBeer` з `descriptorRetried = true` і `leadingDescriptorRetried = true` (та тими самими гейтами безпеки й передачею `not_found` у `breweryNoiseTypoRescue`).
 4. **Гейти безпеки на шляху ретраю:** кандидат, знайдений через дескрипторний ретрай,
    підлягає двом обов'язковим перевіркам:
    - **Alcohol-Class гейт:** безалкогольний вхід (`abv <= 0.7` або наявність слів

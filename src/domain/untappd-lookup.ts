@@ -13,7 +13,7 @@ import {
   stripBreweryFromName,
   leadingRun,
 } from './matcher';
-import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
+import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripLeadingCategoryDescriptor, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
 import { styleNameIdentity, survivingRawNameTokens, qualifiedNameIdentity, styleTranslationGroup } from './style-identity';
 import { extractGrade, isAleStyle, isDark, extraDescriptorCount } from './czech-grade';
 import {
@@ -789,6 +789,7 @@ export async function lookupBeer(
   originalName?: string,
   noiseTypoRetried = false,
   sharedQueryCache?: Map<string, SearchResult[]>,
+  leadingDescriptorRetried = false,
 ): Promise<LookupOutcome> {
   const { brewery, name, abv = null } = args;
   const inputBreweryAliases = breweryAliases(brewery);
@@ -1878,30 +1879,74 @@ export async function lookupBeer(
     }
   }
 
-  // #353 fallback: the search returned zero candidates across every brewery part due to
-  // trailing style descriptors or packaging/format tokens over-constraining Algolia's AND-query.
-  // Retry once with descriptors/packaging stripped, protected by alcohol-class and ABV guards.
-  if (!hasExplicitSeriesMarker && !descriptorRetried && nothingFound()) {
-    const stripped = stripDescriptorAndPackaging(name);
-    if (stripped) {
-      const retry = await lookupBeer({ ...args, name: stripped }, headRetried, true, inputDigits, identityName, noiseTypoRetried, queryCache);
-      if (retry.kind === 'matched') {
-        if (
-          isAlcoholClassMismatch(abv, name, retry.result) ||
-          isDescriptorAbvMismatch(abv, retry.result.abv)
-        ) {
-          return {
+  const runGuardedNameRetry = async (
+    retryName: string,
+    markLeadingRetried: boolean,
+  ): Promise<{ terminal: true; outcome: LookupOutcome } | { terminal: false; outcome: Extract<LookupOutcome, { kind: 'not_found' }> }> => {
+    const retry = await lookupBeer(
+      { ...args, name: retryName },
+      headRetried,
+      true,
+      inputDigits,
+      identityName,
+      noiseTypoRetried,
+      queryCache,
+      markLeadingRetried ? true : leadingDescriptorRetried,
+    );
+    if (retry.kind === 'matched') {
+      if (
+        isAlcoholClassMismatch(abv, identityName, retry.result) ||
+        isDescriptorAbvMismatch(abv, retry.result.abv)
+      ) {
+        return {
+          terminal: true,
+          outcome: {
             kind: 'not_found',
             searchUrls: triedUrls,
             candidates: [retry.result],
-          };
-        }
-        return retry;
+          },
+        };
       }
-      if (retry.kind === 'not_found') {
-        return breweryNoiseTypoRescue(retry.searchUrls, retry.candidates);
+      return { terminal: true, outcome: retry };
+    }
+    if (retry.kind === 'not_found') {
+      return { terminal: false, outcome: retry };
+    }
+    return { terminal: true, outcome: retry };
+  };
+
+  // #353 fallback: the search returned zero candidates across every brewery part due to
+  // trailing style descriptors or packaging/format tokens over-constraining Algolia's AND-query.
+  // Retry once with descriptors/packaging stripped, protected by alcohol-class and ABV guards.
+  let strippedDescriptorName: string | null = null;
+  if (!hasExplicitSeriesMarker && !descriptorRetried && nothingFound()) {
+    const stripped = stripDescriptorAndPackaging(name);
+    if (stripped) {
+      strippedDescriptorName = stripped;
+      const retry = await runGuardedNameRetry(stripped, false);
+      if (retry.terminal) return retry.outcome;
+      if (retry.outcome.candidates.length > 0) {
+        return breweryNoiseTypoRescue(retry.outcome.searchUrls, retry.outcome.candidates);
       }
-      return retry;
+      triedUrls.push(...retry.outcome.searchUrls);
+    }
+  }
+
+  // #731 fallback: strip a leading category descriptor ("Flavoured Beer Cannabis") only on the
+  // outer lookup frame when #271 and #353 still left zero candidates.
+  if (
+    !hasExplicitSeriesMarker &&
+    !headRetried &&
+    !descriptorRetried &&
+    !leadingDescriptorRetried &&
+    !noiseTypoRetried &&
+    nothingFound()
+  ) {
+    const leadingStripped = stripLeadingCategoryDescriptor(strippedDescriptorName ?? name);
+    if (leadingStripped) {
+      const retry = await runGuardedNameRetry(leadingStripped, true);
+      if (retry.terminal) return retry.outcome;
+      return breweryNoiseTypoRescue(retry.outcome.searchUrls, retry.outcome.candidates);
     }
   }
 
