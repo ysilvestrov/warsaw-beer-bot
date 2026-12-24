@@ -1,4 +1,4 @@
-import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, stripBreweryNoiseTypos, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
+import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, stripBreweryNoiseTypos, stripLeadingCategoryDescriptor, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
 
 test('lowercases and strips diacritics', () => {
   expect(normalizeName('Atak Chmielu — Imperial')).toBe('atak chmielu');
@@ -790,5 +790,27 @@ describe('stripBreweryNoiseTypos (#483)', () => {
     '',
   ])('returns null for %s', (input) => {
     expect(stripBreweryNoiseTypos(input)).toBeNull();
+  });
+});
+
+describe('stripLeadingCategoryDescriptor (#731)', () => {
+  test.each([
+    ['Flavoured Beer Cannabis', 'Cannabis'],
+    ['Flavoured Beer Mojito', 'Mojito'],
+    ['Flavoured Beer: Cannabis', 'Cannabis'],
+    ['Flavored Beer - Mojito', 'Mojito'],
+    ['Piwo Aromatyzowane Wi\u015bnia', 'Wi\u015bnia'],
+  ])('strips leading category descriptor from %s -> %s', (input, expected) => {
+    expect(stripLeadingCategoryDescriptor(input)).toBe(expected);
+  });
+
+  test.each([
+    'Flavoured Beer',
+    'Flavoured Beer IPA',
+    'Flavoured Beer 12\u00b0',
+    'Cannabis Flavoured Beer',
+    '',
+  ])('returns null for %s', (input) => {
+    expect(stripLeadingCategoryDescriptor(input)).toBeNull();
   });
 });

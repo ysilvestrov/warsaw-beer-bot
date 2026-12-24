@@ -165,6 +165,8 @@ const ALIAS_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['dobrusska', 'rodinny rampusak'],
   // #977: KAZIEMIERZ Brewery (extra e) -> Browar Kazimierz (Pilsiwko 0%, bid 6213803, alcohol-free).
   ['kaziemierz', 'kazimierz'],
+  // #731: X-mark Flavoured Beer Cannabis (25923) -> United Dutch Breweries X-Mark Cannabis Beer (bid 3397548, 5.0%).
+  ['x mark', 'united dutch breweries'],
 ];
 
 // normForm -> directly-paired forms. Built once at module load.

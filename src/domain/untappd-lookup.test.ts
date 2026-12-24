@@ -6441,3 +6441,178 @@ describe('#843 style-translation rescue', () => {
     expect(sameBidNullDuplicate.kind).toBe('not_found');
   });
 });
+
+describe('#731 leading Flavoured Beer strip & X-mark alias', () => {
+  const cannabisCand: SearchResult = {
+    bid: 3397548,
+    beer_name: 'X-Mark Cannabis Beer',
+    brewery_name: 'United Dutch Breweries',
+    style: 'Spiced / Herbed Beer',
+    abv: 5.0,
+    rating_count: 9786,
+    global_rating: 2.9,
+  };
+  const mojitoCand: SearchResult = {
+    bid: 3397424,
+    beer_name: 'X-Mark Mojito Beer',
+    brewery_name: 'United Dutch Breweries',
+    style: 'Spiced / Herbed Beer',
+    abv: 5.9,
+    rating_count: 2086,
+    global_rating: 2.8,
+  };
+  const agaveCand: SearchResult = {
+    bid: 6786704,
+    beer_name: 'X-mark Agave Flavoured Beer',
+    brewery_name: 'X Marks The Hops',
+    style: 'Flavored Malt Beverage',
+    abv: null,
+    rating_count: 29,
+    global_rating: null,
+  };
+
+  test('rescues X-mark / Flavoured Beer Cannabis (25923) after 0 hits on full query', async () => {
+    const queries: string[] = [];
+    const out = await lookupBeer({
+      brewery: 'X-mark',
+      name: 'Flavoured Beer Cannabis',
+      abv: null,
+      search: fakeSearch((q) => {
+        queries.push(q);
+        return q === 'X-mark Cannabis' ? [cannabisCand] : [];
+      }),
+    });
+    expect(queries).toEqual(['X-mark Flavoured Beer Cannabis', 'X-mark Cannabis']);
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 3397548 } });
+  });
+
+  test('chains #353 CAN strip then leading Flavoured Beer strip for Mojito CAN (25922) once', async () => {
+    const queries: string[] = [];
+    const out = await lookupBeer({
+      brewery: 'X-mark',
+      name: 'Flavoured Beer Mojito CAN',
+      abv: null,
+      search: fakeSearch((q) => {
+        queries.push(q);
+        return q === 'X-mark Mojito' ? [mojitoCand] : [];
+      }),
+    });
+    expect(queries).toEqual([
+      'X-mark Flavoured Beer Mojito CAN',
+      'X-mark Flavoured Beer Mojito',
+      'X-mark Mojito',
+    ]);
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 3397424 } });
+  });
+
+  test('fires the stripped leading query once when all searches return empty', async () => {
+    const queries: string[] = [];
+    const out = await lookupBeer({
+      brewery: 'X-mark',
+      name: 'Flavoured Beer Nonexistent CAN',
+      abv: null,
+      search: fakeSearch((q) => {
+        queries.push(q);
+        return [];
+      }),
+    });
+    expect(out.kind).toBe('not_found');
+    expect(queries).toEqual([
+      'X-mark Flavoured Beer Nonexistent CAN',
+      'X-mark Flavoured Beer Nonexistent',
+      'X-mark Nonexistent',
+    ]);
+  });
+
+  test('keeps 25924 (Flavoured Beer Agave CAN) on #353 without stripping leading descriptor', async () => {
+    const queries: string[] = [];
+    const out = await lookupBeer({
+      brewery: 'X-mark',
+      name: 'Flavoured Beer Agave CAN',
+      abv: 0.0,
+      search: fakeSearch((q) => {
+        queries.push(q);
+        return q === 'X-mark Flavoured Beer Agave' ? [agaveCand] : [];
+      }),
+    });
+    expect(queries).toEqual([
+      'X-mark Flavoured Beer Agave CAN',
+      'X-mark Flavoured Beer Agave',
+    ]);
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 6786704 } });
+  });
+
+  test('does not set noiseTypoRetried when retrying leading descriptor (allows null candidate ABV)', async () => {
+    const out = await lookupBeer({
+      brewery: 'X-mark',
+      name: 'Flavoured Beer Cannabis',
+      abv: 5.0,
+      search: fakeSearch((q) =>
+        q === 'X-mark Cannabis' ? [{ ...cannabisCand, abv: null }] : [],
+      ),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 3397548 } });
+  });
+
+  test('does not run leading retry if #353 already returned rejected candidates', async () => {
+    const queries: string[] = [];
+    const wrongBrewery: SearchResult = {
+      bid: 999001,
+      beer_name: 'Flavoured Beer Cannabis',
+      brewery_name: 'Unrelated Brewery',
+      style: 'Lager',
+      abv: 5.0,
+      rating_count: 10,
+      global_rating: 3.0,
+    };
+    const out = await lookupBeer({
+      brewery: 'X-mark',
+      name: 'Flavoured Beer Cannabis CAN',
+      abv: null,
+      search: fakeSearch((q) => {
+        queries.push(q);
+        if (q === 'X-mark Flavoured Beer Cannabis') return [wrongBrewery];
+        if (q === 'X-mark Cannabis') return [cannabisCand];
+        return [];
+      }),
+    });
+    expect(queries).toEqual([
+      'X-mark Flavoured Beer Cannabis CAN',
+      'X-mark Flavoured Beer Cannabis',
+    ]);
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('enforces alcohol-class and ABV tolerance guards on leading descriptor retry', async () => {
+    const nonAlcoVsAlco = await lookupBeer({
+      brewery: 'X-mark',
+      name: 'Flavoured Beer Cannabis',
+      abv: 0.0,
+      search: fakeSearch((q) => (q === 'X-mark Cannabis' ? [cannabisCand] : [])),
+    });
+    expect(nonAlcoVsAlco.kind).toBe('not_found');
+
+    const abvMismatch = await lookupBeer({
+      brewery: 'X-mark',
+      name: 'Flavoured Beer Cannabis',
+      abv: 8.0,
+      search: fakeSearch((q) => (q === 'X-mark Cannabis' ? [cannabisCand] : [])),
+    });
+    expect(abvMismatch.kind).toBe('not_found');
+  });
+
+  test('refuses bare style word after leading prefix without extra search', async () => {
+    const queries: string[] = [];
+    const out = await lookupBeer({
+      brewery: 'X-mark',
+      name: 'Flavoured Beer IPA',
+      abv: null,
+      search: fakeSearch((q) => {
+        queries.push(q);
+        return [];
+      }),
+    });
+    expect(queries).toEqual(['X-mark Flavoured Beer IPA', 'X-mark Flavoured Beer']);
+    expect(out.kind).toBe('not_found');
+  });
+});

@@ -15,6 +15,8 @@ const KNOWN_HUBS = new Set([
   'maryensztadt',
   'bergquell lobau',
   'rodinny rampusak',
+  'x mark',
+  'united dutch breweries',
 ]);
 
 // KNOWN_HUBS is the single exemption authority for all three batch blocks below —
@@ -518,5 +520,24 @@ describe('Brewery typo Kaziemierz (#977)', () => {
   test('normalizes raw labels to alias keys (#977)', () => {
     expect(normalizeBrewery('KAZIEMIERZ Brewery')).toBe('kaziemierz');
     expect(normalizeBrewery('Browar Kazimierz')).toBe('kazimierz');
+  });
+});
+
+describe('X-mark <-> United Dutch Breweries hub pair (#731)', () => {
+  test('resolves x mark <-> united dutch breweries symmetrically', () => {
+    expect(aliasNeighbors('x mark')).toContain('united dutch breweries');
+    expect(aliasNeighbors('united dutch breweries')).toContain('x mark');
+  });
+
+  test('x mark and united dutch breweries are hubs over their exact curated spokes', () => {
+    expect(aliasNeighbors('x mark').sort()).toEqual(['united dutch breweries', 'x marks the hops']);
+    expect(aliasNeighbors('united dutch breweries').sort()).toEqual(['trio stout', 'x mark']);
+  });
+
+  test('spokes do not leak across hubs (non-transitive)', () => {
+    expect(aliasNeighbors('trio stout')).toEqual(['united dutch breweries']);
+    expect(aliasNeighbors('x marks the hops')).toEqual(['x mark']);
+    expect(aliasNeighbors('trio stout')).not.toContain('x mark');
+    expect(aliasNeighbors('x marks the hops')).not.toContain('united dutch breweries');
   });
 });
