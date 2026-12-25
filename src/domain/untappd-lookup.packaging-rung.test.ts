@@ -133,6 +133,15 @@ describe('#862 packaging-only rung before the full #353 cut', () => {
     expect(out.kind).toBe('not_found');
   });
 
+  test('rung A is skipped when it would send the same query as rung B (brewery token repeated)', async () => {
+    const { search, queries } = recordingSearch({});
+
+    const out = await lookupBeer({ brewery: 'Northstar Lager', name: 'Mosaic Lager CAN', search });
+
+    expect(queries).toEqual(['Northstar Lager Mosaic Lager CAN', 'Northstar Lager Mosaic']);
+    expect(out.kind).toBe('not_found');
+  });
+
   test('a first query with any candidate, even a rejected one, starts no packaging retry', async () => {
     const { search, queries } = recordingSearch({
       'Corsendonk AGNUS TRIPEL TUBA': [OTHER_BREWERY],
