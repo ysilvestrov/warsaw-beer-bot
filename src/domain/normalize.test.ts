@@ -1,4 +1,4 @@
-import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, stripBreweryNoiseTypos, stripLeadingCategoryDescriptor, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
+import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripBreweryNoiseTypos, stripLeadingCategoryDescriptor, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
 
 test('lowercases and strips diacritics', () => {
   expect(normalizeName('Atak Chmielu — Imperial')).toBe('atak chmielu');
@@ -647,6 +647,34 @@ describe('stripDescriptorAndPackaging (#353)', () => {
   test('returns null when stripping would leave an empty name', () => {
     expect(stripDescriptorAndPackaging('IPA')).toBeNull();
     expect(stripDescriptorAndPackaging('CAN')).toBeNull();
+  });
+});
+
+describe('#862 packaging tokens tuba and keg <letter>', () => {
+  test('stripTrailingPackaging cuts only the trailing packaging series and the dash before it', () => {
+    expect(stripTrailingPackaging('AGNUS TRIPEL TUBA')).toBe('AGNUS TRIPEL');
+    expect(stripTrailingPackaging('Pie Eating Contest - keg K 20l')).toBe('Pie Eating Contest');
+    expect(stripTrailingPackaging('Mosaic keg K')).toBe('Mosaic');
+    expect(stripTrailingPackaging('Mosaic keg 20l')).toBe('Mosaic');
+    expect(stripTrailingPackaging('Oranjeboom Lager CAN')).toBe('Oranjeboom Lager');
+  });
+
+  test('stripTrailingPackaging returns null when nothing is cut or nothing would be left', () => {
+    expect(stripTrailingPackaging('Tuba')).toBeNull();
+    expect(stripTrailingPackaging('Smoked Tuba Stout')).toBeNull();
+    expect(stripTrailingPackaging('Atak Chmielu')).toBeNull();
+    expect(stripTrailingPackaging('')).toBeNull();
+  });
+
+  test('stripDescriptorAndPackaging uses the same dictionary in both packaging passes', () => {
+    expect(stripDescriptorAndPackaging('AGNUS TRIPEL TUBA')).toBe('AGNUS');
+    expect(stripDescriptorAndPackaging('Pie Eating Contest - keg K 20l')).toBe('Pie Eating Contest');
+    expect(stripDescriptorAndPackaging('Mosaic keg K')).toBe('Mosaic');
+    expect(stripDescriptorAndPackaging('Mosaic keg 20l')).toBe('Mosaic');
+    expect(stripDescriptorAndPackaging('Tuba')).toBeNull();
+    // Side effect named in the spec: the second packaging pass now cuts a whole name word.
+    expect(stripDescriptorAndPackaging('Smoked Tuba Stout')).toBe('Smoked');
+    expect(stripDescriptorAndPackaging('Unity X KEG X Till English Porter')).toBe('Unity X KEG X Till English');
   });
 });
 

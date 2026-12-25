@@ -476,7 +476,32 @@ export function searchQueryLadder(brewery: string, name: string): string[] {
   return narrow === wide ? [narrow] : [narrow, wide];
 }
 
-const PACKAGING_PATTERN = /\b(?:can|cans|bottle|bottles|pack|\d+-?pack|keg|\d+(?:[.,]\d+)?\s*(?:ml|cl|l))\b/gi;
+// #862: `tuba` (gift tube) and `keg <letter>` (the keg-type marker in `keg K 20l`) are curated
+// entries, each proven by a live probe; `keg\s+[a-z]` stands before bare `keg` so the letter goes too.
+const PACKAGING_PATTERN = /\b(?:can|cans|bottle|bottles|pack|\d+-?pack|tuba|keg\s+[a-z]|keg|\d+(?:[.,]\d+)?\s*(?:ml|cl|l))\b/gi;
+
+const TRAILING_PACKAGING_SERIES = new RegExp('(?:\\s+' + PACKAGING_PATTERN.source + ')+\\s*$', 'iu');
+
+function stripTrailingPackagingSeries(name: string): string {
+  let out = name;
+  let prev = '';
+  while (prev !== out) {
+    prev = out;
+    out = out.replace(TRAILING_PACKAGING_SERIES, '').trim();
+  }
+  return out;
+}
+
+const TRAILING_SEPARATORS = /[\s\-–—:,]+$/;
+
+// #862: rung A of the #353 retry — the trailing packaging series only, without the style
+// descriptor cut that rung B (`stripDescriptorAndPackaging`) makes. Null when nothing is cut
+// or nothing would be left.
+export function stripTrailingPackaging(rawName: string): string | null {
+  const originalClean = stripSearchNoise(rawName);
+  const name = stripTrailingPackagingSeries(originalClean).replace(TRAILING_SEPARATORS, '').trim();
+  return name.length > 0 && name !== originalClean ? name : null;
+}
 
 const STYLE_DESCRIPTOR_PATTERN = new RegExp(
   '^(.+?)\\s+(?:' +
@@ -497,22 +522,13 @@ const STYLE_DESCRIPTOR_PATTERN = new RegExp(
 // #353: Strip trailing generic style descriptors and packaging/format tokens
 // when an Algolia query returns 0 candidates due to token over-constraint.
 export function stripDescriptorAndPackaging(rawName: string): string | null {
-  let name = stripSearchNoise(rawName);
-  let prev = '';
-  while (prev !== name) {
-    prev = name;
-    name = name.replace(new RegExp('(?:\\s+' + PACKAGING_PATTERN.source + ')+\\s*$', 'iu'), '').trim();
-  }
+  let name = stripTrailingPackagingSeries(stripSearchNoise(rawName));
   const styleMatch = STYLE_DESCRIPTOR_PATTERN.exec(name);
   if (styleMatch) {
     name = styleMatch[1].trim();
   }
-  prev = '';
-  while (prev !== name) {
-    prev = name;
-    name = name.replace(new RegExp('(?:\\s+' + PACKAGING_PATTERN.source + ')+\\s*$', 'iu'), '').trim();
-  }
-  name = name.replace(/[\s\-–—:,]+$/, '').trim();
+  name = stripTrailingPackagingSeries(name);
+  name = name.replace(TRAILING_SEPARATORS, '').trim();
   const originalClean = stripSearchNoise(rawName);
   return name.length > 0 && name !== originalClean ? name : null;
 }

@@ -13,7 +13,7 @@ import {
   stripBreweryFromName,
   leadingRun,
 } from './matcher';
-import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripLeadingCategoryDescriptor, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
+import { baseNormalize, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripLeadingCategoryDescriptor, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
 import { styleNameIdentity, survivingRawNameTokens, qualifiedNameIdentity, styleTranslationGroup } from './style-identity';
 import { extractGrade, isAleStyle, isDark, extraDescriptorCount } from './czech-grade';
 import {
@@ -1917,10 +1917,23 @@ export async function lookupBeer(
 
   // #353 fallback: the search returned zero candidates across every brewery part due to
   // trailing style descriptors or packaging/format tokens over-constraining Algolia's AND-query.
-  // Retry once with descriptors/packaging stripped, protected by alcohol-class and ABV guards.
+  // Retry with descriptors/packaging stripped, protected by alcohol-class and ABV guards.
+  // #862: rung A cuts the trailing packaging only; rung B (the full cut, which also drops a
+  // trailing style word) runs only when rung A got no candidate at all — `AGNUS TRIPEL TUBA`
+  // cut to `AGNUS` matches a different beer (`Corsendonk Agnus 2010`). Rung A is skipped when
+  // it equals rung B.
   let strippedDescriptorName: string | null = null;
   if (!hasExplicitSeriesMarker && !descriptorRetried && nothingFound()) {
+    const packagingOnly = stripTrailingPackaging(name);
     const stripped = stripDescriptorAndPackaging(name);
+    if (packagingOnly && packagingOnly !== stripped) {
+      const retry = await runGuardedNameRetry(packagingOnly, false);
+      if (retry.terminal) return retry.outcome;
+      if (retry.outcome.candidates.length > 0) {
+        return breweryNoiseTypoRescue(retry.outcome.searchUrls, retry.outcome.candidates);
+      }
+      triedUrls.push(...retry.outcome.searchUrls);
+    }
     if (stripped) {
       strippedDescriptorName = stripped;
       const retry = await runGuardedNameRetry(stripped, false);
