@@ -32,6 +32,19 @@ const OTHER_BREWERY: SearchResult = {
   global_rating: 3.5,
 };
 
+// #862 round 2: a beer listed under another brewery whose only evidence is the complete
+// alternative label `Northstar Lager Mosaic Lager`. `Mosaic Lager CAN` cut to `Mosaic Lager`
+// (rung A) and to `Mosaic` (rung B) sends the same query; only rung A's name carries that label.
+const COLLAB_MOSAIC_LAGER: SearchResult = {
+  bid: 880003,
+  beer_name: 'Mosaic Lager',
+  brewery_name: 'Other Side Brewing',
+  style: 'Lager - Pale',
+  abv: 5,
+  global_rating: 3.5,
+  alias_alt: ['Northstar Lager Mosaic Lager'],
+};
+
 const PIE_EATING_CONTEST: SearchResult = {
   bid: 5599633,
   beer_name: 'Pie Eating Contest',
@@ -133,13 +146,25 @@ describe('#862 packaging-only rung before the full #353 cut', () => {
     expect(out.kind).toBe('not_found');
   });
 
-  test('rung A is skipped when it would send the same query as rung B (brewery token repeated)', async () => {
+  test('rung B does not repeat rung A\'s query when both send the same one (brewery token repeated)', async () => {
     const { search, queries } = recordingSearch({});
 
     const out = await lookupBeer({ brewery: 'Northstar Lager', name: 'Mosaic Lager CAN', search });
 
     expect(queries).toEqual(['Northstar Lager Mosaic Lager CAN', 'Northstar Lager Mosaic']);
     expect(out.kind).toBe('not_found');
+  });
+
+  test('with the same query on both rungs, rung A judges the hits against its longer name', async () => {
+    const { search, queries } = recordingSearch({
+      'Northstar Lager Mosaic': [COLLAB_MOSAIC_LAGER],
+    });
+
+    const out = await lookupBeer({ brewery: 'Northstar Lager', name: 'Mosaic Lager CAN', search });
+
+    expect(queries).toEqual(['Northstar Lager Mosaic Lager CAN', 'Northstar Lager Mosaic']);
+    assert(out.kind === 'matched');
+    expect(out.result.bid).toBe(880003);
   });
 
   test('a first query with any candidate, even a rejected one, starts no packaging retry', async () => {

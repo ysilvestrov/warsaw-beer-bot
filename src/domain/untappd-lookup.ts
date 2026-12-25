@@ -1921,28 +1921,30 @@ export async function lookupBeer(
   // #862: rung A cuts the trailing packaging only; rung B (the full cut, which also drops a
   // trailing style word) runs only when rung A got no candidate at all — `AGNUS TRIPEL TUBA`
   // cut to `AGNUS` matches a different beer (`Corsendonk Agnus 2010`). Rung A is skipped when
-  // it equals rung B, or when both rungs would send the same search queries (query building
-  // drops a trailing word that repeats a brewery token: `Northstar Lager` / `Mosaic Lager CAN`).
+  // it equals rung B. When both rungs would send the same search queries (query building drops a
+  // trailing word that repeats a brewery token: `Northstar Lager` / `Mosaic Lager CAN`), rung A
+  // still runs — its longer name is what the matcher judges against — and rung B does not repeat
+  // the searches that just returned nothing.
   let strippedDescriptorName: string | null = null;
   if (!hasExplicitSeriesMarker && !descriptorRetried && nothingFound()) {
     const packagingOnly = stripTrailingPackaging(name);
     const stripped = stripDescriptorAndPackaging(name);
     const rungQueries = (rungName: string): string =>
       parts.flatMap((part) => searchQueryLadder(part, rungName)).join('\n');
-    if (
-      packagingOnly &&
-      packagingOnly !== stripped &&
-      (stripped === null || rungQueries(packagingOnly) !== rungQueries(stripped))
-    ) {
+    let rungBRepeatsRungA = false;
+    if (packagingOnly && packagingOnly !== stripped) {
       const retry = await runGuardedNameRetry(packagingOnly, false);
       if (retry.terminal) return retry.outcome;
       if (retry.outcome.candidates.length > 0) {
         return breweryNoiseTypoRescue(retry.outcome.searchUrls, retry.outcome.candidates);
       }
       triedUrls.push(...retry.outcome.searchUrls);
+      rungBRepeatsRungA = stripped !== null && rungQueries(packagingOnly) === rungQueries(stripped);
     }
     if (stripped) {
       strippedDescriptorName = stripped;
+    }
+    if (stripped && !rungBRepeatsRungA) {
       const retry = await runGuardedNameRetry(stripped, false);
       if (retry.terminal) return retry.outcome;
       if (retry.outcome.candidates.length > 0) {
