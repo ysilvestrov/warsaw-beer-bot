@@ -676,6 +676,11 @@ describe('#862 packaging tokens tuba and keg <letter>', () => {
     expect(stripDescriptorAndPackaging('Smoked Tuba Stout')).toBe('Smoked');
     expect(stripDescriptorAndPackaging('Unity X KEG X Till English Porter')).toBe('Unity X KEG X Till English');
   });
+
+  test('the #731 leading-descriptor check keeps the pre-#862 packaging list', () => {
+    expect(stripLeadingCategoryDescriptor('Flavoured Beer Tuba')).toBe('Tuba');
+    expect(stripLeadingCategoryDescriptor('Flavoured Beer Keg K')).toBe('Keg K');
+  });
 });
 
 

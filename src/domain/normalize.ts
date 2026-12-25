@@ -476,9 +476,12 @@ export function searchQueryLadder(brewery: string, name: string): string[] {
   return narrow === wide ? [narrow] : [narrow, wide];
 }
 
-// #862: `tuba` (gift tube) and `keg <letter>` (the keg-type marker in `keg K 20l`) are curated
-// entries, each proven by a live probe; `keg\s+[a-z]` stands before bare `keg` so the letter goes too.
+// Packaging tokens of the #353 retry. #862: `tuba` (gift tube) and `keg <letter>` (the keg-type
+// marker in `keg K 20l`) are curated entries, each proven by a live probe; `keg\s+[a-z]` stands
+// before bare `keg` so the letter goes too. The #731 leading-descriptor check keeps the
+// pre-#862 list (`LEADING_DESCRIPTOR_PACKAGING_PATTERN`): the #862 spec changes only #353.
 const PACKAGING_PATTERN = /\b(?:can|cans|bottle|bottles|pack|\d+-?pack|tuba|keg\s+[a-z]|keg|\d+(?:[.,]\d+)?\s*(?:ml|cl|l))\b/gi;
+const LEADING_DESCRIPTOR_PACKAGING_PATTERN = /\b(?:can|cans|bottle|bottles|pack|\d+-?pack|keg|\d+(?:[.,]\d+)?\s*(?:ml|cl|l))\b/gi;
 
 const TRAILING_PACKAGING_SERIES = new RegExp('(?:\\s+' + PACKAGING_PATTERN.source + ')+\\s*$', 'iu');
 
@@ -543,6 +546,6 @@ export function stripLeadingCategoryDescriptor(rawName: string): string | null {
   if (!match) return null;
   const rest = match[1].trim();
   if (rest.length === 0 || rest === clean || normalizeName(rest) === '') return null;
-  const withoutPackaging = rest.replace(PACKAGING_PATTERN, '').trim();
+  const withoutPackaging = rest.replace(LEADING_DESCRIPTOR_PACKAGING_PATTERN, '').trim();
   return normalizeName(withoutPackaging) !== '' ? rest : null;
 }
