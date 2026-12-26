@@ -14,7 +14,8 @@ const read = (routes: Record<string, unknown>) => readFactoryActivity({
 });
 
 test('counts issues over pages without pull requests and repeats; the last label event is the wait', async () => {
-  const first = Array.from({ length: 100 }, (_, i) => issue(i + 1, i === 4 ? waiting : {}));
+  const first = Array.from({ length: 100 }, (_, i) => issue(i + 1));
+  first[4] = issue(5, waiting);
   expect(await read({
     [list(1)]: first,
     [list(2)]: [issue(100), issue(101), issue(102, { ...waiting, pull_request: { url: 'u' } })],
