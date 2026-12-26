@@ -1198,7 +1198,8 @@ test.each([
   '| один рядок, охоплення 0, запит застарілих знімків більше 0 | так само: чи пиво зникло, невідомо |',
   '| один рядок, охоплення 0, запит застарілих знімків 0 | issue **не** заводиш: «Куди» = «відкласти»',
   'Немає в коментарі чи хоч щось інше — діагноз про інший вхід, зупинки немає',
-  'вхід <beerId>: <броварня> / <назва> / <ABV або —>',
+  'вхід <beerId>: <16 символів відбитка>',
+  'Цей прогін ще не брав зліпка — візьми його зараз (розділ 4, крок 1); файл попереднього прогону не годиться',
   'Рядок «Документ» обов\'язковий у **кожному** PR, який додає чи міняє файл у `docs/superpowers/specs/`',
   'Документ: [<шлях>](https://github.com/ysilvestrov/warsaw-beer-bot/blob/<гілка>/<шлях>)',
   'рядок «Документ» (нижче) на кожну спеку',
@@ -1244,6 +1245,21 @@ test('the stale-tap query counts pubs whose last snapshot, older than three days
   const answers = [ask(silent), ask(fresh), ask(gone)];
   db.close();
   expect(answers).toEqual([1, 0, 0]);
+});
+
+test('the input print changes with the brewery, the name and the strength, also between A/B and A B', () => {
+  const sql = /"(SELECT json_array\(ef\.brewery[^"]+<beerId>)"/.exec(instruction)![1];
+  const db = openDb(':memory:');
+  migrate(db);
+  const add = (brewery: string, name: string, abv: number | null) => {
+    const id = seedBeer(db, { untappd_id: null, name, brewery, style: null, abv, rating_global: null, normalized_name: name, normalized_brewery: brewery });
+    db.prepare(`INSERT INTO enrich_failures (beer_id, brewery, name, search_url, source_url, outcome, candidates_count, candidates_summary, fail_count, last_at)
+      VALUES (?, ?, ?, '', '', 'not_found', 0, '', 1, '2026-12-01T00:00:00Z')`).run(id, brewery, name);
+    return db.prepare(sql.replace('<beerId>', String(id))).pluck().get();
+  };
+  const inputs = [add('B', 'A/B', 5), add('B', 'A B', 5), add('B', 'A|B', null), add('C', 'A/B', 5.5)];
+  db.close();
+  expect(inputs).toEqual(['["B","A/B",5.0]', '["B","A B",5.0]', '["B","A|B",null]', '["C","A/B",5.5]']);
 });
 
 test('the project rules carry the document line and the exception for the cloud reviewer', () => {
