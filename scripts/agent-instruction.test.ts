@@ -1159,3 +1159,72 @@ test.each([
   const r = spawnSync('jq', ['-e', '--arg', 't', '2026-12-26T10:05:00Z', snapshotWaitJq], { input: JSON.stringify(report), encoding: 'utf8' });
   expect(r.status).toBe(code);
 });
+
+// Spec 2026-12-26-agent-work-policy-design.md: split work first, no issue for one dead row, an older
+// model for specs, the document line.
+test('the fix reviewer and the spec reviewer are two rows of the limits table', () => {
+  expect([secondCell('модель рецензента фіксу').startsWith('інша модель Claude, ніж твоя. Для сесії Opus — `sonnet`'), secondCell('модель рецензента спеки')])
+    .toEqual([true, 'старша за твою: для `sonnet` — `opus`, для `opus` — `fable`; для `fable` — `opus` (старшої немає)']);
+});
+
+test.each([
+  'усередині — дочірнє issue перед рештою; далі `effort/S`, `effort/M`, `effort/L`, без мітки effort — останнім; далі менший номер issue',
+  'дає рівно один рядок, а запит охоплення розділу 10б, крок 2, для нього — `0`, пропускаєш мовчки',
+  '| охоплення більше 0 або рядків ≥ 2 | дочірнє issue й перемап (далі цей крок) |',
+  '| один рядок, охоплення 0, запит застарілих знімків більше 0 | так само: чи пиво зникло, невідомо |',
+  '| один рядок, охоплення 0, запит застарілих знімків 0 | issue **не** заводиш: «Куди» = «відкласти»',
+  'Рядок «Документ» обов\'язковий у **кожному** PR, який додає чи міняє файл у `docs/superpowers/specs/`',
+  'Документ: [<шлях>](https://github.com/ysilvestrov/warsaw-beer-bot/blob/<гілка>/<шлях>)',
+  'рядок «Документ» (нижче) на кожну спеку',
+  'Старша модель недоступна: <перший рядок помилки або назва моделі>',
+])('the work policy says: %s', (sentence) => {
+  expect(flat).toContain(sentence);
+});
+
+const issueListJq = /issues\?state=open&labels=orphan-triage&per_page=100" \\\n {2}\| jq '([^']+)'/.exec(instruction)![1];
+
+test('the issue list gives the author, the app and the first line of the body, and drops pull requests', () => {
+  const page = [
+    { number: 1128, labels: [{ name: 'Severity-4' }], assignees: [], user: { login: 'ysilvestrov' }, author_association: 'OWNER', performed_via_github_app: { slug: 'claude' }, body: 'triage-fixer: створено з #370\r\nдалі' },
+    { number: 1129, labels: [], assignees: [], user: { login: 'x' }, author_association: 'NONE', performed_via_github_app: null, body: null },
+    { number: 1130, labels: [], assignees: [], user: { login: 'x' }, author_association: 'NONE', body: '', pull_request: {} },
+  ];
+  const r = spawnSync('jq', ['-c', issueListJq], { input: JSON.stringify(page), encoding: 'utf8' });
+  expect(r.stdout.trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+    { number: 1128, labels: ['Severity-4'], assignees: [], author: 'ysilvestrov', association: 'OWNER', app: 'claude', first: 'triage-fixer: створено з #370' },
+    { number: 1129, labels: [], assignees: [], author: 'x', association: 'NONE', app: null, first: '' },
+  ]);
+});
+
+test('the stale-tap query counts pubs whose last snapshot, older than three days, still has the beer', () => {
+  const staleSql = /"(WITH stale AS [^"]+<id>)"/.exec(instruction)![1];
+  const db = openDb(':memory:');
+  migrate(db);
+  const beer = (name: string) => {
+    const id = seedBeer(db, { untappd_id: null, name, brewery: 'B', style: null, abv: 5, rating_global: null, normalized_name: name, normalized_brewery: 'b' });
+    upsertMatch(db, name, 'B', id, 1);
+    return id;
+  };
+  const [silent, fresh, gone] = [beer('silent'), beer('fresh'), beer('gone')];
+  const snapshot = (pub: string, ageDays: number, taps: string[]) => {
+    db.prepare('INSERT OR IGNORE INTO pubs (slug, name, city) VALUES (?, ?, ?)').run(pub, pub, 'warszawa');
+    const at = new Date(Date.now() - ageDays * 86_400_000).toISOString();
+    const id = db.prepare('INSERT INTO tap_snapshots (pub_id, snapshot_at) SELECT id, ? FROM pubs WHERE slug = ?').run(at, pub).lastInsertRowid;
+    taps.forEach((name, i) => db.prepare('INSERT INTO taps (snapshot_id, tap_number, beer_ref, brewery_ref) VALUES (?, ?, ?, ?)').run(id, i + 1, name, 'B'));
+  };
+  snapshot('quiet', 9, ['gone']);
+  snapshot('quiet', 5, ['silent']);
+  snapshot('live', 1, ['fresh']);
+  const ask = (id: number) => db.prepare(staleSql.replace('<id>', String(id))).pluck().get();
+  const answers = [ask(silent), ask(fresh), ask(gone)];
+  db.close();
+  expect(answers).toEqual([1, 0, 0]);
+});
+
+test('the project rules carry the document line and the exception for the cloud reviewer', () => {
+  const rules = readFileSync(path.join(root, 'CLAUDE.md'), 'utf8');
+  expect([
+    rules.includes('`Документ: [<шлях>](https://github.com/ysilvestrov/warsaw-beer-bot/blob/<гілка>/<шлях>)`'),
+    rules.includes('його спеки читає старша модель Claude (`docs/agent/triage-fixer.md`, розділ 8), доки detent не вміє'),
+  ]).toEqual([true, true]);
+});
