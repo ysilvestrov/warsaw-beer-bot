@@ -1193,6 +1193,9 @@ export const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
         INSERT INTO orphan_exits (beer_id, issue_number, exited_at)
         VALUES (OLD.beer_id, OLD.issue_number, strftime('%Y-%m-%dT%H:%M:%fZ','now'));
       END;
+      -- When the record began: a window that starts earlier has no number (storage/orphan_exits.ts).
+      INSERT OR IGNORE INTO job_state (key, value)
+      VALUES ('orphan_exits_since', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
     `,
   },
 ];

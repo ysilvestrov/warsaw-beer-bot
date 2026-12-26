@@ -1,12 +1,16 @@
 import { openDb } from './db';
 import { recordEnrichFailure } from './enrich_failures';
-import { countLinkedExits, dropExitsOf, pruneOrphanExits } from './orphan_exits';
+import { getJobState, setJobState } from './job_state';
+import { countLinkedExits, dropExitsOf, EXITS_SINCE_KEY, pruneOrphanExits } from './orphan_exits';
 import { migrate } from './schema';
 import { seedBeer } from './seed-beer.testing';
+
+const LONG_AGO = '2000-01-01T00:00:00.000Z';
 
 function fresh() {
   const db = openDb(':memory:');
   migrate(db);
+  setJobState(db, EXITS_SINCE_KEY, LONG_AGO);
   return db;
 }
 
@@ -23,7 +27,6 @@ function orphan(db: ReturnType<typeof fresh>, name: string, issue: number | null
   return id;
 }
 const exits = (db: ReturnType<typeof fresh>) => db.prepare('SELECT beer_id, issue_number FROM orphan_exits ORDER BY beer_id').all();
-const LONG_AGO = '2000-01-01T00:00:00.000Z';
 
 test('migration v54 records its version', () => {
   expect(fresh().prepare('SELECT version FROM schema_version WHERE version = 54').get()).toEqual({ version: 54 });
@@ -52,6 +55,21 @@ test('linked: a beer with a link or merged away, once each; a beer still without
   expect(countLinkedExits(db, LONG_AGO)).toBe(2);
   dropExitsOf(db, merged);
   expect(countLinkedExits(db, LONG_AGO)).toBe(1);
+});
+
+test('a window that began before the record has no number; neither has any without the mark', () => {
+  const db = fresh();
+  setJobState(db, EXITS_SINCE_KEY, '2026-12-26T10:40:00.000Z');
+  expect(['2026-12-26T10:39:59.999Z', '2026-12-26T10:40:00.000Z'].map((since) => countLinkedExits(db, since))).toEqual([null, 0]);
+  db.prepare('DELETE FROM job_state WHERE key = ?').run(EXITS_SINCE_KEY);
+  expect(countLinkedExits(db, '2026-12-26T10:40:00.000Z')).toBeNull();
+});
+
+test('running the migration again keeps the moment the record began', () => {
+  const db = fresh();
+  db.prepare('DELETE FROM schema_version WHERE version = 54').run();
+  migrate(db);
+  expect(getJobState(db, EXITS_SINCE_KEY)).toBe(LONG_AGO);
 });
 
 test('the window starts at its moment, and pruning deletes strictly older exits', () => {
