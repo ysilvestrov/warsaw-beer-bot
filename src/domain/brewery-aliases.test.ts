@@ -541,3 +541,15 @@ describe('X-mark <-> United Dutch Breweries hub pair (#731)', () => {
     expect(aliasNeighbors('x marks the hops')).not.toContain('united dutch breweries');
   });
 });
+
+describe('Kapittel <-> Leroy Breweries brand alias (#1097)', () => {
+  test('resolves kapittel <-> leroy breweries symmetrically and 1:1', () => {
+    expect(aliasNeighbors('kapittel')).toEqual(['leroy breweries']);
+    expect(aliasNeighbors('leroy breweries')).toEqual(['kapittel']);
+  });
+
+  test('normalizes raw labels to alias keys (#1097)', () => {
+    expect(normalizeBrewery('Kapittel')).toBe('kapittel');
+    expect(normalizeBrewery('Leroy Breweries')).toBe('leroy breweries');
+  });
+});
