@@ -2287,6 +2287,9 @@ EOF
      «Куди» = «відкласти» — зупинка «дефекту в коді не знайдено» (розділ 9), де на кожен рядок «відкласти» замість
      кандидата стоїть «дефект справжній; пива немає ні на свіжих кранах, ні в крамницях за 14 днів». Без неї
      пункт 4 узяв би issue знову й чинив би мертвий рядок. Відповідь на такі рядки — у тижневому пакеті рішень.
+     Коментар розподілу міг постаріти, тож перед зупинкою виконай для кожного рядка «відкласти» обидва запити кроку 2
+     розділу 10б на зліпку цього прогону. Хоч один дав більше 0 — пиво повернулося, зупинки немає: issue живе далі
+     своїм життям, як у наступному пункті.
    - `rows` непорожній, а умова не виконалась, або `ready: false` з іншими рядками — більше нічого: issue живе
      далі своїм життям (фікс, декомпозиція — звичайні пункти розділу 3).
    - остаточний код 1 чи 11 — коментар «data-agent недоступний»; крок 7 не виконано, `Стан`
@@ -2487,7 +2490,7 @@ EOF
    (`docs/issue-severity.md`, на зліпку): воно вирішує, чи заводити issue, і його severity:
 
    ```bash
-   sqlite3 -readonly /tmp/wbb-agent/snapshot.db "WITH latest AS (SELECT pub_id, MAX(snapshot_at) AS s FROM tap_snapshots GROUP BY pub_id HAVING MAX(snapshot_at) >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-3 days')), live AS (SELECT DISTINCT ml.untappd_beer_id AS beer_id FROM taps t JOIN tap_snapshots ts ON ts.id = t.snapshot_id JOIN latest l ON l.pub_id = ts.pub_id AND l.s = ts.snapshot_at JOIN match_links ml ON ml.ontap_ref = t.beer_ref) SELECT IFNULL(SUM(ef.beer_id IN (SELECT beer_id FROM live)), 0) + IFNULL(SUM(ef.source_url <> '' AND ef.last_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-14 days')), 0) FROM enrich_failures ef WHERE ef.beer_id IN (<ids>)"
+   sqlite3 -readonly /tmp/wbb-agent/snapshot.db "WITH latest AS (SELECT pub_id, MAX(snapshot_at) AS s FROM tap_snapshots GROUP BY pub_id HAVING MAX(snapshot_at) >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-3 days')), live AS (SELECT DISTINCT ml.untappd_beer_id AS beer_id FROM taps t JOIN tap_snapshots ts ON ts.id = t.snapshot_id JOIN latest l ON l.pub_id = ts.pub_id AND l.s = ts.snapshot_at JOIN match_links ml ON ml.ontap_ref = t.beer_ref AND ml.brewery_ref = coalesce(t.brewery_ref, '')) SELECT IFNULL(SUM(ef.beer_id IN (SELECT beer_id FROM live)), 0) + IFNULL(SUM(ef.source_url <> '' AND ef.last_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-14 days')), 0) FROM enrich_failures ef WHERE ef.beer_id IN (<ids>)"
    ```
 
    Для групи з **одного** рядка з охопленням `0` — ще й чи стоїть пиво на останньому знімку паба, старшому за

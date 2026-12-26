@@ -914,6 +914,26 @@ test.each([
   expect(value).toBe(count);
 });
 
+test('the coverage SQL does not take another brewery\'s beer of the same name for this one', () => {
+  const w = remapWorld();
+  const pub = upsertPub(w.db, { slug: 'p', name: 'P', address: null, city: 'warszawa', lat: null, lon: null });
+  insertTaps(w.db, createSnapshot(w.db, pub, new Date().toISOString()), [
+    { tap_number: 1, beer_ref: 'LSD', brewery_ref: 'Another Brewery', abv: null, ibu: null, style: null, u_rating: null },
+  ]);
+  upsertMatch(w.db, 'Moczybroda Brewery', 'LSD', w.plain, 1);
+  upsertMatch(w.db, 'Another Brewery', 'LSD', w.marked, 1);
+  const count = (id: number) => w.db.prepare(coverageSql.replace('<ids>', String(id))).pluck().get();
+  const counts = [count(w.plain), count(w.marked)];
+  w.db.close();
+  expect(counts).toEqual([0, 1]);
+});
+
+test('deferred rows are measured again before the stop that takes the issue out of work', () => {
+  const step = instruction.slice(instruction.indexOf('«Куди» = «відкласти» — зупинка'));
+  expect(step.slice(0, step.indexOf('   - `rows` непорожній, а умова'))).toContain(
+    'виконай для кожного рядка «відкласти» обидва запити кроку 2\n     розділу 10б на зліпку цього прогону.');
+});
+
 test('the child issue template puts the agent\'s first line first and the scope block last', () => {
   const template = /\*\*Дочірнє issue\*\* \(тіло[\s\S]*?````markdown\n([\s\S]*?)\n````/.exec(instruction)![1];
   expect(template.split('\n')[0]).toBe('triage-fixer: створено з #<P>');
