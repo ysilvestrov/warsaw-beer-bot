@@ -1,12 +1,13 @@
 import type pino from 'pino';
 import { HARM_SEVERITIES, isOwnersLabel, MANAGED_SEVERITIES, severityFor } from '../domain/orphan-severity';
+import { HttpStatusError } from '../domain/transient-error';
 import type { OpenIssue } from '../domain/triage-analysis';
 import { warsawDateAndHour } from '../domain/warsaw-time';
 import type { GithubIssuesClient } from '../infra/github-issues';
 import type { DB } from '../storage/db';
 import { issueCoverage, orphansByIssue } from '../storage/issue_coverage';
 import { getJobState, setJobState } from '../storage/job_state';
-import { openSeverityMemory, rememberPending, settlePending } from '../storage/severity_memory';
+import { dropPending, openSeverityMemory, rememberPending, settlePending } from '../storage/severity_memory';
 import { TRIAGE_LABEL, TRIAGE_LAST_RUN_KEY } from './orphan-triage';
 
 export const SEVERITY_LAST_RUN_KEY = 'orphan_severity_last_run';
@@ -39,7 +40,13 @@ async function updateIssue(
   if (worn.some((l) => isOwnersLabel(l, events, memory.issues[issue.number], memory.startedAt, owner))) return 'owners';
   if (!worn.includes(wanted)) {
     rememberPending(db, issue.number, wanted, clock(), events);
-    await github.addLabel(issue.number, wanted);
+    try {
+      await github.addLabel(issue.number, wanted);
+    } catch (err) {
+      // A 4xx is a refusal. After a 5xx or a cut connection the label may still have been put.
+      if (err instanceof HttpStatusError && err.status < 500) dropPending(db, issue.number, clock());
+      throw err;
+    }
     settlePending(db, issue.number, await github.listLabelEvents(issue.number), clock());
   }
   for (const other of worn.filter((l) => l !== wanted)) await github.removeLabel(issue.number, other);

@@ -1,6 +1,7 @@
 import pino from 'pino';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { LabelEvent } from '../domain/orphan-severity';
+import { HttpStatusError } from '../domain/transient-error';
 import type { GithubIssuesClient } from '../infra/github-issues';
 import { openDb } from '../storage/db';
 import { recordEnrichFailure, retireEnrichFailure, setEnrichFailureReview } from '../storage/enrich_failures';
@@ -31,6 +32,7 @@ interface FakeIssue { labels: string[]; events: LabelEvent[] }
 class FakeGithub {
   issues = new Map<number, FakeIssue>();
   fail: (op: string, issue: number) => boolean = () => false;
+  error: (op: string) => Error = (op) => new Error(`boom: ${op}`);
   calls: string[] = [];
   private nextId = 1;
 
@@ -54,7 +56,7 @@ class FakeGithub {
 
   private step(op: string, issue: number): void {
     this.calls.push(`${op} ${issue}`);
-    if (this.fail(op, issue)) throw new Error(`boom: ${op}`);
+    if (this.fail(op, issue)) throw this.error(op);
   }
 
   get client(): GithubIssuesClient {
@@ -308,6 +310,19 @@ describe('a run that broke off', () => {
     clock += 60 * MINUTE;
     await run();
     expect(github.labels(ISSUE)).toEqual(['Severity-4']);
+  });
+
+  it.each([[403, ['Severity-3', 'Severity-4']], [502, ['Severity-3']]])('after a %i on adding, the owner\'s own label a minute later ends as %j', async (status, labels) => {
+    let left = 1;
+    github.error = (op) => new HttpStatusError(`boom: ${op}`, status);
+    github.fail = (o) => o === 'add' && left-- > 0;
+    await run();
+    clock += MINUTE;
+    github.put(ISSUE, 'Severity-4');
+    clock += DAY;
+    pour(['Beer']);
+    await run();
+    expect(github.labels(ISSUE)).toEqual(labels);
   });
 
   it('ten failed removals in a row lose nothing', async () => {

@@ -39,6 +39,11 @@ export function rememberPending(db: DB, issue: number, label: string, at: Date, 
   remember(db, issue, at, (m) => ({ ...m, pending: { label, at: at.toISOString(), after } }));
 }
 
+/** For an addition GitHub refused: no event is coming, and the owner's own label must not be taken for one. */
+export function dropPending(db: DB, issue: number, now: Date): void {
+  remember(db, issue, now, ({ events }) => ({ events }));
+}
+
 /** Turns a written intent into the number of the event it produced; nothing found leaves the intent. */
 export function settlePending(db: DB, issue: number, events: LabelEvent[], now: Date): void {
   const event = pendingEvent(events, openSeverityMemory(db, now).issues[issue]);

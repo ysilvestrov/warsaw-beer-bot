@@ -79,15 +79,17 @@ export function createGithubIssuesClient(cfg: {
         number: number; title: string; body: string | null;
         labels: { name: string }[]; created_at: string; pull_request?: unknown;
       };
-      const byNumber = new Map<number, Raw>();
+      let byNumber = new Map<number, Raw>();
       // An issue opened between two requests shifts the pages, and one number comes twice; one closed
       // shifts them the other way, and an open issue is on neither page. So a list of several pages is
-      // read again until a pass brings nothing new.
+      // read again until two passes name the same issues; the answer is the last pass alone, so an issue
+      // closed meanwhile does not stay in it.
       for (let pass = 1; ; pass += 1) {
         const raw = await callAllPages<Raw>(`${base}/issues?state=open&labels=${encodeURIComponent(label)}`);
-        const fresh = raw.filter((r) => !r.pull_request && !byNumber.has(r.number));
-        fresh.forEach((r) => byNumber.set(r.number, r));
-        if (raw.length <= PAGE_SIZE || (pass > 1 && fresh.length === 0)) break;
+        const before = byNumber;
+        byNumber = new Map(raw.filter((r) => !r.pull_request).map((r) => [r.number, r]));
+        const same = byNumber.size === before.size && [...byNumber.keys()].every((n) => before.has(n));
+        if (raw.length < PAGE_SIZE || (pass > 1 && same)) break;
         if (pass === MAX_PASSES) throw new Error(`GitHub: the open "${label}" issues kept changing for ${MAX_PASSES} reads`);
       }
       return [...byNumber.values()].map((r) => ({

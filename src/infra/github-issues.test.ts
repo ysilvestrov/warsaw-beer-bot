@@ -45,14 +45,30 @@ test('listOpenIssues: reads every page, drops pull requests and a number seen tw
   expect(fn.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('page'))).toEqual(['1', '2', '1', '2']);
 });
 
-test('listOpenIssues: an issue the first read lost between pages is found by the next', async () => {
+test('listOpenIssues: an issue lost between pages is found by the next read, the closed one leaves with it', async () => {
   // Number 1 closed after page one, so 101 moved to page one and page two begins at 102.
   const fn = vi.fn()
     .mockResolvedValueOnce(page(hundred(1))).mockResolvedValueOnce(page([raw(102)]))
     .mockResolvedValueOnce(page(hundred(2))).mockResolvedValueOnce(page([raw(102)]))
     .mockResolvedValueOnce(page(hundred(2))).mockResolvedValueOnce(page([raw(102)]));
   const numbers = (await client(fn).listOpenIssues('orphan-triage')).map((i) => i.number);
-  expect(numbers.sort((a, b) => a - b)).toEqual(Array.from({ length: 102 }, (_, i) => i + 1));
+  expect(numbers).toEqual(Array.from({ length: 101 }, (_, i) => i + 2));
+});
+
+test('listOpenIssues: labels and text are those of the last read', async () => {
+  const last = raw(101, { title: 'new', labels: [{ name: 'Severity-3' }] });
+  const fn = vi.fn()
+    .mockResolvedValueOnce(page(hundred(1))).mockResolvedValueOnce(page([raw(101)]))
+    .mockResolvedValueOnce(page(hundred(1))).mockResolvedValueOnce(page([last]));
+  expect((await client(fn).listOpenIssues('orphan-triage'))[100])
+    .toEqual({ number: 101, title: 'new', body: '', labels: ['Severity-3'], createdAt: 'x' });
+});
+
+test('listOpenIssues: a list that changes on every read is an error', async () => {
+  let read = 0;
+  const fn = vi.fn().mockImplementation(async (url: string) => page(url.endsWith('page=1') ? hundred(1) : [raw(200 + ++read)]));
+  await expect(client(fn).listOpenIssues('orphan-triage')).rejects.toThrow('kept changing for 5 reads');
+  expect(read).toBe(5);
 });
 
 test('listLabelEvents: exactly ten full pages are read whole', async () => {
