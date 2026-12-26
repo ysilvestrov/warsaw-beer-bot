@@ -266,8 +266,9 @@ export function hasCurrentRescueProof(db: DB, beerId: number, issueNumber: numbe
 
 // The row's free retry has been granted and not spent yet: unlocked on this issue's proof, no lookup
 // since. hasCurrentRescueProof is false here by design (it gates the grant, so it may not hold twice),
-// yet for the closeout the row is still rescued. rearm_count is the proof's own or one more: the
-// unlock re-arms once, and a repeated positive replay in flight re-reads the current count. An empty
+// yet for the closeout the row is still rescued. A proof applied before the
+// unlock is one re-arm behind (the unlock's own); one applied in flight has read the current count and
+// must match it exactly, or a later explicit re-arm would pass for the unlock's. An empty
 // unrescued_at is required because a newer negative replay beats the older proof. A `blocked` lookup
 // learned nothing and leaves the state as it is.
 export function isRescueInFlight(db: DB, beerId: number, issueNumber: number): boolean {
@@ -279,7 +280,7 @@ export function isRescueInFlight(db: DB, beerId: number, issueNumber: number): b
       AND ef.retired_at IS NULL AND b.untappd_id IS NULL
       AND b.brewery IS ef.rescued_brewery AND b.name IS ef.rescued_name
       AND b.abv IS ef.rescued_abv AND b.untappd_lookup_count = 0
-      AND b.rearm_count - ef.rescued_rearm_count IN (0, 1)
+      AND b.rearm_count = ef.rescued_rearm_count + (ef.rescued_at <= ef.unlocked_at)
       AND NOT EXISTS (SELECT 1 FROM legacy_orphan_dispositions lod
         WHERE lod.beer_id = ef.beer_id AND lod.reopened_at IS NULL)`)
     .get(beerId, issueNumber) !== undefined;

@@ -120,9 +120,10 @@ Spec-review: codex/gpt-6.1-sol @ f2ddab6 (author: claude) — 3 findings: 3 fixe
 
 Нова умова перед `blocked`: рядок **у польоті** — `unlocked_at` не порожній, `rescued_issue = issue_number`,
 клас дієвий, `retired_at`, `untappd_id` і **`unrescued_at`** порожні, `brewery`/`name`/`abv` ті самі, що в
-доказі, `untappd_lookup_count = 0`, disposition немає, а `rearm_count` дорівнює `rescued_rearm_count` або на
-1 більший. Рівність — коли рядок у польоті пробували ще раз і доказ оновлено: `markRescued` пише поточний
-`rearm_count`. Порожній `unrescued_at` — новіший негативний вердикт сильніший за старий доказ, і такий рядок
+доказі, `untappd_lookup_count = 0`, disposition немає, а `rearm_count` на 1 більший за `rescued_rearm_count`,
+коли доказ записано до розмикання, і дорівнює йому, коли доказ оновлено в польоті (`rescued_at` пізніше за
+`unlocked_at`): `markRescued` пише поточний `rearm_count`. Без цього розрізнення пізніший явний ре-арм сходив би
+за ре-арм замка (знахідка cross-review коду, 26.12). Порожній `unrescued_at` — новіший негативний вердикт сильніший за старий доказ, і такий рядок
 `blocked`. Повторна проба рядка в польоті другого ретраю не дає: `hasCurrentRescueProof` вимагає порожній
 `unlocked_at`. Відповідь —
 `state: 'rescued'`, `reason: 'free retry after positive replay pending'`. Множина значень `state` не
