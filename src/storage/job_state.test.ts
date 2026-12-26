@@ -24,7 +24,7 @@ test('setJobState: upserts (updates in place, no duplicate row)', () => {
   setJobState(db, 'k', '2026-06-21');
   setJobState(db, 'k', '2026-06-22');
   expect(getJobState(db, 'k')).toBe('2026-06-22');
-  const count = (db.prepare('SELECT COUNT(*) AS n FROM job_state').get() as { n: number }).n;
+  const count = (db.prepare('SELECT COUNT(*) AS n FROM job_state WHERE key = \'k\'').get() as { n: number }).n;
   expect(count).toBe(1);
 });
 
