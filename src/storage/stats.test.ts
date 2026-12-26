@@ -116,6 +116,8 @@ test('collectStatus computes all metrics', () => {
     installRegistrations: 0,
     installRegistrationsRejected: 0,
     installsEnrichCapped: 0,
+    // The factory's numbers have their own test (stats.factory.test.ts); no tap here has a link row.
+    onTapBeers: 0, onTapOrphans: 0, freshPubs: 2, rowsLinked24h: 0, rowsLinked7d: 0,
     sealUnidentifiable: 0,
     sealUnidentifiableReobserved: 0,
     sealNotABeer: 0,
