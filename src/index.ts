@@ -557,8 +557,11 @@ async function main(): Promise<void> {
   // #469: the upstream facts first, so a first deploy inside the morning window does not send
   // a digest that says "ще не завантажено" for every upstream line. A failed fetch still lets
   // the digest go out (finally), reading whatever job_state holds.
+  // Then the severity update, whose result the digest prints: a start after 09:00 has missed its 08:50 tick.
   hostUpstream({ db, log })
     .catch((e) => log.error({ err: e }, 'host-upstream startup'))
+    .then(() => orphanSeverity({ db, log, github: triageGithub, owner: env.GITHUB_REPO.split('/')[0] }))
+    .catch((e) => log.error({ err: e }, 'orphan-severity startup'))
     .finally(() => dailyStatus({ db, log, notifyAdmin, ...dailyStatusEnvDeps(env, deployedSha) })
       .catch((e) => log.error({ err: e }, 'daily-status startup')));
 
