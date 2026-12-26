@@ -1,7 +1,7 @@
 # Тижневий пакет рішень: пін, «ні, це інше пиво» і рядки без issue одним PR
 
 Дата: 2026-12-26
-Статус: чекає на затвердження
+Статус: затверджено 2026-12-26 (мердж PR 1185)
 Spec-review: codex/gpt-6.1-sol @ 203ee90 (author: claude) — 6 findings: 6 fixed, 0 rejected; codex/gpt-6.1-sol @ 7d27be4 (author: claude) — 3 findings: 3 fixed, 0 rejected
 
 Розширює `2026-12-05-agent-decisions-pin-design.md` і `2026-12-08-agent-decisions-remap-design.md`. Спека Б із

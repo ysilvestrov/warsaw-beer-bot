@@ -178,6 +178,14 @@ a human makes. `decisions:lint` allows one remap per row and source issue and no
 row: a reverse remap deletes the forward file, which would otherwise move the row back as standing
 consent.
 
+The third kind is a **release** (design: `docs/superpowers/specs/2026-12/2026-12-26-weekly-decisions-design.md`): a
+file `decisions/<date>-release-<from>.json` lets rows (1–20) leave issue `<from>` (`0`: rows without an
+issue) as the owner's answer to each: `not_on_untappd` ("no, a different beer": looked up about monthly),
+`keep` (a real defect with no live beer) or, only from `0`, `retry` (one free lookup). While such an answer
+stands (`enrich_failures.decision_id`) the daily triage does not reclassify the row. A remap may start from
+`0` too. A release out of an issue counts as a move to `0` in the cycle check, so a remap that brings the
+row back deletes the release file.
+
 By hand, `npm run pin-match` runs only as the bot's user from the deployed checkout
 (`sudo -n -u warsaw-beer-bot bash -lc "cd /opt/warsaw-beer-bot && npm run pin-match -- …"`): the
 operator cannot read `/etc/warsaw-beer-bot/.env`, so from one's own checkout the command dies in

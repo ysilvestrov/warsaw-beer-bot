@@ -156,7 +156,7 @@ describe('check', () => {
       kind: 'pin', id: '2026-12-09-pin-1', beer: { id: 1, brewery: 'B', name: 'N', abv: null }, links: [],
       target: { bid: 5, brewery: 'B', name: 'N' }, outcome: { kind: 'set' },
     };
-    expect(await check({ snapshot: w.snapshot, file: w.file(pin, '2026-12-09-pin-1'), issue: null })).toBe('check: file — not a remap decision');
+    expect(await check({ snapshot: w.snapshot, file: w.file(pin, '2026-12-09-pin-1'), issue: null })).toBe('check: file — not a remap or release decision');
   });
 });
 

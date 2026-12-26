@@ -47,6 +47,12 @@ function dropV39AuditColumns(db: ReturnType<typeof openDb>): void {
   db.exec('ALTER TABLE bug_reports DROP COLUMN related_json');
   db.exec('ALTER TABLE bug_reports DROP COLUMN jev_json');
   dropV52InstallColumns(db);
+  dropV54DecisionColumn(db);
+}
+
+// v54 re-runs in every rewind window below it.
+function dropV54DecisionColumn(db: ReturnType<typeof openDb>): void {
+  db.exec('ALTER TABLE enrich_failures DROP COLUMN decision_id');
 }
 
 // v52 (#923) re-runs in every rewind window below it and ALTERs api_usage; its tables are
@@ -72,6 +78,7 @@ describe('schema migrations', () => {
     db.exec('ALTER TABLE fests DROP COLUMN target_min_abv'); // v48 re-runs after the rewind below
     db.exec('ALTER TABLE fests DROP COLUMN target_name_patterns'); // and so does v49
     dropV52InstallColumns(db); // and v52
+    dropV54DecisionColumn(db); // and v54
     db.prepare('DELETE FROM schema_version WHERE version = 40').run();
     seedBeer(db, 1);
     db.prepare('INSERT INTO user_profiles (telegram_id, untappd_username) VALUES (42, ?)').run('beerfan');
