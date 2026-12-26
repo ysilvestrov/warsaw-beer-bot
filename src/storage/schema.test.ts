@@ -166,7 +166,7 @@ describe('schema migrations', () => {
     migrate(db);
     const versions = (db.prepare('SELECT version FROM schema_version ORDER BY version').all() as { version: number }[])
       .map((r) => r.version);
-    expect(versions).toEqual(Array.from({ length: 53 }, (_, i) => i + 1));
+    expect(versions).toEqual(Array.from({ length: 54 }, (_, i) => i + 1));
     db.close();
   });
 

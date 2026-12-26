@@ -126,7 +126,7 @@ describe('the decisions directory', () => {
     r.write(`decisions/${ID}.json`, decision());
     r.write(`decisions/${name}`, '{}');
     expect(lint({ root: r.dir, base: null, git: r.git }))
-      .toEqual({ code: 1, lines: [`decisions/${name}: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json, <YYYY-MM-DD>-remap-<from>-<to>.json and README.md belong in decisions/)`] });
+      .toEqual({ code: 1, lines: [`decisions/${name}: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json, <YYYY-MM-DD>-remap-<from>-<to>.json, <YYYY-MM-DD>-release-<from>.json and README.md belong in decisions/)`] });
   });
 
   it('a remap file is ok, and counts as a decision file', () => {
@@ -134,6 +134,38 @@ describe('the decisions directory', () => {
     r.write(`decisions/${ID}.json`, decision());
     r.write('decisions/2026-12-09-remap-511-1061.json', remapFile(511, 1061, [37586]));
     expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 0, lines: ['decisions: 2 file(s) ok'] });
+  });
+
+  const releaseFile = (from: number, beerIds: number[], date = '2026-12-28') => JSON.stringify({
+    kind: 'release', id: `${date}-release-${from}`, from,
+    rows: beerIds.map((beerId) => ({ beerId, brewery: 'Old Nation', name: 'B-43', reviewClass: 'matcher_bug', unrescued: null, to: 'keep' })),
+  });
+
+  it('a release out of an issue and a remap back into it are a cycle through "no issue"', () => {
+    const r = repo();
+    r.write('decisions/2026-12-28-release-1061.json', releaseFile(1061, [37586]));
+    r.write('decisions/2027-01-04-remap-0-1061.json', remapFile(0, 1061, [37586], '2027-01-04'));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({
+      code: 1,
+      lines: ['decisions/2026-12-28-release-1061.json, decisions/2027-01-04-remap-0-1061.json: move beer 37586 in a cycle; a decision that moves a row back deletes the file it reverses'],
+    });
+  });
+
+  it('a release of a row without an issue moves nothing: ok beside a remap of the row out of nowhere', () => {
+    const r = repo();
+    r.write('decisions/2026-12-28-release-0.json', releaseFile(0, [37586]));
+    r.write('decisions/2027-01-04-remap-0-1061.json', remapFile(0, 1061, [37586], '2027-01-04'));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({ code: 0, lines: ['decisions: 2 file(s) ok'] });
+  });
+
+  it.each([[831], [0]])('one row in two releases of the same from %i is refused', (from) => {
+    const r = repo();
+    r.write(`decisions/2026-12-28-release-${from}.json`, releaseFile(from, [37586, 37587]));
+    r.write(`decisions/2027-01-04-release-${from}.json`, releaseFile(from, [37586], '2027-01-04'));
+    expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({
+      code: 1,
+      lines: [`decisions/2027-01-04-release-${from}.json: releases beer 37586 out of #${from} again (decisions/2026-12-28-release-${from}.json); at most one release per row and issue in decisions/`],
+    });
   });
 
   it('a pin and a remap of the same row are ok', () => {
@@ -166,7 +198,7 @@ describe('the decisions directory', () => {
     r.write('decisions/2026-12-12-remap-1061-511.json', remapFile(1061, 511, [37586], '2026-12-12'));
     expect(lint({ root: r.dir, base: null, git: r.git })).toEqual({
       code: 1,
-      lines: ['decisions/2026-12-09-remap-511-1061.json, decisions/2026-12-12-remap-1061-511.json: move beer 37586 in a cycle; a reverse remap deletes the file it reverses'],
+      lines: ['decisions/2026-12-09-remap-511-1061.json, decisions/2026-12-12-remap-1061-511.json: move beer 37586 in a cycle; a decision that moves a row back deletes the file it reverses'],
     });
   });
 
@@ -176,7 +208,7 @@ describe('the decisions directory', () => {
     r.write('decisions/2026-12-10-remap-1061-1070.json', remapFile(1061, 1070, [37586], '2026-12-10'));
     r.write('decisions/2026-12-11-remap-1070-511.json', remapFile(1070, 511, [37586], '2026-12-11'));
     expect(lint({ root: r.dir, base: null, git: r.git }).lines).toEqual([
-      'decisions/2026-12-09-remap-511-1061.json, decisions/2026-12-10-remap-1061-1070.json, decisions/2026-12-11-remap-1070-511.json: move beer 37586 in a cycle; a reverse remap deletes the file it reverses',
+      'decisions/2026-12-09-remap-511-1061.json, decisions/2026-12-10-remap-1061-1070.json, decisions/2026-12-11-remap-1070-511.json: move beer 37586 in a cycle; a decision that moves a row back deletes the file it reverses',
     ]);
   });
 
@@ -184,7 +216,7 @@ describe('the decisions directory', () => {
     const r = repo();
     r.write('decisions/old/x.json', '{}');
     expect(lint({ root: r.dir, base: null, git: r.git }))
-      .toEqual({ code: 1, lines: ['decisions/old: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json, <YYYY-MM-DD>-remap-<from>-<to>.json and README.md belong in decisions/)'] });
+      .toEqual({ code: 1, lines: ['decisions/old: not a decision file (only <YYYY-MM-DD>-pin-<beer_id>.json, <YYYY-MM-DD>-remap-<from>-<to>.json, <YYYY-MM-DD>-release-<from>.json and README.md belong in decisions/)'] });
   });
 
   // A real decision is well under 2 KiB; GitHub's contents API stops sending a file's content above

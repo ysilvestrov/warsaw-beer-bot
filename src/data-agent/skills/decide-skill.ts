@@ -1,6 +1,6 @@
 import type pino from 'pino';
 import { z } from 'zod';
-import { DECISION_ID_RE, parseDecisionFile, type PinDecision, type RemapDecision } from '../../domain/decision-file';
+import { DECISION_ID_RE, parseDecisionFile, type PinDecision, type ReleaseDecision, type RemapDecision } from '../../domain/decision-file';
 import { baseNormalize } from '../../domain/normalize';
 import { pinMatch, type PinResult } from '../../domain/pin-match';
 import type { HydratedBeer } from '../../sources/untappd/search';
@@ -12,6 +12,7 @@ import type { MergeProof } from '../merge-proof';
 import type { DeployedRevision } from '../../release/deployed-revision';
 import { GateRefused, type UntappdGate } from '../untappd-gate';
 import type { RefusalReason } from './refusal';
+import { examineRelease, ReleaseStale, writeRelease, type ReleaseStaleField } from './decide-release';
 import { examineRemap, RemapStale, targetScope, writeRemap, type RemapStaleField } from './decide-remap';
 import type { SkillDef, SkillOutcome } from './registry';
 
@@ -47,13 +48,26 @@ export interface RemapAnswer {
   codeRevision: DeployedRevision;
 }
 
+/** The data part of a release decision (spec 2026-12-26-weekly-decisions-design.md, «Файл `release`»). */
+export interface ReleaseAnswer {
+  decisionId: string;
+  kind: 'release';
+  result: 'applied' | 'already_applied';
+  from: number;
+  /** Rows this call let go of (or gave their free lookup). */
+  released: number[];
+  pullRequest: number;
+  mergeCommit: string;
+  codeRevision: DeployedRevision;
+}
+
 /**
  * The field of the decision that no longer matches the database, Untappd or GitHub: logged on a
  * `decision_stale` refusal, never sent to the caller, never with a value.
  */
 export type StaleField =
   | 'beer.id' | 'beer.brewery' | 'beer.name' | 'beer.abv' | 'beer.untappd_id' | 'links' | 'disposition' | 'outcome'
-  | 'target.brewery' | 'target.name' | RemapStaleField;
+  | 'target.brewery' | 'target.name' | RemapStaleField | ReleaseStaleField;
 
 /** What the database says about a decision (spec, «Операція `decide`», steps 4–6). */
 type State =
@@ -150,7 +164,8 @@ const matchesOutcome = (pin: PinResult, d: PinDecision): boolean => {
 /**
  * Executes a decision a human consented to by merging it. A remap (`kind: "remap"`) takes the path of
  * the spec 2026-12-08-agent-decisions-remap-design.md after the shared merge proof and schema (see
- * `remap` inside, and decide-remap.ts); everything below describes a pin.
+ * `remap` inside, and decide-remap.ts); a release (`kind: "release"`), that of the spec
+ * 2026-12-26-weekly-decisions-design.md (decide-release.ts). Everything below describes a pin.
  *
  * Executes a pin decision a human consented to by merging it (spec docs/superpowers/specs/2026-12/
  * 2026-12-05-agent-decisions-pin-design.md, «Операція `decide`»), by its id only: the content comes
@@ -201,7 +216,7 @@ export function decideSkill(deps: {
       // host's 60 an hour (docs/data-agent.md §9).
       const proof = await deps.prove(decisionId);
       if (!proof.ok) return refuse(proof.reason);
-      const completed = (value: DecideAnswer | RemapAnswer): SkillOutcome => ({
+      const completed = (value: DecideAnswer | RemapAnswer | ReleaseAnswer): SkillOutcome => ({
         kind: 'completed',
         parts: [{ content: { $case: 'data', value }, metadata: undefined, filename: '', mediaType: 'application/json' }],
       });
@@ -253,6 +268,39 @@ export function decideSkill(deps: {
         return remapAnswer(result, written.moved, written.cleared);
       };
 
+      // A release: the database alone decides — read first, then checked again under the write lock.
+      const release = (d: ReleaseDecision): SkillOutcome => {
+        const releaseAnswer = (result: ReleaseAnswer['result'], released: number[]): SkillOutcome => completed({
+          decisionId, kind: 'release', result, from: d.from, released,
+          pullRequest: proof.pullRequest, mergeCommit: proof.mergeCommit, codeRevision: deps.codeRevision,
+        });
+        const readDb = deps.readDb;
+        const before = readDb.transaction(() => examineRelease(readDb, d))();
+        if (before.kind === 'stale') return refuse('decision_stale', before.field);
+        if (before.release.length === 0) {
+          deps.log.info({ decisionId, pullRequest: proof.pullRequest }, 'data-agent: decide found the release applied already');
+          return releaseAnswer('already_applied', []);
+        }
+        let db: DB | undefined;
+        let released: number[];
+        try {
+          db = deps.openWritable();
+          if (!deps.sameDatabase()) return replaced();
+          const handle = db;
+          released = handle.transaction(() => writeRelease(handle, d, now().toISOString())).immediate();
+        } catch (err) {
+          if (err instanceof ReleaseStale) return refuse('decision_stale', err.field);
+          const reason = refusalOf(err);
+          if (reason === null) throw err;
+          return refuse(reason);
+        } finally {
+          try { db?.close(); } catch (err) { deps.log.warn({ err, decisionId }, 'data-agent: decide could not close its handle'); }
+        }
+        const result = released.length === 0 ? 'already_applied' : 'applied';
+        deps.log.info({ decisionId, pullRequest: proof.pullRequest, result, released }, 'data-agent: decide executed the release');
+        return releaseAnswer(result, released);
+      };
+
       // Step 3: the same strict schema as CI.
       let parsed;
       try {
@@ -270,6 +318,7 @@ export function decideSkill(deps: {
       };
       if (!deps.sameDatabase()) return replaced();
       if (parsed.kind === 'remap') return remap(parsed);
+      if (parsed.kind === 'release') return release(parsed);
       const decision: PinDecision = parsed;
 
       // Steps 4–6 on the read handle, in ONE read transaction: the row, its links, its disposition and
