@@ -493,6 +493,7 @@ describe('schema migrations', () => {
       // and this test would silently assert nothing.
       db.exec('ALTER TABLE beers DROP COLUMN untappd_id_source');
       db.exec('DROP TRIGGER clear_rescue_on_retriage');
+      db.exec('DROP TRIGGER orphan_exit'); // v54 re-creates it in this rewind window
       db.exec('ALTER TABLE enrich_failures DROP COLUMN issue_number');
       // v26 (#379) also re-runs in this rewind window (>= 22) but ALTERs
       // user_profiles, untouched by anything else rewound here. Drop it too, or
@@ -548,6 +549,7 @@ describe('schema migrations', () => {
       // LATER row (v24+) in place would make it skip v23 entirely and this test would
       // silently assert nothing against the dropped column (see #377 v22 test history).
       db.exec('DROP TRIGGER clear_rescue_on_retriage');
+      db.exec('DROP TRIGGER orphan_exit'); // v54 re-creates it in this rewind window
       db.exec('ALTER TABLE enrich_failures DROP COLUMN issue_number');
       // v26 (#379) also runs in this rewind window (>= 23) but isn't touched by the
       // v24 rebuild below (it ALTERs user_profiles, not enrich_failures), so its
