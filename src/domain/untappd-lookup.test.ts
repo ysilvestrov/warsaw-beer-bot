@@ -1905,7 +1905,8 @@ describe('lookupBeer — name identity floor (#505)', () => {
     });
 
     test.each([
-      { label: 'missing input ABV', inputAbv: null, candidateAbv: 13, competitor: undatedRival },
+      // #985: same-tier 2026 drops undatedRival (`year-fallback`), so use sameYearRival to keep the Stage 2a.5 tie.
+      { label: 'missing input ABV', inputAbv: null, candidateAbv: 13, competitor: sameYearRival },
       { label: 'missing candidate ABV', inputAbv: 13, candidateAbv: null, competitor: sameYearRival },
       { label: 'contradictory ABV', inputAbv: 13, candidateAbv: 12.5, competitor: undatedRival },
     ])('refuses $label', async ({ inputAbv, candidateAbv, competitor }) => {
@@ -6683,5 +6684,254 @@ describe('#1097 Kapittel -> Leroy Breweries brand alias rescue', () => {
       search,
     });
     expect(out.kind).toBe('not_found');
+  });
+});
+
+describe('#985 same > year-fallback within the same series in lookupBeer', () => {
+  const biterekSame: SearchResult = {
+    bid: 6152766,
+    beer_name: 'Biterek',
+    brewery_name: 'Ziemia Obiecana',
+    style: 'Bitter - Extra Special / Strong (ESB)',
+    abv: 5.5,
+    global_rating: 3.6,
+    rating_count: 265,
+  };
+  const biterek2026: SearchResult = {
+    bid: 7664168,
+    beer_name: 'Biterek (2026)',
+    brewery_name: 'Ziemia Obiecana',
+    style: 'Bitter - Session / Ordinary',
+    abv: 5.5,
+    global_rating: 3.5,
+    rating_count: 71,
+  };
+
+  test.each([false, true])(
+    'resolves #985 Ziemia Obiecana / Biterek 13° to base Biterek (6152766) regardless of order (reversed=%s)',
+    async (reversed) => {
+      const hits = reversed ? [biterek2026, biterekSame] : [biterekSame, biterek2026];
+      const out = await lookupBeer({
+        brewery: 'Ziemia Obiecana Brewery',
+        name: 'Biterek 13°',
+        abv: 5.5,
+        search: fakeSearch(() => hits),
+      });
+      expect(out).toMatchObject({ kind: 'matched', result: { bid: 6152766 } });
+    },
+  );
+
+  const colourantBase: SearchResult = {
+    bid: 5452613,
+    beer_name: 'Colourant',
+    brewery_name: 'Perennial Artisan Ales',
+    style: 'Stout - Imperial / Double',
+    abv: 14.0,
+    global_rating: 4.3,
+    rating_count: 450,
+  };
+  const colourant2026: SearchResult = {
+    bid: 6710482,
+    beer_name: 'Colourant (2026)',
+    brewery_name: 'Perennial Artisan Ales',
+    style: 'Stout - Imperial / Double',
+    abv: 12.9,
+    global_rating: 4.2,
+    rating_count: 180,
+  };
+  const colourant2024: SearchResult = {
+    bid: 6043482,
+    beer_name: 'Colourant (2024)',
+    brewery_name: 'Perennial Artisan Ales',
+    style: 'Stout - Imperial / Double',
+    abv: 13.5,
+    global_rating: 4.2,
+    rating_count: 300,
+  };
+
+  test.each([false, true])(
+    'resolves #1156 Perennial / Colourant (2026) / Phase Three (null abv) to same-tier 2026 (6710482, reversed=%s)',
+    async (reversed) => {
+      const hits = reversed
+        ? [colourant2024, colourant2026, colourantBase]
+        : [colourantBase, colourant2026, colourant2024];
+      const out = await lookupBeer({
+        brewery: 'Perennial',
+        name: 'Colourant (2026) / Phase Three',
+        abv: null,
+        search: fakeSearch(() => hits),
+      });
+      expect(out).toMatchObject({ kind: 'matched', result: { bid: 6710482 } });
+    },
+  );
+
+  test('does not suppress year-fallback when same-tier candidate contradicts input ABV', async () => {
+    const out = await lookupBeer({
+      brewery: 'SPO Brewery',
+      name: 'Petits Fruits Du Jardin',
+      abv: 5.7,
+      search: fakeSearch(() => [
+        {
+          bid: 9100001,
+          beer_name: 'Petits Fruits Du Jardin',
+          brewery_name: 'SPO Brewery',
+          style: 'Sour - Fruited',
+          abv: 6.4,
+          global_rating: 3.9,
+          rating_count: 120,
+        },
+        {
+          bid: 9100002,
+          beer_name: 'Petits Fruits Du Jardin (MMXXV)',
+          brewery_name: 'SPO Brewery',
+          style: 'Sour - Fruited',
+          abv: 5.7,
+          global_rating: 3.9,
+          rating_count: 120,
+        },
+      ]),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 9100002 } });
+  });
+
+  test('keeps year-fallback in the pool when same-tier candidate has null ABV while year-fallback confirms input ABV', async () => {
+    const out = await lookupBeer({
+      brewery: 'Ziemia Obiecana Brewery',
+      name: 'Biterek 13°',
+      abv: 5.5,
+      search: fakeSearch(() => [
+        { ...biterekSame, abv: null },
+        biterek2026,
+      ]),
+    });
+    expect(out.kind).toBe('not_found');
+    assert(out.kind === 'not_found');
+    expect(out.candidates.map((c) => c.bid)).toEqual([6152766, 7664168]);
+
+    const multiTokenOut = await lookupBeer({
+      brewery: 'Browar Testowy',
+      name: 'Foo Bar',
+      abv: 5.5,
+      search: fakeSearch(() => [
+        {
+          bid: 9300011,
+          beer_name: 'Foo Bar',
+          brewery_name: 'Browar Testowy',
+          style: 'IPA - American',
+          abv: null,
+          global_rating: 3.7,
+          rating_count: 50,
+        },
+        {
+          bid: 9300012,
+          beer_name: 'Foo Bar (2026)',
+          brewery_name: 'Browar Testowy',
+          style: 'IPA - American',
+          abv: 5.5,
+          global_rating: 3.8,
+          rating_count: 60,
+        },
+      ]),
+    });
+    expect(multiTokenOut).toMatchObject({ kind: 'matched', result: { bid: 9300012 } });
+  });
+
+  test('does not suppress year-fallback when same-tier candidate is rejected by styleGate', async () => {
+    const out = await lookupBeer({
+      brewery: 'Browar Katowice',
+      name: 'Katowickie Pils 12°',
+      abv: 5.0,
+      search: fakeSearch(() => [
+        {
+          bid: 9200001,
+          beer_name: 'Katowickie Weizen',
+          brewery_name: 'Browar Katowice',
+          style: 'Wheat Beer - Hefeweizen',
+          abv: 5.0,
+          global_rating: 3.5,
+          rating_count: 100,
+        },
+        {
+          bid: 9200002,
+          beer_name: 'Katowickie Pils (2026)',
+          brewery_name: 'Browar Katowice',
+          style: 'Pilsner - Czech / Bohemian',
+          abv: 5.0,
+          global_rating: 3.5,
+          rating_count: 100,
+        },
+      ]),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 9200002 } });
+  });
+
+  test('does not suppress year-fallback when same-tier candidate belongs to a different seriesKey', async () => {
+    const out = await lookupBeer({
+      brewery: 'Ziemia Obiecana Brewery',
+      name: 'Biterek 13°',
+      abv: 5.5,
+      search: fakeSearch(() => [
+        { ...biterekSame, beer_name: 'Biterek Dark' },
+        biterek2026,
+      ]),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 7664168 } });
+  });
+
+  test('Stage 2a (>= 2 tokens) stably picks same-tier Foo Bar over Foo Bar (2026) regardless of Algolia order', async () => {
+    const fooSame: SearchResult = {
+      bid: 9300001,
+      beer_name: 'Foo Bar',
+      brewery_name: 'Browar Testowy',
+      style: 'IPA - American',
+      abv: 5.5,
+      global_rating: 3.7,
+      rating_count: 50,
+    };
+    const foo2026: SearchResult = {
+      bid: 9300002,
+      beer_name: 'Foo Bar (2026)',
+      brewery_name: 'Browar Testowy',
+      style: 'IPA - American',
+      abv: 5.5,
+      global_rating: 3.8,
+      rating_count: 60,
+    };
+    const out = await lookupBeer({
+      brewery: 'Browar Testowy',
+      name: 'Foo Bar',
+      abv: 5.5,
+      search: fakeSearch(() => [foo2026, fooSame]),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 9300001 } });
+  });
+
+  test('Stage 2a.5 picks same-tier Foo (200 ratings) over dominant year-fallback Foo (2026) (5000 ratings)', async () => {
+    const out = await lookupBeer({
+      brewery: 'Browar Testowy',
+      name: 'Foo',
+      abv: 5.5,
+      search: fakeSearch(() => [
+        {
+          bid: 9400002,
+          beer_name: 'Foo (2026)',
+          brewery_name: 'Browar Testowy',
+          style: 'IPA - American',
+          abv: 5.5,
+          global_rating: 4.1,
+          rating_count: 5000,
+        },
+        {
+          bid: 9400001,
+          beer_name: 'Foo',
+          brewery_name: 'Browar Testowy',
+          style: 'IPA - American',
+          abv: 5.5,
+          global_rating: 3.7,
+          rating_count: 200,
+        },
+      ]),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 9400001 } });
   });
 });

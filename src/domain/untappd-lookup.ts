@@ -1298,15 +1298,21 @@ export async function lookupBeer(
         j.identity !== 'different' &&
         breweryAliasesMatch(breweryAliases(j.result.brewery_name), inputBreweryAliases),
     );
+    const sameSeriesAndBrewery = (a: SearchResult, b: SearchResult) =>
+      seriesKey(a) === seriesKey(b) &&
+      breweryAliasesMatch(breweryAliases(a.brewery_name), breweryAliases(b.brewery_name));
+    const abvFits = (r: SearchResult) =>
+      abv != null &&
+      Number.isFinite(abv) &&
+      r.abv != null &&
+      Number.isFinite(r.abv) &&
+      r.abv > 0 &&
+      Math.abs(r.abv - abv) <= ABV_TOLERANCE;
     const alcoholRejectedBetterSeries = judgedAll.filter(
       (j) => j.alcoholMismatch && (j.identity === 'same' || j.identity === 'year-fallback'),
     );
     const hasAlcoholRejectedSameSeries = (r: SearchResult) =>
-      alcoholRejectedBetterSeries.some(
-        (b) =>
-          seriesKey(b.result) === seriesKey(r) &&
-          breweryAliasesMatch(breweryAliases(b.result.brewery_name), breweryAliases(r.brewery_name)),
-      );
+      alcoholRejectedBetterSeries.some((b) => sameSeriesAndBrewery(b.result, r));
     const judged = judgedAll.filter((j) => !j.alcoholMismatch);
     // A `number-fallback` hit is dropped only when a better-tier hit of the SAME SERIES is present — the same
     // digit-free name at a matching candidate brewery (`Juicy Trap` beside `Juicy Trap #20`). Another brewery's
@@ -1316,13 +1322,27 @@ export async function lookupBeer(
     // (`TankBusters.Co Few More Beer`), and the later stages strip it too (PR #662 AI review, round 4).
     const betterSeries = judged.filter((j) => j.identity === 'same' || j.identity === 'year-fallback');
     const hasBetterOfSameSeries = (r: SearchResult) =>
-      betterSeries.some((b) =>
-        seriesKey(b.result) === seriesKey(r) &&
-        breweryAliasesMatch(breweryAliases(b.result.brewery_name), breweryAliases(r.brewery_name)));
+      betterSeries.some((b) => sameSeriesAndBrewery(b.result, r));
+    // #985: a `year-fallback` hit is dropped when a style/alcohol-valid `same`-tier hit of the same series
+    // exists that does not contradict input ABV and is not weaker on ABV confirmation than the `year-fallback`.
+    const sameSeriesSameTier = judged.filter(
+      (j) =>
+        j.identity === 'same' &&
+        j.styleOk &&
+        (!styleGate.vetoed || styleGate.confirms(j.result.beer_name, j.result.brewery_name)),
+    );
+    const hasSameOfSameSeries = (r: SearchResult) =>
+      sameSeriesSameTier.some(
+        (b) =>
+          sameSeriesAndBrewery(b.result, r) &&
+          !isDescriptorAbvMismatch(abv, b.result.abv) &&
+          (!abvFits(r) || abvFits(b.result)),
+      );
     const results = judged
       .filter(
         (j) =>
           j.identity !== 'different' &&
+          !(j.identity === 'year-fallback' && hasSameOfSameSeries(j.result)) &&
           !(j.identity === 'number-fallback' && hasBetterOfSameSeries(j.result)) &&
           !(
             j.identity === 'number-fallback' &&
