@@ -506,13 +506,19 @@ PR і гілки іншого агента (Терміни) — номер issue
 друкує `none`, і два рядки не підходять:
 
 ```bash
-. /tmp/wbb-agent/env.sh && gh api --paginate "repos/ysilvestrov/warsaw-beer-bot/issues/<N>/comments?per_page=100" | jq -rcs --arg login "$AGENT_LOGIN" --arg app "$AGENT_APP" 'add // [] | [.[] | select(.user.login == $login and .author_association == "OWNER" and .performed_via_github_app.slug == $app) | {created_at, lines: ((.body // "") | split("\n") | map(rtrimstr("\r")))} | select(.lines[0] == ("**triage-fixer: зупинка**", "**triage-fixer: запропонований розподіл**", "**triage-fixer: закриття**"))] | sort_by(.created_at) | last | if . == null or .lines[0] != "**triage-fixer: зупинка**" then "none" else {createdAt: .created_at, pr: ([.lines[] | capture("^PR: #(?<n>[1-9][0-9]*)") | .n | tonumber] | first), empty: (.lines | join("\n") | gsub("`"; "") | test("closeout без рядків|issue без живих рядків"))} end'
+. /tmp/wbb-agent/env.sh && gh api --paginate "repos/ysilvestrov/warsaw-beer-bot/issues/<N>/comments?per_page=100" | jq -rcs --arg login "$AGENT_LOGIN" --arg app "$AGENT_APP" 'add // [] | [.[] | select(.user.login == $login and (.author_association == "OWNER" or $app == "wbb-triage-fixer") and .performed_via_github_app.slug == $app) | {created_at, lines: ((.body // "") | split("\n") | map(rtrimstr("\r")))} | select(.lines[0] == ("**triage-fixer: зупинка**", "**triage-fixer: запропонований розподіл**", "**triage-fixer: закриття**"))] | sort_by(.created_at) | last | if . == null or .lines[0] != "**triage-fixer: зупинка**" then "none" else {createdAt: .created_at, pr: ([.lines[] | capture("^PR: #(?<n>[1-9][0-9]*)") | .n | tonumber] | first), empty: (.lines | join("\n") | gsub("`"; "") | test("closeout без рядків|issue без живих рядків"))} end'
 ```
 
 `pr` — PR із рядка `PR: #<n>` (`null` — немає); чи він змерджений і коли — `merged_at` зі списку PR
 агента вище. PR зі спекою чи з рішенням сюди не підходить. Зупинка, новіша за мердж свого PR, мітки не
 знімає: власник ще на неї не відповів. Будь-яку іншу зупинку знімає лише власник. Обидва рядки прогону не
-закінчують.
+закінчують. `closeout` другого рядка — формою «Повтор»; будь-який інший його результат (ненульовий код,
+`ready: false`, непорожній `rows`) — рядок не підходить: нічого не пишеш, мітка лишається, зупинки немає.
+
+Кожен агент знімає мітку лише зі своїх зупинок. У сесії AGY власний запис — `user.login` =
+`wbb-triage-fixer[bot]` і застосунок `wbb-triage-fixer` (`author_association` у нього `NONE`, тож фільтр її для
+нього не вимагає): передай їх як `login` і `app`. «PR агента» тоді — PR на гілці `agy/issue-<N>-…`, а «інший
+агент» тут і в розділі 11, «Закрити порожнє issue», — Claude з гілками `claude/issue-<N>-…`.
 
 **Звірка рішень** — по кожному відкритому `orphan-triage` issue, у якого є мітка
 `agent:decision-review`, PR з рішенням чи гілка рішення, хоч би які ще мітки воно мало, і по кожному
@@ -2686,8 +2692,8 @@ EOF
 - (а) issue старше 24 годин (`created_at`): тріаж створює issue раніше, ніж пише рядки;
 - (б) немає незавершеного рішення (розділ 3, «Звірка рішень») — ні на `<N>`, ні з `<N>` як ціллю
   (`decisions/<дата>-remap-<P>-<N>.json` у незавершеному PR з рішенням іншого issue: рядки ще приїдуть), —
-  крім PR, який зараз завершує розділ 10а, крок 7; і жодне рішення щодо `<N>` не має у звіті відповіді
-  `зупинка`: це згода, що чекає людини;
+  крім PR, який зараз завершує розділ 10а, крок 7; і жодне рішення щодо `<N>` не скінчилося
+  зупинкою, ні в цьому прогоні, ні у звіті (розділ 10а, крок 6): це згода, що чекає людини;
 - (в) немає відкритого PR, свого чи іншого агента (Терміни), і гілки свого чи іншого агента, для якої PR ніколи не
   було, — крім проігнорованих (Терміни). Чи був PR:
   `gh api "repos/ysilvestrov/warsaw-beer-bot/pulls?state=all&head=ysilvestrov:<гілка>" --jq length`;
