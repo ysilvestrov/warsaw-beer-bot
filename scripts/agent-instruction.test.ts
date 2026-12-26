@@ -1110,12 +1110,13 @@ test('the rows that lift agent:needs-human stand before the row that leaves the 
 const lastStopJq = /jq -rcs --arg login "\$AGENT_LOGIN" --arg app "\$AGENT_APP" '(add \/\/ \[\] \| [^']+)'/.exec(instruction)![1];
 const note = (created_at: string, body: string, change = {}) => ({ ...own, created_at, body, ...change });
 const STOP = '**triage-fixer: зупинка**\n\n';
+const agy = { user: { login: 'wbb-triage-fixer[bot]' }, author_association: 'NONE', performed_via_github_app: { slug: 'wbb-triage-fixer' } };
 
 test.each([
   ['no comments', [[]], '"none"'],
-  ['a stop that names a PR (#1088)', [[note('2026-12-15T14:30:30Z', `${STOP}Чому зупинка: ліміт раундів рев'ю.\nPR: #1130\nГілка: x`)]],
+  ['a stop that names a PR', [[note('2026-12-15T14:30:30Z', `${STOP}Чому зупинка: ліміт раундів рев'ю.\nPR: #1130\nГілка: x`)]],
     '{"createdAt":"2026-12-15T14:30:30Z","pr":1130,"empty":false}'],
-  ['an empty-closeout stop with backticks (#953)', [[note('2026-12-13T06:05:07Z', `${STOP}Чому зупинка: \`closeout\` без рядків.\r\nPR: #1076\r\n`)]],
+  ['an empty-closeout stop with backticks', [[note('2026-12-13T06:05:07Z', `${STOP}Чому зупинка: \`closeout\` без рядків.\r\nPR: #1076\r\n`)]],
     '{"createdAt":"2026-12-13T06:05:07Z","pr":1076,"empty":true}'],
   ['a no-rows stop without a PR', [[note('2026-12-14T07:03:49Z', `${STOP}Чому зупинка: issue без живих рядків.\nPR: немає`)]],
     '{"createdAt":"2026-12-14T07:03:49Z","pr":null,"empty":true}'],
@@ -1123,11 +1124,27 @@ test.each([
     '{"createdAt":"2026-12-02T00:00:00Z","pr":2,"empty":false}'],
   ['a decomposition after the stop', [[note('2026-12-01T00:00:00Z', `${STOP}PR: #1`), note('2026-12-02T00:00:00Z', '**triage-fixer: запропонований розподіл**')]], '"none"'],
   ['a closing after the stop', [[note('2026-12-01T00:00:00Z', `${STOP}PR: #1`), note('2026-12-02T00:00:00Z', '**triage-fixer: закриття**')]], '"none"'],
+  ['a stop of the other agent', [[note('2026-12-01T00:00:00Z', `${STOP}PR: #1`, agy)]], '"none"'],
+  ['the login and the app marker without the owner association', [[note('2026-12-01T00:00:00Z', `${STOP}PR: #1`, { author_association: 'NONE' })]], '"none"'],
   ['the owner quoting a stop by hand', [[note('2026-12-01T00:00:00Z', `${STOP}PR: #1`, { performed_via_github_app: null })]], '"none"'],
   ['a PR number only inside a sentence', [[note('2026-12-01T00:00:00Z', `${STOP}Що зроблено: див. PR: #7`)]], '{"createdAt":"2026-12-01T00:00:00Z","pr":null,"empty":false}'],
 ])('the last-stop filter on %s', (_name, pages, out) => {
   const r = spawnSync('jq', ['-rcs', '--arg', 'login', 'ysilvestrov', '--arg', 'app', 'claude', lastStopJq], { input: pages.map((p) => JSON.stringify(p)).join('\n'), encoding: 'utf8' });
   expect([r.status, r.stdout.trim()]).toEqual([0, out.replace(/^"none"$/, 'none')]);
+});
+
+// The stops this rule was written for were left by AGY, whose records carry no OWNER association.
+test('the last-stop filter reads the stops of an AGY session (#1088, #953) and not those of Claude', () => {
+  const read = (pages: unknown[][]) => spawnSync('jq', ['-rcs', '--arg', 'login', 'wbb-triage-fixer[bot]', '--arg', 'app', 'wbb-triage-fixer', lastStopJq], { input: pages.map((p) => JSON.stringify(p)).join('\n'), encoding: 'utf8' }).stdout.trim();
+  expect([
+    read([[note('2026-12-15T14:30:30Z', `${STOP}PR: #1130`, agy)]]),
+    read([[note('2026-12-13T06:05:07Z', `${STOP}Чому зупинка: \`closeout\` без рядків.\nPR: #1076`, agy)]]),
+    read([[note('2026-12-15T14:30:30Z', `${STOP}PR: #1130`)]]),
+  ]).toEqual([
+    '{"createdAt":"2026-12-15T14:30:30Z","pr":1130,"empty":false}',
+    '{"createdAt":"2026-12-13T06:05:07Z","pr":1076,"empty":true}',
+    'none',
+  ]);
 });
 
 // The remap file checks the marker that `apply` changes, so a snapshot read before `apply` is not good enough.
