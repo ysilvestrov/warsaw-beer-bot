@@ -10,6 +10,7 @@ import { getJobState } from '../storage/job_state';
 import { insertLegacyDisposition } from '../storage/legacy-orphan-dispositions';
 import { cardAbv, cardText } from '../domain/card-text';
 import type { GithubIssuesClient } from '../infra/github-issues';
+import { inspectOrphanIssue } from './orphan-closeout';
 import { unlockFixedOrphans, UNLOCK_LAST_RUN_KEY, UNLOCK_LAST_RESULT_KEY } from './unlock-fixed-orphans';
 
 const log = pino({ level: 'silent' });
@@ -180,6 +181,18 @@ describe('unlockFixedOrphans', () => {
     const out = await unlockFixedOrphans({ db, log, github: stubGithub([{ number: 900 }]), now: NOW });
     expect(out.unlocked).toBe(0);
     expect(lockState(db, beerId)).toEqual({ unlocked_at: null, rearm_count: rearmCount });
+  });
+
+  it('stamps the unlock after a proof another process applied while the tick waited for the write lock', async () => {
+    const db = fresh();
+    const beerId = seedLocked(db, 'Proved row', 'matcher_bug', 697);
+    proveRescued(db, beerId, 697); // applied at 06:01
+    const now = () => new Date(db.inTransaction ? '2026-08-16T06:02:00Z' : '2026-08-16T06:00:30Z');
+
+    await unlockFixedOrphans({ db, log, github: null, now });
+
+    expect(lockState(db, beerId)).toEqual({ unlocked_at: '2026-08-16T06:02:00.000Z', rearm_count: 1 });
+    expect(inspectOrphanIssue(db, 697).rows.map((r) => [r.beerId, r.state])).toEqual([[beerId, 'rescued']]);
   });
 
   it('unlocks without GitHub', async () => {
