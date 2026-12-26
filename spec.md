@@ -3526,10 +3526,12 @@ Browser/extension relay не гейтиться цими breaker-ами: бло�
   merge-deploy цей SHA не деплоїть; на PR — лише анотація `::error::`, job не падає (advisory,
   опублікований апстрімом, не блокує мердж). Check `ci` вимагає `image=success`
   на будь-якій події, з одним винятком: PR, що міняє **лише** файли рішень
-  (`decisions/<дата>-pin-<id>.json`), коду не зачіпає, тож job `scope`
+  (`decisions/<дата>-pin-….json`, `decisions/<дата>-remap-….json`), дизайн-документи
+  (`docs/superpowers/**/*.md`) і `PLAN.md`, коду не зачіпає, тож job `scope`
   (`scripts/decisions/pr-scope.sh`, класифікує власний диф PR) позначає його, typecheck, тести й
   `image` для нього пропускаються, лишається лінтер рішень, а `ci` вимагає, щоб `image` був саме
-  `skipped`, а `scope` — `success`. Це економія, а не замок: «лише `decisions/`» перед виконанням
+  `skipped`, а `scope` — `success`. Інші документи (`docs/agent/`, `docs/extension-install-uk.md`, `spec.md`,
+  `CLAUDE.md`) ідуть повним CI: частину з них читають тести або сайт. Це економія, а не замок: «лише `decisions/`» перед виконанням
   рішення доводить сам data-agent. Кожен push у `main` проходить повний CI. Артефакт Actions `wbb-release-*` більше не публікується.
 - **PR із форка дозволяє правки мейнтейнера (спека
   `docs/superpowers/specs/2026-12/2026-12-12-fork-maintainer-edits-design.md`).** Job
