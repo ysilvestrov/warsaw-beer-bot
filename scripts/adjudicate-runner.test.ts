@@ -40,7 +40,7 @@ it('--apply --force of a rescued verdict from a git checkout exits 1 and writes 
     cwd: ROOT, encoding: 'utf8',
     env: {
       ...process.env, DATABASE_PATH: dbPath, DOTENV_CONFIG_PATH: join(dir, 'none.env'),
-      TELEGRAM_BOT_TOKEN: 'test-token',
+      TELEGRAM_BOT_TOKEN: 'test-token-123', OSRM_BASE_URL: 'http://localhost', NOMINATIM_USER_AGENT: 'test',
     },
   });
 
