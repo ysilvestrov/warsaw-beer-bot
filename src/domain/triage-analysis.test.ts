@@ -1,5 +1,5 @@
 import {
-  AnalysisSchema, VerdictSchema, buildTriagePrompt, renderOpenIssues, ANALYSIS_TOOL_SCHEMA, type ScopedOpenIssue,
+  AnalysisSchema, VerdictSchema, buildTriagePrompt, renderOpenIssues, ISSUE_BLOCK_CAP, ANALYSIS_TOOL_SCHEMA, type ScopedOpenIssue,
 } from './triage-analysis';
 import { ScopeSchema, ScopeTermSchema, parseScopeBlock, renderScopeBlock } from './triage-scope';
 import type { UntriagedFailure } from '../storage/enrich_failures';
@@ -149,11 +149,13 @@ test('buildTriagePrompt: every open issue is shown, the thirty-eighth too', () =
   expect([...p.matchAll(/^#(\d+) \[/gm)].map((m) => Number(m[1]))).toEqual(openIssues.map((i) => i.number));
 });
 
-// Fifty texts of 1 700 characters are over the cap; one text less is under it.
-const overTheCap = (over: (i: number) => Partial<ScopedOpenIssue>): ScopedOpenIssue[] =>
-  Array.from({ length: 50 }, (_, i) => scopedIssue({
-    number: i + 1, title: 't', labels: [], body: `text of ${i + 1} `.padEnd(1_480, 'x'), ...over(i + 1),
-  }));
+// Fifty issues about 700 characters over the cap: one text of 1 400 or so has to go.
+const overTheCap = (over: (n: number) => Partial<ScopedOpenIssue>): ScopedOpenIssue[] => {
+  const bare = Array.from({ length: 50 }, (_, i) => scopedIssue({ number: i + 1, title: 't', labels: [], body: '', ...over(i + 1) }));
+  const heads = renderOpenIssues({ orphans: [], openIssues: bare }).block.length;
+  const textLength = Math.floor((ISSUE_BLOCK_CAP + 700 - heads) / 50);
+  return bare.map((i) => ({ ...i, body: `text of ${i.number} `.padEnd(textLength, 'x') }));
+};
 
 test('renderOpenIssues: over the cap the text of the least fitting issue goes, its scope stays', () => {
   // Issue 20 accepts no row of this batch; the others accept the orphan (three candidates).
@@ -189,7 +191,7 @@ test('renderOpenIssues: a review_class term does not count against an issue', ()
 });
 
 test('renderOpenIssues: titles alone over the cap are an error', () => {
-  const openIssues = overTheCap(() => ({ title: 't'.repeat(2_000) }));
+  const openIssues = Array.from({ length: 50 }, (_, i) => scopedIssue({ number: i + 1, title: 't'.repeat(2_000) }));
   expect(() => renderOpenIssues({ orphans: [orphan], openIssues }))
     .toThrow('відкриті issue не вміщаються в промпт навіть без текстів');
 });
