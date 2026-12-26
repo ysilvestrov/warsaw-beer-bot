@@ -1204,7 +1204,7 @@ test('the stale-tap query counts pubs whose last snapshot, older than three days
   migrate(db);
   const beer = (name: string) => {
     const id = seedBeer(db, { untappd_id: null, name, brewery: 'B', style: null, abv: 5, rating_global: null, normalized_name: name, normalized_brewery: 'b' });
-    upsertMatch(db, name, 'B', id, 1);
+    upsertMatch(db, 'B', name, id, 1);
     return id;
   };
   const [silent, fresh, gone] = [beer('silent'), beer('fresh'), beer('gone')];
