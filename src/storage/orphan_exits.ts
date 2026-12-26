@@ -1,4 +1,5 @@
 import type { DB } from './db';
+import { getJobState } from './job_state';
 
 /**
  * Rows that left an issue (spec 2026-12-26-factory-outcome-status-design.md). The trigger `orphan_exit`
@@ -6,8 +7,16 @@ import type { DB } from './db';
  * the eighth.
  */
 
-/** Different beers whose row left an issue at or after `sinceIso` because the beer got a link. */
-export function countLinkedExits(db: DB, sinceIso: string): number {
+/** Written by the migration that made the trigger. */
+export const EXITS_SINCE_KEY = 'orphan_exits_since';
+
+/**
+ * Different beers whose row left an issue at or after `sinceIso` because the beer got a link. Null when the
+ * record began later than that: a part of the window would pass for the whole.
+ */
+export function countLinkedExits(db: DB, sinceIso: string): number | null {
+  const began = Date.parse(getJobState(db, EXITS_SINCE_KEY) ?? '');
+  if (Number.isNaN(began) || began > Date.parse(sinceIso)) return null;
   // No `beers` row means it was merged into a beer with a link: the one merge that joins two orphans
   // takes its exit back (dropExitsOf).
   return (db.prepare(`

@@ -1,8 +1,10 @@
 import { cardAbv, cardText } from '../domain/card-text';
 import { openDb } from './db';
 import { recordEnrichFailure } from './enrich_failures';
+import { setJobState } from './job_state';
 import { insertLegacyDisposition } from './legacy-orphan-dispositions';
 import { upsertMatch } from './match_links';
+import { EXITS_SINCE_KEY } from './orphan_exits';
 import { upsertPub } from './pubs';
 import { migrate } from './schema';
 import { seedBeer } from './seed-beer.testing';
@@ -94,6 +96,7 @@ test('a row with an active owner disposition is out of both numbers, a reopened 
 
 test('linked rows: 24 hours and 7 days, each from its own moment', () => {
   const w = world();
+  setJobState(w.db, EXITS_SINCE_KEY, '2026-12-19T08:00:00.000Z');
   const add = w.db.prepare('INSERT INTO orphan_exits (beer_id, issue_number, exited_at) VALUES (?, 1, ?)');
   add.run(901, '2026-12-25T08:00:00.000Z');
   add.run(902, '2026-12-25T07:59:59.999Z');
@@ -101,4 +104,7 @@ test('linked rows: 24 hours and 7 days, each from its own moment', () => {
   add.run(904, '2026-12-19T07:59:59.999Z');
   const m = collectStatus(w.db, NOW);
   expect([m.rowsLinked24h, m.rowsLinked7d]).toEqual([1, 3]);
+  setJobState(w.db, EXITS_SINCE_KEY, '2026-12-19T08:00:00.001Z');
+  const later = collectStatus(w.db, NOW);
+  expect([later.rowsLinked24h, later.rowsLinked7d]).toEqual([1, null]);
 });

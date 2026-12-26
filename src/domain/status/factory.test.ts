@@ -23,11 +23,11 @@ test('the four lines, with a week of history', () => {
   ]);
 });
 
-test('no history: no comparison, and the counters do not pass a part of a window for the whole', () => {
-  expect(factoryLines(inputs([day(1, { rowsLinked24h: null }), day(7, { rowsLinked24h: null, openTriageIssues: null })]))).toEqual([
+test('no number a week ago: no comparison; a counter without a whole window has no number', () => {
+  expect(factoryLines(inputs([day(7, { openTriageIssues: null })], {}, { rowsLinked7d: null }))).toEqual([
     'на кранах розпізнано: 905 з 994 (91,0 %), сиріт 89',
     'відкритих сирітських issue: 72',
-    'рядків issue злінковано: нема даних за добу, нема даних за 7 днів',
+    'рядків issue злінковано: 4 за добу, нема даних за 7 днів',
     'чекають тебе: 0',
   ]);
 });

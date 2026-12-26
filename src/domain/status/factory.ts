@@ -25,18 +25,13 @@ function waitingLine(waiting: FactoryGithub['waiting'], now: Date): string {
 }
 
 export function factoryLines(i: StatusInputs): string[] {
-  const ago = (days: number) => snapshotOn(i.history, shiftDate(i.dateKey, -days))?.metrics ?? null;
-  const weekAgo = ago(7);
-  const before = weekAgo?.openTriageIssues ?? null;
-  // The counter began on the deploy day: a window it has not covered yet would pass for a small number.
-  const linked = (days: number, n: number | null): string =>
-    ((ago(days)?.rowsLinked24h ?? null) === null || n === null ? NO_DATA : String(n));
+  const before = snapshotOn(i.history, shiftDate(i.dateKey, -7))?.metrics.openTriageIssues ?? null;
   return [
     tapsLine(i.metrics),
     i.factory.openIssues.ok
       ? `відкритих сирітських issue: ${i.factory.openIssues.value}${before === null ? '' : ` (тиждень тому ${before})`}`
       : `відкритих сирітських issue: ${NO_DATA}: ${i.factory.openIssues.reason}`,
-    `рядків issue злінковано: ${linked(1, i.metrics.rowsLinked24h)} за добу, ${linked(7, i.metrics.rowsLinked7d)} за 7 днів`,
+    `рядків issue злінковано: ${i.metrics.rowsLinked24h ?? NO_DATA} за добу, ${i.metrics.rowsLinked7d ?? NO_DATA} за 7 днів`,
     waitingLine(i.factory.waiting, i.now),
   ];
 }
