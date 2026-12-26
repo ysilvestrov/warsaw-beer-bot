@@ -6707,10 +6707,12 @@ describe('#985 same > year-fallback within the same series in lookupBeer', () =>
     rating_count: 71,
   };
 
-  test.each([false, true])(
-    'resolves #985 Ziemia Obiecana / Biterek 13° to base Biterek (6152766) regardless of order (reversed=%s)',
-    async (reversed) => {
-      const hits = reversed ? [biterek2026, biterekSame] : [biterekSame, biterek2026];
+  test.each<[string, SearchResult[]]>([
+    ['same-first', [biterekSame, biterek2026]],
+    ['year-fallback-first', [biterek2026, biterekSame]],
+  ])(
+    'resolves #985 Ziemia Obiecana / Biterek 13° to base Biterek (6152766) (%s)',
+    async (_order, hits) => {
       const out = await lookupBeer({
         brewery: 'Ziemia Obiecana Brewery',
         name: 'Biterek 13°',
@@ -6749,12 +6751,12 @@ describe('#985 same > year-fallback within the same series in lookupBeer', () =>
     rating_count: 300,
   };
 
-  test.each([false, true])(
-    'resolves #1156 Perennial / Colourant (2026) / Phase Three (null abv) to same-tier 2026 (6710482, reversed=%s)',
-    async (reversed) => {
-      const hits = reversed
-        ? [colourant2024, colourant2026, colourantBase]
-        : [colourantBase, colourant2026, colourant2024];
+  test.each<[string, SearchResult[]]>([
+    ['base-first', [colourantBase, colourant2026, colourant2024]],
+    ['2024-first', [colourant2024, colourant2026, colourantBase]],
+  ])(
+    'resolves #1156 Perennial / Colourant (2026) / Phase Three (null abv) to same-tier 2026 (6710482, %s)',
+    async (_order, hits) => {
       const out = await lookupBeer({
         brewery: 'Perennial',
         name: 'Colourant (2026) / Phase Three',
@@ -6863,6 +6865,44 @@ describe('#985 same > year-fallback within the same series in lookupBeer', () =>
       ]),
     });
     expect(out).toMatchObject({ kind: 'matched', result: { bid: 9200002 } });
+  });
+
+  test('does not let unconfirmed style-less same-tier candidate suppress confirming year-fallback after styleGate veto', async () => {
+    const out = await lookupBeer({
+      brewery: 'Browar Katowice',
+      name: 'Katowickie Pils 12°',
+      abv: 5.0,
+      search: fakeSearch(() => [
+        {
+          bid: 9200011,
+          beer_name: 'Katowickie',
+          brewery_name: 'Browar Katowice',
+          style: 'Lager - Pale',
+          abv: 5.0,
+          global_rating: 3.4,
+          rating_count: 80,
+        },
+        {
+          bid: 9200012,
+          beer_name: 'Katowickie Weizen',
+          brewery_name: 'Browar Katowice',
+          style: 'Wheat Beer - Hefeweizen',
+          abv: 5.0,
+          global_rating: 3.5,
+          rating_count: 100,
+        },
+        {
+          bid: 9200013,
+          beer_name: 'Katowickie Pils (2026)',
+          brewery_name: 'Browar Katowice',
+          style: 'Pilsner - Czech / Bohemian',
+          abv: 5.0,
+          global_rating: 3.5,
+          rating_count: 100,
+        },
+      ]),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 9200013 } });
   });
 
   test('does not suppress year-fallback when same-tier candidate belongs to a different seriesKey', async () => {
