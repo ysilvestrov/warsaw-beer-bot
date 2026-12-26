@@ -194,7 +194,7 @@ export function renderOpenIssues(input: TriageInput): { block: string; textDropp
       + `${renderScopeBlock(i.scope)}\n`,
     text: stripScopeBlocks(i.body).slice(0, ISSUE_BODY_CAP),
   }));
-  let size = issues.reduce((n, i) => n + i.head.length + i.text.length + SEPARATOR.length, 0);
+  let size = issues.reduce((n, i) => n + i.head.length + i.text.length + SEPARATOR.length, -SEPARATOR.length);
   const textDropped = new Set<number>();
   const leastFitting = [...issues].sort((a, b) =>
     a.fits - b.fits || a.createdAt.localeCompare(b.createdAt) || a.number - b.number);

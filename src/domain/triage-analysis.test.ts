@@ -190,6 +190,14 @@ test('renderOpenIssues: a review_class term does not count against an issue', ()
   expect(renderOpenIssues({ orphans: [orphan], openIssues }).textDropped).toEqual([7]);
 });
 
+test('renderOpenIssues: a block of exactly the cap keeps every text', () => {
+  const two = [scopedIssue({ number: 1, body: '' }), scopedIssue({ number: 2, body: 'x'.repeat(2_000) })];
+  const size = renderOpenIssues({ orphans: [], openIssues: two }).block.length;
+  const exact = [{ ...two[0], title: two[0].title + 't'.repeat(ISSUE_BLOCK_CAP - size) }, two[1]];
+  const { block, textDropped } = renderOpenIssues({ orphans: [], openIssues: exact });
+  expect([block.length, textDropped]).toEqual([ISSUE_BLOCK_CAP, []]);
+});
+
 test('renderOpenIssues: titles alone over the cap are an error', () => {
   const openIssues = Array.from({ length: 50 }, (_, i) => scopedIssue({ number: i + 1, title: 't'.repeat(2_000) }));
   expect(() => renderOpenIssues({ orphans: [orphan], openIssues }))

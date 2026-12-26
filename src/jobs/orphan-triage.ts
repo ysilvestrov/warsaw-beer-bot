@@ -526,7 +526,7 @@ export async function orphanTriage(deps: OrphanTriageDeps): Promise<void> {
     // the issue: a label it cannot remember only looks like the owner's and is left alone.
     const rememberSeverity = async (issue: number, label: string, at: Date): Promise<void> => {
       try {
-        rememberPending(db, issue, label, at);
+        rememberPending(db, issue, label, at, []);
         settlePending(db, issue, await github.listLabelEvents(issue), clock());
       } catch (err) {
         log.warn({ err, issue }, 'orphan-triage: severity label not remembered');

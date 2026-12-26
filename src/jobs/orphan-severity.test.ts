@@ -264,6 +264,18 @@ describe('whose label it is', () => {
   });
 });
 
+it('a label the owner put and took off seconds before the bot put its own is not taken for the bot\'s', async () => {
+  orphan('Beer', ISSUE, { onTap: true });
+  github.put(ISSUE, 'Severity-3');
+  github.take(ISSUE, 'Severity-3');
+  clock += 3_000;
+  await run();
+  clock += DAY;
+  pour([]);
+  await run();
+  expect(github.labels(ISSUE)).toEqual(['Severity-4']);
+});
+
 describe('a run that broke off', () => {
   beforeEach(async () => {
     orphan('Beer', ISSUE, { onTap: true });

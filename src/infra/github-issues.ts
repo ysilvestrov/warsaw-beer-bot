@@ -26,6 +26,7 @@ export interface GithubIssuesClient {
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
+const MAX_PASSES = 5;
 export function createGithubIssuesClient(cfg: {
   token: string;
   repo: string;
@@ -64,12 +65,12 @@ export function createGithubIssuesClient(cfg: {
   async function callAllPages<T>(url: string): Promise<T[]> {
     const query = url.includes('?') ? '&' : '?';
     const all: T[] = [];
-    for (let page = 1; page <= MAX_PAGES; page += 1) {
+    for (let page = 1; ; page += 1) {
       const items = await call<T[]>(`${url}${query}per_page=${PAGE_SIZE}&page=${page}`);
+      if (page > MAX_PAGES && items.length > 0) throw new Error(`GitHub GET ${url}: more than ${MAX_PAGES} pages`);
       all.push(...items);
       if (items.length < PAGE_SIZE) return all;
     }
-    throw new Error(`GitHub GET ${url}: more than ${MAX_PAGES} pages`);
   }
 
   return {
@@ -78,9 +79,17 @@ export function createGithubIssuesClient(cfg: {
         number: number; title: string; body: string | null;
         labels: { name: string }[]; created_at: string; pull_request?: unknown;
       };
-      const raw = await callAllPages<Raw>(`${base}/issues?state=open&labels=${encodeURIComponent(label)}`);
-      // An issue opened between two requests shifts the pages, and one number comes twice.
-      const byNumber = new Map(raw.filter((r) => !r.pull_request).map((r) => [r.number, r]));
+      const byNumber = new Map<number, Raw>();
+      // An issue opened between two requests shifts the pages, and one number comes twice; one closed
+      // shifts them the other way, and an open issue is on neither page. So a list of several pages is
+      // read again until a pass brings nothing new.
+      for (let pass = 1; ; pass += 1) {
+        const raw = await callAllPages<Raw>(`${base}/issues?state=open&labels=${encodeURIComponent(label)}`);
+        const fresh = raw.filter((r) => !r.pull_request && !byNumber.has(r.number));
+        fresh.forEach((r) => byNumber.set(r.number, r));
+        if (raw.length <= PAGE_SIZE || (pass > 1 && fresh.length === 0)) break;
+        if (pass === MAX_PASSES) throw new Error(`GitHub: the open "${label}" issues kept changing for ${MAX_PASSES} reads`);
+      }
       return [...byNumber.values()].map((r) => ({
         number: r.number,
         title: r.title,
