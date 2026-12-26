@@ -7,10 +7,10 @@ import {
 } from '../storage/enrich_failures';
 import { inspectOrphanIssue } from './orphan-closeout';
 import {
-  parseVerdictFile, applyVerdicts, isVerdictFileStale, verdictFileAgeMs, formatAge,
+  parseVerdictFile, applyVerdicts, refuseVerdictFile, isVerdictFileStale, verdictFileAgeMs, formatAge,
   summarizeVerdictFile, STALE_VERDICT_FILE_MS,
 } from './adjudicate-apply';
-import type { Verdict } from './adjudicate-issue-rows';
+import type { Verdict, VerdictFile } from './adjudicate-issue-rows';
 
 function fresh() {
   const db = openDb(':memory:');
@@ -595,5 +595,48 @@ describe('verdict-file staleness (#576 I3)', () => {
       'issue 576, probed_at 2026-09-02T10:00:00.000Z (30m ago), '
       + '4 verdicts: 1 rescued / 1 unrescued / 1 inconclusive / 1 already marked',
     );
+  });
+});
+
+describe('refuseVerdictFile', () => {
+  const OWN = 'a'.repeat(40);
+  const OTHER = 'b'.repeat(40);
+  const FRESH = '2026-09-02T11:00:00.000Z';
+  const NEXT_DAY = '2026-09-03T11:00:00.000Z';
+  const base = { beer_id: 1, brewery: 'Mad Brew', name: 'Row 1', lookup_count: 0, lookup_at: null, rearm_count: 0 };
+  const rescued: Verdict = { ...base, verdict: 'rescued', bid: 3615616, abv: null, real_failure_count: 1 };
+  const unrescued: Verdict = { ...base, beer_id: 2, verdict: 'unrescued' };
+  const file = (verdicts: Verdict[], code_revision?: string | null): VerdictFile =>
+    ({ issue: 576, probed_at: '2026-09-02T10:00:00.000Z', verdicts, code_revision });
+
+  it('accepts rescued verdicts probed by the deployed revision', () => {
+    expect(refuseVerdictFile(file([rescued, unrescued], OWN), { nowIso: FRESH, force: false, revision: OWN })).toBeNull();
+  });
+
+  it.each([
+    ['another revision', OTHER, OWN, false],
+    ['another revision, forced', OTHER, OWN, true],
+    ['an unknown probe revision', null, OWN, true],
+    ['no probe revision', undefined, OWN, true],
+    ['an unknown own revision', OWN, null, true],
+    ['both unknown', null, null, true],
+  ])('refuses a file with one rescued verdict and %s', (_what, probed, revision, force) => {
+    expect(refuseVerdictFile(file([unrescued, rescued], probed), { nowIso: FRESH, force, revision }))
+      .toMatch(/^refusing: this file has rescued verdicts probed by /);
+  });
+
+  it('asks no revision of a file with negative verdicts only', () => {
+    expect(refuseVerdictFile(file([unrescued]), { nowIso: FRESH, force: false, revision: null })).toBeNull();
+  });
+
+  it('refuses an old file unless forced', () => {
+    expect(refuseVerdictFile(file([rescued], OWN), { nowIso: NEXT_DAY, force: false, revision: OWN }))
+      .toMatch(/older than the staleness window/);
+    expect(refuseVerdictFile(file([rescued], OWN), { nowIso: NEXT_DAY, force: true, revision: OWN })).toBeNull();
+  });
+
+  it('refuses a probe time in the future even when forced', () => {
+    expect(refuseVerdictFile(file([unrescued]), { nowIso: '2026-09-02T09:00:00.000Z', force: true, revision: null }))
+      .toBe('refusing: verdict file probe time is in the future');
   });
 });

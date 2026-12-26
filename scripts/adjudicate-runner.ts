@@ -1,17 +1,21 @@
 import { writeFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import pino from 'pino';
 import { loadEnv } from '../src/config/env';
 import { openDb } from '../src/storage/db';
 import { loadOperatorEnv } from './operator-env';
 import { probeIssueRows, summarizeProbe } from '../src/jobs/adjudicate-issue-rows';
 import {
-  parseVerdictFile, applyVerdicts, isVerdictFileStale, verdictFileAgeMs, summarizeVerdictFile,
+  parseVerdictFile, applyVerdicts, refuseVerdictFile, summarizeVerdictFile,
 } from '../src/jobs/adjudicate-apply';
 import { parseAdjudicateArgs } from '../src/jobs/adjudicate-args';
 import { lookupBeer } from '../src/domain/untappd-lookup';
 import { CANARY_QUERY } from '../src/jobs/enrich-orphans';
 import { ALGOLIA_DEFAULTS, createAlgoliaSearch } from '../src/sources/untappd/algolia';
 import { isCircuitOpen } from '../src/domain/untappd-circuit';
+import { deployedTreeRevision } from '../src/release/deployed-revision';
+
+const ROOT = join(__dirname, '..');
 
 loadOperatorEnv();
 
@@ -33,18 +37,8 @@ async function main(argv: string[]): Promise<number> {
       // which run, how old, what it contains. A bare "marked N, already marked M" after the fact
       // told them nothing about which file they'd just trusted.
       console.log(summarizeVerdictFile(file, nowIso));
-      if (verdictFileAgeMs(file, nowIso) < 0) {
-        console.error('refusing: verdict file probe time is in the future');
-        return 1;
-      }
-      if (isVerdictFileStale(file, nowIso) && !parsed.force) {
-        console.error(
-          'refusing: this verdict file is older than the staleness window — a row it names may '
-          + 'have moved since (re-armed, re-triaged, retired). Re-probe the issue, or pass '
-          + '--force to apply it anyway.',
-        );
-        return 1;
-      }
+      const refusal = refuseVerdictFile(file, { nowIso, force: parsed.force, revision: deployedTreeRevision(ROOT) });
+      if (refusal !== null) { console.error(refusal); return 1; }
       const report = applyVerdicts(db, file, nowIso);
       console.log(`unrescued marked ${report.marked}, already marked ${report.alreadyMarked}; rescued marked ${report.rescuedMarked}, already marked ${report.rescuedAlreadyMarked}`);
       for (const s of report.skipped) console.log(`  skipped ${s.beer_id}: ${s.reason}`);
@@ -54,6 +48,8 @@ async function main(argv: string[]): Promise<number> {
     // parsed.mode === 'probe'
     const { issue, limit } = parsed;
     const env = loadEnv();
+    // Read before the probe: a deploy in the middle must not lend its revision to the old code's verdicts.
+    const codeRevision = deployedTreeRevision(ROOT);
     // Композиційний корінь (`src/index.ts:95`) додає сюди ще `refreshKeys`, який тягне свіжі
     // ключі зі сторінки пошуку. Тут він свідомо НЕ потрібен (#576): прогін короткий і ручний, а
     // протухлий ключ проявляється як провал канарки — тобто саме як «нічого не пишемо», що
@@ -89,9 +85,12 @@ async function main(argv: string[]): Promise<number> {
       return 1;
     }
     const path = `/tmp/adjudicate-${issue}-${Date.now()}.json`;
-    writeFileSync(path, JSON.stringify(out.file, null, 2));
+    writeFileSync(path, JSON.stringify({ ...out.file, code_revision: codeRevision }, null, 2));
     for (const v of out.file.verdicts) console.log(`  ${v.beer_id}  ${v.verdict}  ${v.brewery} / ${v.name}`);
     console.log(summarizeProbe(out.file));
+    if (codeRevision === null) {
+      console.log('not a deployed tree: --apply will refuse this file if it has rescued verdicts');
+    }
     console.log(`\nverdicts written to ${path}`);
     console.log(`apply with: npm run adjudicate -- --apply ${path}`);
     return 0;

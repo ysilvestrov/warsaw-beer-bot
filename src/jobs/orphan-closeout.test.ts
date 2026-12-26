@@ -1,7 +1,10 @@
 import { openDb } from '../storage/db';
 import { migrate } from '../storage/schema';
 import { seedBeer } from '../storage/seed-beer.testing';
-import { recordEnrichFailure, setEnrichFailureReview, markRescued } from '../storage/enrich_failures';
+import {
+  recordEnrichFailure, setEnrichFailureReview, markRescued, markUnlocked, markUnrescued, hasCurrentRescueProof,
+} from '../storage/enrich_failures';
+import { rearmLookup, recordLookupNotFound } from '../storage/beers';
 import { insertLegacyDisposition } from '../storage/legacy-orphan-dispositions';
 import { cardAbv, cardText } from '../domain/card-text';
 import { inspectOrphanIssue } from './orphan-closeout';
@@ -116,5 +119,76 @@ it('keeps an unrescued replay without a disposition blocked', () => {
   expect(inspectOrphanIssue(db, 697)).toMatchObject({
     ready: false,
     rows: [{ beerId, state: 'blocked', reason: 'unrescued replay is not a closeout disposition' }],
+  });
+});
+
+// Spec 2026-12-26 per-row-unlock, probe П2: the life of a proved row after its lock is lifted.
+describe('a row whose free retry is in flight', () => {
+  const PENDING = 'free retry after positive replay pending';
+  const prove = (db: ReturnType<typeof fixture>['db'], beerId: number, rearmCount: number, probedAt: string) =>
+    markRescued(db, {
+      beerId, issueNumber: 697, bid: 3615616, brewery: 'Mad Brew', name: 'Row', abv: null,
+      lookupCount: 0, lookupAt: null, rearmCount, realFailureCount: 1, probedAt, appliedAt: probedAt,
+    });
+  function inFlight() {
+    const { db, add } = fixture();
+    const beerId = add('Row');
+    prove(db, beerId, 0, '2026-09-24T09:00:00Z');
+    rearmLookup(db, beerId);
+    markUnlocked(db, beerId, '2026-09-24T10:00:00Z');
+    return { db, beerId, row: () => inspectOrphanIssue(db, 697).rows[0] };
+  }
+  const fail = (db: ReturnType<typeof fixture>['db'], beerId: number, outcome: 'blocked' | 'not_found') =>
+    recordEnrichFailure(db, {
+      beer_id: beerId, brewery: 'Mad Brew', name: 'Row', search_url: '', source_url: '', outcome,
+      candidates_count: 0, candidates_summary: '', at: '2026-09-24T11:00:00Z',
+    });
+
+  it('is rescued, and the issue is ready', () => {
+    const { db, beerId } = inFlight();
+    expect(inspectOrphanIssue(db, 697)).toEqual({
+      issueNumber: 697, rows: [{ beerId, state: 'rescued', reason: PENDING }], repairs: [], ready: true,
+    });
+  });
+
+  it('stays rescued after a blocked lookup, which learned nothing', () => {
+    const { db, beerId, row } = inFlight();
+    fail(db, beerId, 'blocked');
+    expect(row()).toEqual({ beerId, state: 'rescued', reason: PENDING });
+  });
+
+  it('is blocked after a failed retry, and re-triage onto the same issue does not restore the proof', () => {
+    const { db, beerId, row } = inFlight();
+    recordLookupNotFound(db, beerId, '2026-09-24T11:00:00Z');
+    fail(db, beerId, 'not_found');
+    expect(row().state).toBe('blocked');
+    expect(setEnrichFailureReview(db, beerId, 'parser_bug', 'again', '2026-09-24T12:00:00Z', 697)).toBe('written');
+    expect(row()).toEqual({ beerId, state: 'blocked', reason: 'no current positive replay or active disposition' });
+    expect(hasCurrentRescueProof(db, beerId, 697)).toBe(false);
+  });
+
+  it('stays rescued with a repeated positive replay, which grants no second retry', () => {
+    const { db, beerId, row } = inFlight();
+    expect(prove(db, beerId, 1, '2026-09-24T10:30:00Z')).toBe(true);
+    expect(row()).toEqual({ beerId, state: 'rescued', reason: PENDING });
+    expect(hasCurrentRescueProof(db, beerId, 697)).toBe(false);
+  });
+
+  it('is blocked by a newer negative replay', () => {
+    const { db, beerId, row } = inFlight();
+    markUnrescued(db, beerId, 697, '2026-09-24T10:30:00Z');
+    expect(row()).toEqual({ beerId, state: 'blocked', reason: 'unrescued replay is not a closeout disposition' });
+  });
+
+  it('is blocked when the card was renamed', () => {
+    const { db, beerId, row } = inFlight();
+    db.prepare("UPDATE beers SET name = 'Another' WHERE id = ?").run(beerId);
+    expect(row().state).toBe('blocked');
+  });
+
+  it('is blocked after one more re-arm without a new replay', () => {
+    const { db, beerId, row } = inFlight();
+    rearmLookup(db, beerId);
+    expect(row().state).toBe('blocked');
   });
 });

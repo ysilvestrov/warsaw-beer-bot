@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { deployedCommit, distDirOf, readDeployedRevision, REVISION_FILE } from './deployed-revision';
+import { deployedCommit, deployedTreeRevision, distDirOf, readDeployedRevision, REVISION_FILE } from './deployed-revision';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 
@@ -59,4 +59,29 @@ test('deployedCommit prefers the release identity and falls back to REVISION', (
   const release = 'f'.repeat(40);
   expect([deployedCommit(release, dist), deployedCommit(null, dist), deployedCommit(null, join(dist, 'none'))])
     .toEqual([release, SHA, null]);
+});
+
+describe('deployedTreeRevision', () => {
+  function tree(): string {
+    const root = mkdtempSync(join(tmpdir(), 'wbb-tree-'));
+    mkdirSync(join(root, 'dist'));
+    writeFileSync(join(root, 'dist', REVISION_FILE), `${SHA}\n`);
+    return root;
+  }
+
+  test('a deployed tree is the revision deploy.sh wrote', () => {
+    expect(deployedTreeRevision(tree())).toBe(SHA);
+  });
+
+  test('a git checkout is unknown although dist/REVISION exists', () => {
+    const root = tree();
+    mkdirSync(join(root, '.git'));
+    expect(deployedTreeRevision(root)).toBeNull();
+  });
+
+  test('a git worktree, where .git is a file, is unknown too', () => {
+    const root = tree();
+    writeFileSync(join(root, '.git'), 'gitdir: /elsewhere\n');
+    expect(deployedTreeRevision(root)).toBeNull();
+  });
 });

@@ -71,22 +71,43 @@ function proveRescued(db: ReturnType<typeof fresh>, beerId: number, issueNumber:
   })).toBe(true);
 }
 
+const lockState = (db: ReturnType<typeof fresh>, beerId: number) => db.prepare(
+  `SELECT ef.unlocked_at, b.rearm_count FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id
+    WHERE ef.beer_id = ?`).get(beerId);
+
 describe('unlockFixedOrphans', () => {
-  it('rolls back rearm when saving the withheld result fails', async () => {
+  it('keeps the unlock and leaves the day open when saving the report fails', async () => {
     const db = fresh();
     const beerId = seedLocked(db, 'Proved row', 'matcher_bug', 697);
     proveRescued(db, beerId, 697);
+    seedLocked(db, 'Unproved row', 'matcher_bug', 698);
     db.exec(`CREATE TRIGGER reject_unlock_result BEFORE INSERT ON job_state
       WHEN NEW.key = 'unlock_fixed_orphans_last_result'
       BEGIN SELECT RAISE(ABORT, 'result write failed'); END`);
-    await expect(unlockFixedOrphans({ db, log, github: stubGithub([]), now: NOW }))
-      .rejects.toThrow('result write failed');
-    expect(db.prepare('SELECT rearm_count FROM beers WHERE id = ?').get(beerId))
-      .toEqual({ rearm_count: 0 });
-    expect(db.prepare('SELECT unlocked_at FROM enrich_failures WHERE beer_id = ?').get(beerId))
-      .toEqual({ unlocked_at: null });
+    expect(await unlockFixedOrphans({ db, log, github: stubGithub([]), now: NOW })).toEqual({
+      unlocked: 1, issuesClosed: 0, withheld: 0, skippedReason: null, error: 'result write failed',
+    });
+    expect(lockState(db, beerId)).toEqual({ unlocked_at: '2026-08-16T07:00:00.000Z', rearm_count: 1 });
     expect(getJobState(db, UNLOCK_LAST_RESULT_KEY)).toBeNull();
     expect(getJobState(db, UNLOCK_LAST_RUN_KEY)).toBeNull();
+  });
+
+  it('rolls back every unlock when one fails, and still reports withheld rows', async () => {
+    const db = fresh();
+    const first = seedLocked(db, 'First proved', 'matcher_bug', 697);
+    const second = seedLocked(db, 'Second proved', 'matcher_bug', 697);
+    const unproved = seedLocked(db, 'Unproved row', 'matcher_bug', 698);
+    proveRescued(db, first, 697);
+    proveRescued(db, second, 697);
+    db.exec(`CREATE TRIGGER reject_unlock BEFORE UPDATE OF unlocked_at ON enrich_failures
+      WHEN NEW.beer_id = ${second} BEGIN SELECT RAISE(ABORT, 'unlock failed'); END`);
+    expect(await unlockFixedOrphans({ db, log, github: stubGithub([]), now: NOW })).toEqual({
+      unlocked: 0, issuesClosed: 1, withheld: 1, skippedReason: null, error: 'unlock failed',
+    });
+    expect(lockState(db, first)).toEqual({ unlocked_at: null, rearm_count: 0 });
+    expect(JSON.parse(getJobState(db, UNLOCK_LAST_RESULT_KEY)!)).toEqual({
+      date: '2026-08-16', withheld: [{ beerId: unproved, issueNumber: 698 }],
+    });
   });
 
   it('does not unlock an unproved row even if its issue was closed manually', async () => {
@@ -104,31 +125,74 @@ describe('unlockFixedOrphans', () => {
     expect(getBeer(db, beerId)?.untappd_lookup_count).toBe(3);
   });
 
-  it('does not unlock a row disposed while the GitHub request was in flight', async () => {
+  it('does not unlock or report a disposed row, even with a proof', async () => {
     const db = fresh();
     const beerId = seedLocked(db, 'Old card', 'parser_bug', 697);
     proveRescued(db, beerId, 697);
-    const github = stubGithub([]);
-    github.listOpenIssues = async () => {
-      insertLegacyDisposition(db, {
-        beerId, issueNumber: 697, cardBrewery: 'Mad Brew', cardName: 'Old card', cardAbv: null,
-        breweryText: cardText('Mad Brew'), nameText: cardText('Old card'), abvKey: cardAbv(null),
-        failureSourceUrl: '', reason: 'Historical identity unknown',
-        evidenceUrl: 'https://example.com/evidence', operator: 'maintainer',
-        inactiveAt: '2026-08-16T06:30:00Z',
-      });
-      return [];
-    };
-    const out = await unlockFixedOrphans({ db, log, github, now: NOW });
-    expect(out.unlocked).toBe(0);
-    expect(db.prepare('SELECT rearm_count FROM beers WHERE id = ?').get(beerId))
-      .toEqual({ rearm_count: 0 });
-    expect(db.prepare('SELECT unlocked_at FROM enrich_failures WHERE beer_id = ?').get(beerId))
-      .toEqual({ unlocked_at: null });
+    insertLegacyDisposition(db, {
+      beerId, issueNumber: 697, cardBrewery: 'Mad Brew', cardName: 'Old card', cardAbv: null,
+      breweryText: cardText('Mad Brew'), nameText: cardText('Old card'), abvKey: cardAbv(null),
+      failureSourceUrl: '', reason: 'Historical identity unknown',
+      evidenceUrl: 'https://example.com/evidence', operator: 'maintainer',
+      inactiveAt: '2026-08-16T06:30:00Z',
+    });
+    const out = await unlockFixedOrphans({ db, log, github: stubGithub([]), now: NOW });
+    expect([out.unlocked, out.withheld]).toEqual([0, 0]);
+    expect(lockState(db, beerId)).toEqual({ unlocked_at: null, rearm_count: 0 });
   });
 
-  // Red if the job stops comparing against the open set: rows whose fix shipped would stay
-  // locked forever, which is the permanent seal #377 spent a whole design removing.
+  // The open set is read before triage opens a new issue: that issue is missing, not closed.
+  it('does not report a row attached to an issue opened while the GitHub request was in flight', async () => {
+    const db = fresh();
+    const withheld = seedLocked(db, 'Closed issue row', 'parser_bug', 697);
+    const github = stubGithub([]);
+    github.listOpenIssues = async () => {
+      seedLocked(db, 'New issue row', 'parser_bug', 900);
+      return [];
+    };
+    await unlockFixedOrphans({ db, log, github, now: NOW });
+    expect(JSON.parse(getJobState(db, UNLOCK_LAST_RESULT_KEY)!).withheld)
+      .toEqual([{ beerId: withheld, issueNumber: 697 }]);
+  });
+
+  it('unlocks the proved row of an open issue and leaves its unproved neighbour locked', async () => {
+    const db = fresh();
+    const proved = seedLocked(db, 'Proved row', 'matcher_bug', 900);
+    const neighbour = seedLocked(db, 'Neighbour', 'matcher_bug', 900);
+    proveRescued(db, proved, 900);
+    expect(await unlockFixedOrphans({ db, log, github: stubGithub([{ number: 900 }]), now: NOW })).toEqual({
+      unlocked: 1, issuesClosed: 0, withheld: 0, skippedReason: null, error: null,
+    });
+    expect(lockState(db, proved)).toEqual({ unlocked_at: '2026-08-16T07:00:00.000Z', rearm_count: 1 });
+    expect(lockState(db, neighbour)).toEqual({ unlocked_at: null, rearm_count: 0 });
+  });
+
+  it.each([
+    ['name', "name = 'Renamed'", 0],
+    ['ABV', 'abv = 5.5', 0],
+    ['lookup count', 'untappd_lookup_count = 1', 0],
+    ['rearm count', 'rearm_count = 1', 1],
+  ])('does not unlock when the %s changed after the proof', async (_what, change, rearmCount) => {
+    const db = fresh();
+    const beerId = seedLocked(db, 'Proved row', 'matcher_bug', 900);
+    proveRescued(db, beerId, 900);
+    db.prepare(`UPDATE beers SET ${change} WHERE id = ?`).run(beerId);
+    const out = await unlockFixedOrphans({ db, log, github: stubGithub([{ number: 900 }]), now: NOW });
+    expect(out.unlocked).toBe(0);
+    expect(lockState(db, beerId)).toEqual({ unlocked_at: null, rearm_count: rearmCount });
+  });
+
+  it('unlocks without GitHub', async () => {
+    const db = fresh();
+    const beerId = seedLocked(db, 'Proved row', 'matcher_bug', 900);
+    proveRescued(db, beerId, 900);
+    const out = await unlockFixedOrphans({ db, log, github: null, now: NOW });
+    expect([out.unlocked, out.skippedReason]).toEqual([1, 'github_disabled']);
+    expect(lockState(db, beerId)).toEqual({ unlocked_at: '2026-08-16T07:00:00.000Z', rearm_count: 1 });
+  });
+
+  // Red if proved rows are never unlocked: they would stay locked forever, which is the
+  // permanent seal #377 spent a whole design removing.
   it('unlocks rows whose issue left the open set and re-arms their backoff', async () => {
     const db = fresh();
     const closedIssue = seedLocked(db, 'Bitter Cost', 'matcher_bug', 347);
@@ -152,54 +216,56 @@ describe('unlockFixedOrphans', () => {
   });
 
   // Red if the pagination guard is removed. listOpenIssues fetches per_page=100 with no
-  // pagination, so a full page may be a TRUNCATED open set — and acting on a truncated open
-  // set unlocks rows corpus-wide, silently, in one run.
-  it('unlocks nothing when the open-issue page comes back full', async () => {
+  // pagination, so a full page may be a TRUNCATED open set, and the report would name rows
+  // whose issue is open. The proved row does not wait for it.
+  it('skips the report but still unlocks when the open-issue page comes back full', async () => {
     const db = fresh();
-    seedLocked(db, 'Bitter Cost', 'matcher_bug', 347);
+    proveRescued(db, seedLocked(db, 'Bitter Cost', 'matcher_bug', 347), 347);
+    seedLocked(db, 'Unproved row', 'matcher_bug', 348);
     const hundred = Array.from({ length: 100 }, (_, i) => ({ number: 1000 + i }));
 
     const out = await unlockFixedOrphans({ db, log, github: stubGithub(hundred), now: NOW });
 
-    expect(out.unlocked).toBe(0);
-    expect(out.skippedReason).toBe('open_issue_page_full');
-    // And the day is not closed, so the next tick can still do the real work.
+    expect(out).toEqual({
+      unlocked: 1, issuesClosed: 0, withheld: 0, skippedReason: 'open_issue_page_full', error: null,
+    });
+    // And the day is not closed, so the next tick can still do the report.
     expect(getJobState(db, UNLOCK_LAST_RUN_KEY)).toBeNull();
+    expect(getJobState(db, UNLOCK_LAST_RESULT_KEY)).toBeNull();
   });
 
-  // Red if job_state idempotency is dropped: the job would re-arm the same rows on every
-  // tick, resetting the backoff of rows legitimately working through their retries.
-  it('runs once per Warsaw day', async () => {
+  // The report runs once per Warsaw day; unlocking does not wait for tomorrow. A row already
+  // unlocked is not re-armed again on the next tick.
+  it('reports once per Warsaw day and unlocks on every tick', async () => {
     const db = fresh();
-    proveRescued(db, seedLocked(db, 'Bitter Cost', 'matcher_bug', 347), 347);
-    const deps = { db, log, github: stubGithub([]), now: NOW };
+    const first = seedLocked(db, 'First', 'matcher_bug', 347);
+    const second = seedLocked(db, 'Second', 'matcher_bug', 347);
+    proveRescued(db, first, 347);
+    const deps = { db, log, github: stubGithub([{ number: 347 }]), now: NOW };
 
     expect((await unlockFixedOrphans(deps)).unlocked).toBe(1);
-    const second = await unlockFixedOrphans(deps);
-    expect(second.unlocked).toBe(0);
-    expect(second.skippedReason).toBe('done_today');
+    proveRescued(db, second, 347);
+    const next = await unlockFixedOrphans(deps);
+    expect([next.unlocked, next.skippedReason]).toEqual([1, 'done_today']);
+    expect(lockState(db, first)).toEqual({ unlocked_at: '2026-08-16T07:00:00.000Z', rearm_count: 1 });
+    expect((await unlockFixedOrphans(deps)).unlocked).toBe(0);
   });
 
-  // Red if a GitHub failure is allowed to close the day: one 502 would cost every locked row
-  // a full day of reachability — the failure mode #316 fixed for triage.
-  it('does not close the day when GitHub fails', async () => {
+  // Red if a GitHub failure is allowed to close the day (#316) or to hold a proved row.
+  it('unlocks and does not close the day when GitHub fails', async () => {
     const db = fresh();
     proveRescued(db, seedLocked(db, 'Bitter Cost', 'matcher_bug', 347), 347);
-    const failing = {
-      listOpenIssues: async () => { throw new Error('GitHub GET: 502'); },
-      createIssue: async () => { throw new Error('unexpected'); },
-      commentOnIssue: async () => { throw new Error('unexpected'); },
-      addLabel: async () => { throw new Error('unexpected addLabel'); },
-      removeLabel: async () => { throw new Error('unexpected removeLabel'); },
-      setIssueBody: async () => { throw new Error('unexpected setIssueBody'); },
-    } as GithubIssuesClient;
+    seedLocked(db, 'Unproved row', 'matcher_bug', 348);
+    const failing = stubGithub([]);
+    failing.listOpenIssues = async () => { throw new Error('GitHub GET: 502'); };
 
-    const first = await unlockFixedOrphans({ db, log, github: failing, now: NOW });
-    expect(first.error).toContain('502');
+    expect(await unlockFixedOrphans({ db, log, github: failing, now: NOW })).toEqual({
+      unlocked: 1, issuesClosed: 0, withheld: 0, skippedReason: null, error: 'GitHub GET: 502',
+    });
     expect(getJobState(db, UNLOCK_LAST_RUN_KEY)).toBeNull();
 
     const second = await unlockFixedOrphans({ db, log, github: stubGithub([]), now: NOW });
-    expect(second.unlocked).toBe(1);
+    expect([second.unlocked, second.withheld]).toEqual([0, 1]);
   });
 
   // Red if the job selects on class alone. A verdict with no issue names no fix, so "the fix
