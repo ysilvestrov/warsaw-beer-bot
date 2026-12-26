@@ -840,11 +840,7 @@ const remapSql = instruction.slice(
   instruction.indexOf(REMAP_OPEN) + 'sqlite3 -readonly /tmp/wbb-agent/snapshot.db "'.length,
   instruction.indexOf('" > /tmp/wbb-agent/decision-new/<дата>-remap-<N>-<C>.json'),
 );
-const COVERAGE_OPEN = 'sqlite3 -readonly /tmp/wbb-agent/snapshot.db "WITH latest AS (';
-const coverageSql = instruction.slice(
-  instruction.indexOf(COVERAGE_OPEN) + 'sqlite3 -readonly /tmp/wbb-agent/snapshot.db "'.length,
-  instruction.indexOf(' FROM enrich_failures ef WHERE ef.beer_id IN (<ids>)"', instruction.indexOf(COVERAGE_OPEN)) + ' FROM enrich_failures ef WHERE ef.beer_id IN (<ids>)'.length,
-);
+const coverageSql = /"(WITH latest AS \([^"]+ef\.beer_id IN \(<ids>\)[^"]*)"/.exec(instruction)![1];
 
 function remapWorld() {
   const dir = makeTempDirectory('wbb-remap-sql-');
@@ -934,6 +930,20 @@ test('deferred rows are measured again before the stop that takes the issue out 
   const step = instruction.slice(instruction.indexOf('«Куди» = «відкласти» — зупинка'));
   expect(step.slice(0, step.indexOf('   - `rows` непорожній, а умова'))).toContain(
     'виконай для кожного рядка «відкласти» обидва запити кроку 2\n     розділу 10б на зліпку цього прогону.');
+});
+
+test('the coverage SQL leaves out retired and linked rows', () => {
+  const w = remapWorld();
+  const sql = coverageSql.replace('<ids>', String(w.fresh));
+  const count = () => w.db.prepare(sql).pluck().get();
+  const waiting = count();
+  w.db.prepare('UPDATE beers SET untappd_id = 9 WHERE id = ?').run(w.fresh);
+  const linked = count();
+  w.db.prepare('UPDATE beers SET untappd_id = NULL WHERE id = ?').run(w.fresh);
+  w.db.prepare("UPDATE enrich_failures SET retired_at = '2026-12-01T00:00:00.000Z' WHERE beer_id = ?").run(w.fresh);
+  const retired = count();
+  w.db.close();
+  expect([waiting, linked, retired]).toEqual([1, 0, 0]);
 });
 
 test('the child issue template puts the agent\'s first line first and the scope block last', () => {
