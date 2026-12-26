@@ -3,6 +3,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { openDb } from '../src/storage/db';
 import { upsertMatch } from '../src/storage/match_links';
+import { upsertPub } from '../src/storage/pubs';
+import { createSnapshot, insertTaps } from '../src/storage/snapshots';
 import { migrate } from '../src/storage/schema';
 import { seedBeer } from '../src/storage/seed-beer.testing';
 import { makeTempDirectory } from './test-temp';
@@ -1206,12 +1208,11 @@ test('the stale-tap query counts pubs whose last snapshot, older than three days
     return id;
   };
   const [silent, fresh, gone] = [beer('silent'), beer('fresh'), beer('gone')];
-  const snapshot = (pub: string, ageDays: number, taps: string[]) => {
-    db.prepare('INSERT OR IGNORE INTO pubs (slug, name, city) VALUES (?, ?, ?)').run(pub, pub, 'warszawa');
-    const at = new Date(Date.now() - ageDays * 86_400_000).toISOString();
-    const id = db.prepare('INSERT INTO tap_snapshots (pub_id, snapshot_at) SELECT id, ? FROM pubs WHERE slug = ?').run(at, pub).lastInsertRowid;
-    taps.forEach((name, i) => db.prepare('INSERT INTO taps (snapshot_id, tap_number, beer_ref, brewery_ref) VALUES (?, ?, ?, ?)').run(id, i + 1, name, 'B'));
-  };
+  const snapshot = (pub: string, ageDays: number, taps: string[]) => insertTaps(
+    db,
+    createSnapshot(db, upsertPub(db, { slug: pub, name: pub, address: null, lat: null, lon: null, city: 'warszawa' }), new Date(Date.now() - ageDays * 86_400_000).toISOString()),
+    taps.map((beer_ref, i) => ({ tap_number: i + 1, beer_ref, brewery_ref: 'B', abv: null, ibu: null, style: null, u_rating: null })),
+  );
   snapshot('quiet', 9, ['gone']);
   snapshot('quiet', 5, ['silent']);
   snapshot('live', 1, ['fresh']);
