@@ -174,6 +174,13 @@ describe('a row whose free retry is in flight', () => {
     expect(hasCurrentRescueProof(db, beerId, 697)).toBe(false);
   });
 
+  it('is blocked after a re-arm that followed a repeated positive replay', () => {
+    const { db, beerId, row } = inFlight();
+    prove(db, beerId, 1, '2026-09-24T10:30:00Z');
+    rearmLookup(db, beerId);
+    expect(row()).toEqual({ beerId, state: 'blocked', reason: 'no current positive replay or active disposition' });
+  });
+
   it('is blocked by a newer negative replay', () => {
     const { db, beerId, row } = inFlight();
     markUnrescued(db, beerId, 697, '2026-09-24T10:30:00Z');
