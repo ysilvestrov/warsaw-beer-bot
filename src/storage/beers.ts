@@ -578,10 +578,11 @@ export interface LookupCandidate {
   review_class: string | null;
 }
 
-// #421: a verdict that names an unfixed bug is a settled question — while the issue is
-// open the answer cannot move, so re-asking Untappd spends quota on nothing AND burns the
-// row's four backoff attempts before its fix ships. The row is held out of both pools
-// until `unlock-fixed-orphans` sees its issue leave the open set and stamps `unlocked_at`.
+// #421: a verdict that names an unfixed bug is a settled question — until deployed code
+// resolves the row the answer cannot move, so re-asking Untappd spends quota on nothing AND
+// burns the row's four backoff attempts before its fix ships. The row is held out of both pools
+// until `unlock-fixed-orphans` finds the row's own current positive replay (`rescued_*`) and
+// stamps `unlocked_at`; whether the issue is open does not matter.
 //
 // Three conditions, each load-bearing: the class must name a fix owner (only matcher_bug
 // and parser_bug do), the row must name WHICH fix (`issue_number`, v23 — a verdict with no

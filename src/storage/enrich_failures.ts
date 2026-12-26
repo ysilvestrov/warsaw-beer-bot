@@ -22,8 +22,8 @@ export interface EnrichFailureRow {
 // row is cleared (clearEnrichFailure) when the beer eventually matches, and
 // CASCADE-deleted if the beer row is removed.
 //
-// #421 beat 2: a row carrying `unlocked_at` is spending the free retry granted when its
-// issue left the open set. Reaching this statement means that retry FAILED, which is the
+// #421 beat 2: a row carrying `unlocked_at` is spending the free retry granted by its own
+// positive replay. Reaching this statement means that retry FAILED, which is the
 // evidence that the verdict outlived the fix it named — so the verdict is retired and the
 // row rejoins the triage pool with a fresh failure record. `unlocked_at` resets
 // unconditionally: the only way a row gets here with it set is that its bet just settled.
@@ -164,8 +164,8 @@ export function listLockedRows(
 }
 
 // #558: «цей фікс на момент проби рядок не рятує». НЕ термінальний у сенсі retired_at: рядок
-// лишається в пулі й доживає свій бекоф; маркер лише прибирає безкоштовне обнулення лічильника
-// при закритті issue — тепер для нього потрібен позитивний proof. review_class зберігається
+// лишається у своєму стані й бекофі; маркер лише виключає чинний позитивний proof, а замок знімає
+// тільки він. review_class зберігається
 // (клас каже, ЯКИЙ це дефект; маркер — що конкретний вимір до нього не дотягнувся).
 // #1087: маркер — останній негативний вимір, тож запис безумовний: він замінює свій маркер
 // (новий час) і чужий. Чи можна замінити, вирішує викликач у своїй транзакції — applyVerdicts
@@ -259,6 +259,27 @@ export function hasCurrentRescueProof(db: DB, beerId: number, issueNumber: numbe
       AND b.abv IS ef.rescued_abv AND b.untappd_lookup_count = ef.rescued_lookup_count
       AND b.untappd_lookup_at IS ef.rescued_lookup_at
       AND b.rearm_count = ef.rescued_rearm_count
+      AND NOT EXISTS (SELECT 1 FROM legacy_orphan_dispositions lod
+        WHERE lod.beer_id = ef.beer_id AND lod.reopened_at IS NULL)`)
+    .get(beerId, issueNumber) !== undefined;
+}
+
+// The row's free retry has been granted and not spent yet: unlocked on this issue's proof, no lookup
+// since. hasCurrentRescueProof is false here by design (it gates the grant, so it may not hold twice),
+// yet for the closeout the row is still rescued. rearm_count is the proof's own or one more: the
+// unlock re-arms once, and a repeated positive replay in flight re-reads the current count. An empty
+// unrescued_at is required because a newer negative replay beats the older proof. A `blocked` lookup
+// learned nothing and leaves the state as it is.
+export function isRescueInFlight(db: DB, beerId: number, issueNumber: number): boolean {
+  return db.prepare(`SELECT 1 FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id
+    WHERE ef.beer_id = ? AND ef.issue_number = ? AND ef.rescued_issue = ef.issue_number
+      AND ef.rescued_bid > 0 AND ef.rescued_at IS NOT NULL
+      AND ef.unlocked_at IS NOT NULL AND ef.unrescued_at IS NULL
+      AND ef.review_class IN ('parser_bug', 'matcher_bug')
+      AND ef.retired_at IS NULL AND b.untappd_id IS NULL
+      AND b.brewery IS ef.rescued_brewery AND b.name IS ef.rescued_name
+      AND b.abv IS ef.rescued_abv AND b.untappd_lookup_count = 0
+      AND b.rearm_count - ef.rescued_rearm_count IN (0, 1)
       AND NOT EXISTS (SELECT 1 FROM legacy_orphan_dispositions lod
         WHERE lod.beer_id = ef.beer_id AND lod.reopened_at IS NULL)`)
     .get(beerId, issueNumber) !== undefined;

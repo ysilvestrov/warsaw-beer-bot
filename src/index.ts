@@ -399,11 +399,9 @@ async function main(): Promise<void> {
         search: algoliaSearch, probeLimit: env.TRIAGE_PROBE_LIMIT,
       }).catch((e) => log.error({ err: e }, 'orphan-triage cron'));
     }),
-    // #421: re-arm rows whose issue left the open set. Hourly tick, once per Warsaw day via
-    // job_state inside the job — same UTC-tick pattern as triage, since node-cron's timezone
-    // pin is unreliable on this host. Hourly rather than daily is deliberate: a GitHub
-    // failure returns WITHOUT closing the day, so the next tick retries within the hour
-    // instead of costing every locked row a day of reachability.
+    // #421: every tick unlocks rows with a current positive replay (database only), so a proved row
+    // waits an hour at most. The report of rows withheld after their issue closed runs once per
+    // Warsaw day via job_state inside the job; a GitHub failure leaves the day open for the next tick.
     cron.schedule('20 * * * *', () => {
       unlockFixedOrphans({ db, log, github: triageGithub })
         .catch((e) => log.error({ err: e }, 'unlock-fixed-orphans cron'));

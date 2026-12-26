@@ -1,6 +1,6 @@
 import type { DB } from '../storage/db';
 import { cardAbv, cardText } from '../domain/card-text';
-import { hasCurrentRescueProof } from '../storage/enrich_failures';
+import { hasCurrentRescueProof, isRescueInFlight } from '../storage/enrich_failures';
 import { findActiveDispositionForBeer } from '../storage/legacy-orphan-dispositions';
 
 export interface CloseoutRow {
@@ -37,6 +37,9 @@ export function inspectOrphanIssue(db: DB, issueNumber: number): CloseoutReport 
     }
     if (hasCurrentRescueProof(db, beerId, issueNumber)) {
       return { beerId, state: 'rescued', reason: 'current positive replay' };
+    }
+    if (isRescueInFlight(db, beerId, issueNumber)) {
+      return { beerId, state: 'rescued', reason: 'free retry after positive replay pending' };
     }
     const reason = row.retired_at !== null ? 'retired without a closeout disposition'
       : row.untappd_id !== null ? 'matched beer still has a failure row'

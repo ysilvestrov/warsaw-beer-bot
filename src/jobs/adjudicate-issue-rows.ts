@@ -33,8 +33,8 @@ export interface VerdictFile {
   verdicts: Verdict[];
   /**
    * The commit (40 hex) of the code that probed this file; null when that code did not know its
-   * own revision. Absent in files written by scripts/adjudicate-runner.ts and by older releases.
-   * The data-agent's `apply` refuses a file whose revision is not the one it runs now: a verdict
+   * own revision (the manual probe outside a deployed tree). Absent in files of older releases.
+   * The data-agent's `apply` and, for rescued verdicts, `adjudicate --apply` refuse a file whose revision is not the one it runs now: a verdict
    * measured by one matcher must not be applied after another one was deployed.
    */
   code_revision?: string | null;

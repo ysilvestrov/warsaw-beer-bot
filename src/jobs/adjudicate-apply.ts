@@ -194,6 +194,28 @@ export function isVerdictFileStale(file: VerdictFile, nowIso: string): boolean {
   return !Number.isFinite(age) || age < 0 || age > STALE_VERDICT_FILE_MS;
 }
 
+// Why `adjudicate --apply` must not apply this file at all, or null. `force` waives the age only: a
+// positive verdict lifts the row's lock within the hour, so it must come from the code that is
+// deployed now, as the data-agent's `apply` already demands; two unknown revisions are not the same.
+export function refuseVerdictFile(
+  file: VerdictFile,
+  opts: { nowIso: string; force: boolean; revision: string | null },
+): string | null {
+  if (verdictFileAgeMs(file, opts.nowIso) < 0) return 'refusing: verdict file probe time is in the future';
+  if (file.verdicts.some((v) => v.verdict === 'rescued')
+    && (opts.revision === null || file.code_revision !== opts.revision)) {
+    return `refusing: this file has rescued verdicts probed by ${file.code_revision ?? 'an unknown revision'}, `
+      + `and the code here is ${opts.revision ?? 'not a known deployed revision'}. Probe and apply from the `
+      + 'deployed tree (/opt/warsaw-beer-bot); --force does not waive this.';
+  }
+  if (isVerdictFileStale(file, opts.nowIso) && !opts.force) {
+    return 'refusing: this verdict file is older than the staleness window — a row it names may '
+      + 'have moved since (re-armed, re-triaged, retired). Re-probe the issue, or pass '
+      + '--force to apply it anyway.';
+  }
+  return null;
+}
+
 // Short, human-readable age for the pre-apply print and the refusal message. Deliberately coarse
 // (one decimal on hours) — an operator deciding whether to trust a file does not need seconds.
 export function formatAge(ms: number): string {

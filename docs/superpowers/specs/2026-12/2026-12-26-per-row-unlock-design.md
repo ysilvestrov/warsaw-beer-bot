@@ -1,7 +1,7 @@
 # Замок знімається з рядка за його власним доказом, а порожні issue закриває агент
 
 Дата: 2026-12-26
-Статус: чекає на затвердження
+Статус: затверджено 2026-12-26 (мердж PR 1184)
 Spec-review: codex/gpt-6.1-sol @ f2ddab6 (author: claude) — 3 findings: 3 fixed, 0 rejected
 
 Змінює `2026-08-15-421-fix-keyed-lock-design.md` і `2026-09-24-697-orphan-closeout-gate-design.md` (коли

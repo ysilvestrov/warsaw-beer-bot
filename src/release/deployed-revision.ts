@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readReleaseIdentity } from './identity';
 
 /** 40 hex chars of the commit deploy.sh built this dist/ from; null when unknown. */
 export type DeployedRevision = string | null;
@@ -32,3 +33,13 @@ export function readDeployedRevision(
 /** The commit this process runs: release.json's sha in an image, dist/REVISION on the flat host. */
 export const deployedCommit = (releaseSha: string | null, distDir: string): DeployedRevision =>
   releaseSha ?? readDeployedRevision(distDir);
+
+/**
+ * The commit whose SOURCE a `tsx` command under `root` runs; null when that is not known. A git
+ * checkout is never known: its dist/REVISION names the last build there, and the sources have moved
+ * on with every pull and edit. In a deployed tree one deploy brings both the sources and the revision.
+ */
+export function deployedTreeRevision(root: string): DeployedRevision {
+  if (existsSync(join(root, '.git'))) return null;
+  return deployedCommit(readReleaseIdentity({ root, required: false }).releaseSha, join(root, 'dist'));
+}
