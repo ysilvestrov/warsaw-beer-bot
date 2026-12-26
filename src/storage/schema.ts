@@ -1166,6 +1166,28 @@ export const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
       CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs (started_at);
     `,
   },
+  {
+    version: 54,
+    // Rows that left an issue (spec 2026-12-26-factory-outcome-status-design.md). A linked orphan's
+    // row is deleted, directly or by the cascade from beers, in seven places; the trigger sees them all.
+    // No foreign key and no constraint a row of enrich_failures could break: a failed insert would
+    // undo the deletion. A future rebuild of enrich_failures must recreate the trigger. Idempotent.
+    sql: `
+      CREATE TABLE IF NOT EXISTS orphan_exits (
+        id           INTEGER PRIMARY KEY,
+        beer_id      INTEGER NOT NULL,
+        issue_number INTEGER NOT NULL,
+        exited_at    TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS orphan_exits_at ON orphan_exits (exited_at);
+      CREATE TRIGGER IF NOT EXISTS orphan_exit AFTER DELETE ON enrich_failures
+      WHEN OLD.issue_number IS NOT NULL
+      BEGIN
+        INSERT INTO orphan_exits (beer_id, issue_number, exited_at)
+        VALUES (OLD.beer_id, OLD.issue_number, strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+      END;
+    `,
+  },
 ];
 
 export function migrate(db: DB): void {

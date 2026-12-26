@@ -17,6 +17,7 @@ export interface StatusReport {
   footers: string[];
   events: string[];
   agents: string[];
+  factory: string[];
   users: string[];
   trends: string[];
 }
@@ -44,6 +45,7 @@ export function renderStatusReport(r: StatusReport): string {
     ...(r.footers.length === 0 ? [] : [r.footers.map((x) => `ℹ️ ${x}`)]),
     ...section('Події', r.events),
     ...section('Агенти', r.agents),
+    ...section('Фабрика', r.factory),
     ...section('Живі користувачі', r.users),
     ...section('Тренди', r.trends),
   ];

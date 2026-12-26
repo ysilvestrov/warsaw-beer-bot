@@ -118,6 +118,24 @@ describe('cleanupPollutedOntap', () => {
     expect(row.normalized_brewery).toBe('wagabunda');
   });
 
+  test.each([[null, 0], [77, 1]])('a merge into a beer with untappd_id %s leaves %i exits from the issue', async (untappdId, exits) => {
+    const db = fresh();
+    seedBeer(db, {
+      untappd_id: untappdId, name: 'Oxymel', brewery: 'Wagabunda Brewery', style: 'Sour Ale', abv: 4.5,
+      rating_global: null, normalized_name: 'oxymel', normalized_brewery: 'wagabunda',
+    });
+    const polluted = seedBeer(db, {
+      untappd_id: null, name: 'Wagabunda Brewery Oxymel 14°·4,5% — Sour Ale', brewery: 'Wagabunda Brewery',
+      style: null, abv: 4.5, rating_global: null,
+      normalized_name: 'wagabunda brewery oxymel 14 4 5 ale', normalized_brewery: 'wagabunda',
+    });
+    db.prepare(`INSERT INTO enrich_failures (beer_id, brewery, name, search_url, source_url, outcome, candidates_count,
+      candidates_summary, fail_count, last_at, review_class, issue_number)
+      VALUES (?, 'b', 'n', '', '', 'not_found', 0, '', 1, '2026-12-01T00:00:00Z', 'matcher_bug', 700)`).run(polluted);
+    expect(await cleanupPollutedOntap(db, silentLog)).toEqual({ rewritten: 0, merged: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM orphan_exits').get()).toEqual({ n: exits });
+  });
+
   test('polluted + ontap canonical → merge with match_links + checkins repointed', async () => {
     const db = fresh();
     const cleanId = seedBeer(db, {

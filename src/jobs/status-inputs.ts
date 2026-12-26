@@ -1,5 +1,5 @@
 import type { DB } from '../storage/db';
-import type { AgentsInputs, Avail, DeployFacts, FestInputs, StatusInputs } from '../domain/status/types';
+import type { AgentsInputs, Avail, DeployFacts, FactoryGithub, FestInputs, StatusInputs } from '../domain/status/types';
 import type { AgentId } from '../domain/agents';
 import type { AgentCounts } from '../domain/agent-activity';
 import { warsawDayStartUtc } from '../domain/warsaw-time';
@@ -34,6 +34,8 @@ export interface StatusInputOptions {
   hostPatchUid?: number;
   /** The agents' GitHub records for the previous Warsaw day, read before the report (it is async). */
   agentsGithub?: Avail<Record<AgentId, AgentCounts>>;
+  /** Open orphan issues and the owner's queue, read from GitHub before the report (it is async). */
+  factoryGithub?: FactoryGithub;
   /** Production against main, read from GitHub before the report (it is async). */
   deploy?: DeployFacts;
 }
@@ -53,6 +55,11 @@ function readAgents(db: DB, now: Date, github: StatusInputOptions['agentsGithub'
     runs = { ok: false, reason: 'таблицю прогонів не прочитано' };
   }
   return { runs, github: github ?? { ok: false, reason: 'GitHub не налаштовано' } };
+}
+
+/** The factory's GitHub numbers as «нема даних» for one reason. */
+export function unreadFactory(reason: string): FactoryGithub {
+  return { openIssues: { ok: false, reason }, waiting: { ok: false, reason } };
 }
 
 /** Every part of the deploy state as «нема даних» for one reason. */
@@ -200,6 +207,7 @@ export function collectStatusInputs(db: DB, now: Date, dateKey: string, opts: St
   const diag = readTestDiagnostics(now, opts.testDiagnosticsPath, opts.testDiagnosticsUid);
   const hostPatch = readHostPatchInput(now, opts);
   const metrics = collectStatus(db, now);
+  const factory = opts.factoryGithub ?? unreadFactory('GitHub не налаштовано');
   const historyDays = 2 * STATUS_RULES.historyDays - 1; // flows compare d-13..d-7 with d-6..today
   return {
     now,
@@ -208,6 +216,7 @@ export function collectStatusInputs(db: DB, now: Date, dateKey: string, opts: St
       ...metrics,
       diskBytesAvailable: diag.kind === 'ok' ? diag.bytesAvailable : null,
       inodesFree: diag.kind === 'ok' ? diag.inodesFree : null,
+      openTriageIssues: factory.openIssues.ok ? factory.openIssues.value : null,
     },
     history: listStatusSnapshots(db, shiftDate(dateKey, -historyDays), dateKey),
     canary: readCanary(db, now),
@@ -227,6 +236,7 @@ export function collectStatusInputs(db: DB, now: Date, dateKey: string, opts: St
     runtimeNode: process.versions.node,
     fest: readFest(db, now, opts.festEyes ?? { mcp: false, server: false }),
     agents: readAgents(db, now, opts.agentsGithub),
+    factory,
     deploy: opts.deploy ?? unreadDeploy('не підключено'),
   };
 }

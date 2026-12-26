@@ -20,15 +20,18 @@ import { computeTrends } from '../domain/status/trends';
 import { renderStatusReport } from '../domain/status/render';
 import { shiftDate } from '../domain/status/helpers';
 import { STATUS_RULES } from '../domain/status/rules';
-import { collectStatusInputs, previousWarsawDay, unreadDeploy, type StatusInputOptions } from './status-inputs';
+import { collectStatusInputs, previousWarsawDay, unreadDeploy, unreadFactory, type StatusInputOptions } from './status-inputs';
 import { agentLines } from '../domain/status/agents';
+import { factoryLines } from '../domain/status/factory';
 import { TRACKED_AGENTS } from '../domain/status/rules';
 import type { AgentId } from '../domain/agents';
 import type { AgentCounts } from '../domain/agent-activity';
-import type { Avail, DeployFacts } from '../domain/status/types';
+import type { Avail, DeployFacts, FactoryGithub } from '../domain/status/types';
 import { pruneAgentRuns } from '../storage/agent_runs';
+import { pruneOrphanExits } from '../storage/orphan_exits';
 import { readAgentActivity } from './agent-activity';
 import { readDeployState } from './deploy-state';
+import { readFactoryActivity } from './factory-activity';
 
 const group = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 
@@ -90,6 +93,8 @@ export interface DailyStatusDeps {
   festEyes?: { mcp: boolean; server: boolean };
   /** The agents' GitHub records in [from, to); absent without GITHUB_TOKEN (the status says so). */
   agentActivity?: (from: string, to: string) => Promise<Avail<Record<AgentId, AgentCounts>>>;
+  /** Open orphan issues and the owner's queue; absent without GITHUB_TOKEN (the status says so). */
+  factoryGithub?: () => Promise<FactoryGithub>;
   /** Production against main, from GitHub's public API. */
   deployState?: () => Promise<DeployFacts>;
 }
@@ -99,13 +104,16 @@ export interface DailyStatusDeps {
 export function dailyStatusEnvDeps(
   env: Pick<Env, 'GITHUB_REPO' | 'GITHUB_TOKEN' | 'WBB_OPERATOR_UID' | 'FEST_MCP_URL' | 'UNTAPPD_SESSION_COOKIE'>,
   deployedSha: string | null,
-): Pick<DailyStatusDeps, 'repo' | 'testDiagnosticsUid' | 'festEyes' | 'agentActivity' | 'deployState'> {
+): Pick<DailyStatusDeps, 'repo' | 'testDiagnosticsUid' | 'festEyes' | 'agentActivity' | 'factoryGithub' | 'deployState'> {
   const token = env.GITHUB_TOKEN;
   return {
     repo: env.GITHUB_REPO, testDiagnosticsUid: env.WBB_OPERATOR_UID,
     festEyes: { mcp: Boolean(env.FEST_MCP_URL), server: Boolean(env.UNTAPPD_SESSION_COOKIE) },
     deployState: () => readDeployState({ repo: env.GITHUB_REPO, deployedSha }),
-    ...(token ? { agentActivity: (from: string, to: string) => readAgentActivity({ token, repo: env.GITHUB_REPO }, from, to) } : {}),
+    ...(token ? {
+      agentActivity: (from: string, to: string) => readAgentActivity({ token, repo: env.GITHUB_REPO }, from, to),
+      factoryGithub: () => readFactoryActivity({ token, repo: env.GITHUB_REPO }),
+    } : {}),
   };
 }
 
@@ -167,6 +175,9 @@ export function buildDailyReport(db: DB, now: Date, dateKey: string, opts: Statu
   try {
     pruneAgentRuns(db, `${shiftDate(dateKey, -STATUS_RULES.snapshotRetentionDays)}T00:00:00.000Z`);
   } catch { /* the next day's run retries */ }
+  try {
+    pruneOrphanExits(db, `${shiftDate(dateKey, -STATUS_RULES.snapshotRetentionDays)}T00:00:00.000Z`);
+  } catch { /* the next day's run retries */ }
   // The pause is a channel-health fact (🔴 Канали), so the users section shows activity only.
   const bugReportLine = opts.repo && inputs.bugReports
     ? buildBugReportLine(inputs.bugReports.summary, null, opts.repo)
@@ -178,6 +189,7 @@ export function buildDailyReport(db: DB, now: Date, dateKey: string, opts: Statu
     footers: [...evaluation.footers, EVENTS_FOOTER, NOT_MEASURED_FOOTER],
     events: inputs.triage.line ? [inputs.triage.line] : [],
     agents: agentLines(inputs.agents, TRACKED_AGENTS),
+    factory: factoryLines(inputs),
     users: buildUserLines(inputs.metrics, bugReportLine),
     trends: computeTrends(dateKey, inputs.metrics, inputs.history),
   });
@@ -237,17 +249,21 @@ async function assembleAndSend(
     if (!deps.deployState || !markerReadable) return undefined;
     try { return await deps.deployState(); } catch (e) { return unreadDeploy(why(e)); }
   };
-  const [agentsGithub, deploy] = await Promise.all([readAgentsGithub(), readDeploy()]);
+  const readFactory = async (): Promise<FactoryGithub | undefined> => {
+    if (!deps.factoryGithub || !markerReadable) return undefined;
+    try { return await deps.factoryGithub(); } catch (e) { return unreadFactory(why(e)); }
+  };
+  const [agentsGithub, deploy, factoryGithub] = await Promise.all([readAgentsGithub(), readDeploy(), readFactory()]);
   // The clock again after the wait: the local sources (canary, breakers) may have written meanwhile,
   // and against the tick's own time a fresh stamp would read as "from the future". The date stays the
   // tick's: it is the date this run claimed.
   let text: string;
   try {
     if (!markerReadable) throw new Error('daily-status: last-sent marker unreadable');
-    const reportNow = deps.agentActivity || deps.deployState ? (deps.now ?? (() => new Date()))() : now;
+    const reportNow = deps.agentActivity || deps.factoryGithub || deps.deployState ? (deps.now ?? (() => new Date()))() : now;
     text = buildDailyReport(db, reportNow, dateKey, {
       repo: deps.repo, testDiagnosticsPath: deps.testDiagnosticsPath, testDiagnosticsUid: deps.testDiagnosticsUid,
-      hostPatchPath: deps.hostPatchPath, hostPatchUid: deps.hostPatchUid, festEyes: deps.festEyes, agentsGithub, deploy,
+      hostPatchPath: deps.hostPatchPath, hostPatchUid: deps.hostPatchUid, festEyes: deps.festEyes, agentsGithub, factoryGithub, deploy,
     });
   } catch (e) {
     // The report itself broke. Say so once per Warsaw day instead of going silent; the delivery

@@ -1,5 +1,5 @@
 import { agentLines, evaluateAgents, pluralUk } from './agents';
-import type { AgentsInputs } from './types';
+import type { AgentsInputs, FactoryGithub } from './types';
 
 const SPECS = ['специфікація', 'специфікації', 'специфікацій'] as const;
 
@@ -11,6 +11,7 @@ test.each([
   expect(pluralUk(n, SPECS)).toBe(form);
 });
 
+const READ: FactoryGithub = { openIssues: { ok: true, value: 72 }, waiting: { ok: true, value: [] } };
 const counts = (specs: number, prs: number, decisions: number, closed: number) => ({ specs, prs, decisions, closed });
 const inputs = (over: Partial<AgentsInputs> = {}): AgentsInputs => ({
   runs: { ok: true, value: { claude: 3, agy: 2 } },
@@ -43,20 +44,27 @@ test('GitHub unread: no numbers instead of zeros; runs unread: said so', () => {
 });
 
 test('all read and every tracked agent ran: green', () => {
-  expect(evaluateAgents(inputs(), ['claude'])).toEqual({ subsystem: 'agents', colour: 'green', reasons: [] });
+  expect(evaluateAgents(inputs(), ['claude'], READ)).toEqual({ subsystem: 'agents', colour: 'green', reasons: [] });
 });
 
 test('a tracked agent with no run is yellow; an untracked one with none is not', () => {
   const runs = { ok: true as const, value: { claude: 0, agy: 0 } };
-  expect(evaluateAgents(inputs({ runs }), ['claude']))
+  expect(evaluateAgents(inputs({ runs }), ['claude'], READ))
     .toEqual({ subsystem: 'agents', colour: 'yellow', reasons: ['Claude: 0 runs за добу'] });
-  expect(evaluateAgents(inputs({ runs }), ['claude', 'agy']))
+  expect(evaluateAgents(inputs({ runs }), ['claude', 'agy'], READ))
     .toEqual({ subsystem: 'agents', colour: 'yellow', reasons: ['Claude: 0 runs за добу', 'AGY: 0 runs за добу'] });
 });
 
 test('either source unread is yellow with its reason', () => {
-  expect(evaluateAgents(inputs({ github: { ok: false, reason: 'HTTP 502' } }), ['claude']))
+  expect(evaluateAgents(inputs({ github: { ok: false, reason: 'HTTP 502' } }), ['claude'], READ))
     .toEqual({ subsystem: 'agents', colour: 'yellow', reasons: ['нема даних: GitHub — HTTP 502'] });
-  expect(evaluateAgents(inputs({ runs: { ok: false, reason: 'таблицю прогонів не прочитано' } }), ['claude']))
+  expect(evaluateAgents(inputs({ runs: { ok: false, reason: 'таблицю прогонів не прочитано' } }), ['claude'], READ))
     .toEqual({ subsystem: 'agents', colour: 'yellow', reasons: ['нема даних: прогони — таблицю прогонів не прочитано'] });
+});
+
+test('an unread factory source is yellow under Агенти', () => {
+  expect(evaluateAgents(inputs(), ['claude'], { openIssues: { ok: true, value: 1 }, waiting: { ok: false, reason: 'HTTP 502' } }))
+    .toEqual({ subsystem: 'agents', colour: 'yellow', reasons: ['нема даних: черга на тебе — HTTP 502'] });
+  expect(evaluateAgents(inputs(), ['claude'], { openIssues: { ok: false, reason: 'x' }, waiting: { ok: false, reason: 'x' } }).reasons)
+    .toEqual(['нема даних: відкриті issue — x', 'нема даних: черга на тебе — x']);
 });

@@ -455,6 +455,7 @@ describe('dailyStatusEnvDeps', () => {
   });
   it('reads the agents from GitHub only when a token is configured', () => {
     expect('agentActivity' in dailyStatusEnvDeps(loadEnv(base), null)).toBe(false);
+    expect('factoryGithub' in dailyStatusEnvDeps(loadEnv(base), null)).toBe(false);
   });
   it('with a token, reads the configured repository with that token', async () => {
     const seen: [string, string | null][] = [];
@@ -527,6 +528,9 @@ describe('dailyStatus: agents', () => {
     await dailyStatus({
       db, log: silentLog, now, ...missingMonitor, notifyAdmin: async (m) => { sent.push(m); },
       agentActivity: async (from, to) => { asked.push([from, to]); return { ok: true, value: { claude: counts(1, 2), agy: counts(1, 0) } }; },
+      factoryGithub: async () => ({
+        openIssues: { ok: true, value: 72 }, waiting: { ok: true, value: [{ issue: 953, since: '2026-09-22T00:00:00.000Z' }] },
+      }),
     });
     expect(asked).toEqual([['2026-10-04T22:00:00.000Z', '2026-10-05T22:00:00.000Z']]);
     const lines = sent[0].split('\n');
@@ -536,6 +540,13 @@ describe('dailyStatus: agents', () => {
       '  • AGY: 0 специфікацій, 1 PR, 0 рішень, 0 issue closed (1 run)',
     ]);
     expect(lines.filter((l) => l.includes('runs за добу') || l.startsWith('🟡 Агенти'))).toEqual([]);
+    expect(lines.slice(lines.indexOf('Фабрика'), lines.indexOf('Фабрика') + 5)).toEqual([
+      'Фабрика',
+      '  • на кранах розпізнано: 0 з 0, сиріт 0',
+      '  • відкритих сирітських issue: 72',
+      '  • рядків issue злінковано: нема даних за добу, нема даних за 7 днів',
+      '  • чекають тебе: 1, найдовше #953 — 14 днів',
+    ]);
   });
 
   test('no run of tracked agents in the day and no GitHub reader: Агенти is yellow with all reasons', async () => {

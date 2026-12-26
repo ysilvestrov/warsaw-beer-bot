@@ -22,6 +22,8 @@ export type Avail<T> = { ok: true; value: T } | { ok: false; reason: string };
 export interface SnapshotMetrics extends StatusMetrics {
   diskBytesAvailable: number | null;
   inodesFree: number | null;
+  /** Open orphan issues; null when GitHub was not read, or in a snapshot older than the field. */
+  openTriageIssues: number | null;
 }
 
 export interface SnapshotRecord {
@@ -103,7 +105,15 @@ export interface StatusInputs {
   runtimeNode: string;             // process.versions.node of the bot (spec 2026-10-11 §10)
   fest: FestInputs | null;         // null = no current or upcoming fest
   agents: AgentsInputs;            // spec 2026-12-12-agent-daily-metrics: the previous Warsaw day
+  factory: FactoryGithub;          // spec 2026-12-26-factory-outcome-status
   deploy: DeployFacts;             // spec 2026-12-23-daily-status-deploy-row
+}
+
+// The factory's queue on GitHub: one unreadable issue spoils only `waiting`.
+export interface FactoryGithub {
+  openIssues: Avail<number>;
+  /** Issues with `agent:needs-human` and when the label was last put. */
+  waiting: Avail<{ issue: number; since: string }[]>;
 }
 
 // What the agents did in the previous Warsaw day: runs from agent_runs, the rest from GitHub. The two

@@ -3,6 +3,7 @@ import { EYE_GAP_MS, FAST_EYES_GAP_MS, longestGap } from '../fest/eye-health';
 import { hostPatchFindings } from './host-patch';
 import { upstreamFindings } from './host-upstream';
 import { evaluateAgents } from './agents';
+import { factoryStall } from './factory';
 import { evaluateDeploy } from './deploy';
 import { STATUS_RULES as R, TRACKED_AGENTS } from './rules';
 import { gib, groupThousands, median, parseIsoInstant, previousDays, shiftDate, snapshotOn, warsawClock } from './helpers';
@@ -187,6 +188,8 @@ export function evaluateOrphans(i: StatusInputs): Evaluation {
   if (yesterday !== null && m.sealRetiredFalsified > yesterday.metrics.sealRetiredFalsified) {
     f.push(yellow(`спростованих retire: ${yesterday.metrics.sealRetiredFalsified} → ${m.sealRetiredFalsified}`));
   }
+  const stall = factoryStall(i);
+  if (stall !== null) f.push(yellow(stall));
   return evaluation('orphans', f);
 }
 
@@ -237,7 +240,7 @@ export function evaluateAll(i: StatusInputs): StatusEvaluation {
     evaluateOrphans(i),
     evaluateChannels(i),
     ...(i.fest === null ? [] : [evaluateFest(i.fest, i.now)]),
-    evaluateAgents(i.agents, TRACKED_AGENTS),
+    evaluateAgents(i.agents, TRACKED_AGENTS, i.factory),
     evaluateDeploy(i.deploy, i.now),
     evaluateInfra(i),
   ];

@@ -7,14 +7,14 @@ const allGreen: StatusReport = {
     { subsystem: 'untappd', colour: 'green', reasons: [] },
     { subsystem: 'infra', colour: 'green', reasons: [] },
   ],
-  footers: [], events: [], agents: [], users: [], trends: [],
+  footers: [], events: [], agents: [], factory: [], users: [], trends: [],
 };
 
 test('an all-green day with nothing else is the header and the light row only', () => {
   expect(renderStatusReport(allGreen)).toBe('🟢 Статус бота — 2026-10-06 09:00 · все гаразд\n\n🟢 Крани  🟢 Untappd  🟢 Інфраструктура');
 });
 
-test('full layout: reasons only under non-green, footers, then events, agents, users, trends', () => {
+test('full layout: reasons only under non-green, footers, then events, agents, factory, users, trends', () => {
   const report: StatusReport = {
     stamp: '2026-10-06 09:00', overall: 'red',
     subsystems: [
@@ -26,6 +26,7 @@ test('full layout: reasons only under non-green, footers, then events, agents, u
     footers: ['історія: 3/7 днів — порівняльні правила без потрібних днів ще не діють'],
     events: ['Тріаж: 7 рядків'],
     agents: ['Claude: 0 специфікацій, 0 PR, 0 рішень, 0 issue closed (0 runs)', 'AGY: 1 специфікація, 0 PR, 0 рішень, 0 issue closed (runs не відстежуються)'],
+    factory: ['чекають тебе: 0'],
     users: ['розширення /match (вчора): 3 запитів · 1 анонім. · 200 пив'],
     trends: ['сиріт у черзі: 100 → 121 (+21 % за тиждень)'],
   };
@@ -52,6 +53,9 @@ test('full layout: reasons only under non-green, footers, then events, agents, u
     'Агенти',
     '  • Claude: 0 специфікацій, 0 PR, 0 рішень, 0 issue closed (0 runs)',
     '  • AGY: 1 специфікація, 0 PR, 0 рішень, 0 issue closed (runs не відстежуються)',
+    '',
+    'Фабрика',
+    '  • чекають тебе: 0',
     '',
     'Живі користувачі',
     '  • розширення /match (вчора): 3 запитів · 1 анонім. · 200 пив',

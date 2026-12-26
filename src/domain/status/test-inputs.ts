@@ -19,6 +19,7 @@ export const GREEN_METRICS: SnapshotMetrics = {
   sealNotABeer: 30, sealNotABeer7d: 1, sealRetiredFalsified: 2, lockedRows: 40, unlocked7d: 1,
   verdictsOutlived7d: 0, unrescuedRows: 3, unlockedUnadjudicated7d: 0,
   diskBytesAvailable: 32 * GIB_BYTES, inodesFree: 2_000_000,
+  onTapBeers: 994, onTapOrphans: 89, freshPubs: 114, rowsLinked24h: 4, rowsLinked7d: 21, openTriageIssues: 72,
 };
 
 const T = NOW.getTime() / 1000;
@@ -60,6 +61,7 @@ export function greenInputs(overrides: Partial<StatusInputs> = {}): StatusInputs
       runs: { ok: true, value: { claude: 2, agy: 1 } },
       github: { ok: true, value: { claude: { specs: 0, prs: 1, decisions: 0, closed: 1 }, agy: { specs: 0, prs: 0, decisions: 0, closed: 0 } } },
     },
+    factory: { openIssues: { ok: true, value: 72 }, waiting: { ok: true, value: [] } },
     ...overrides,
   };
 }
