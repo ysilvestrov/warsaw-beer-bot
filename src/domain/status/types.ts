@@ -93,6 +93,8 @@ export interface StatusInputs {
   canary: Avail<{ ok: boolean; at: string } | null>; // value null = the canary never ran
   algoliaOpenUntil: string | null;
   profileOpenUntil: string | null;
+  /** `line` counts today's changes; `error` is why today's update did not finish. */
+  severity: { ranToday: boolean; line: string | null; error: string | null };
   triage: { ranToday: boolean; line: string | null; saturated: string | null; unreadable?: boolean }; // unreadable = today's result exists but cannot be parsed
   unlock: { ranToday: boolean; withheld: { beerId: number; issueNumber: number }[] | null };  // null = today's result exists but is unreadable
   handlerFailures: Avail<HandlerFailureGroup[]>; // #836: last 24 h, most frequent first

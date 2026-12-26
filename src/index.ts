@@ -53,6 +53,7 @@ import { cleanupOldSnapshots } from './jobs/cleanup-old-snapshots';
 import { dailyStatus, dailyStatusEnvDeps } from './jobs/daily-status';
 import { deployedCommit } from './release/deployed-revision';
 import { orphanTriage } from './jobs/orphan-triage';
+import { orphanSeverity } from './jobs/orphan-severity';
 import { unlockFixedOrphans } from './jobs/unlock-fixed-orphans';
 import { hostUpstream } from './jobs/host-upstream';
 import { createRebootCommand, currentRebootSince, rebootKeyboard } from './bot/commands/reboot';
@@ -405,6 +406,12 @@ async function main(): Promise<void> {
     cron.schedule('20 * * * *', () => {
       unlockFixedOrphans({ db, log, github: triageGithub })
         .catch((e) => log.error({ err: e }, 'unlock-fixed-orphans cron'));
+    }),
+    // orphan-severity: Severity-3/4 of every open orphan issue by its live beer, once per Warsaw day
+    // after triage closed its day; the owner's labels stay. A failure leaves the day open.
+    cron.schedule('25 * * * *', () => {
+      orphanSeverity({ db, log, github: triageGithub, owner: env.GITHUB_REPO.split('/')[0] })
+        .catch((e) => log.error({ err: e }, 'orphan-severity cron'));
     }),
     // #469 stage 2: upstream facts for the host-patch rules (Node 24 security releases and EOL,
     // litestream releases). Hourly UTC tick; each source refreshes once per ~20 h and a failed

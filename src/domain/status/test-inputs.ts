@@ -47,6 +47,7 @@ export function greenInputs(overrides: Partial<StatusInputs> = {}): StatusInputs
     algoliaOpenUntil: null,
     profileOpenUntil: null,
     triage: { ranToday: true, line: 'Тріаж: 7 рядків', saturated: null },
+    severity: { ranToday: true, line: 'severity: 0 змінено, 0 твоїх', error: null },
     unlock: { ranToday: true, withheld: [] },
     bugReports: null,
     handlerFailures: { ok: true, value: [] },

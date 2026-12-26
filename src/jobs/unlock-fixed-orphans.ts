@@ -10,11 +10,6 @@ import { TRIAGE_LABEL } from './orphan-triage';
 export const UNLOCK_LAST_RUN_KEY = 'unlock_fixed_orphans_last_run';
 export const UNLOCK_LAST_RESULT_KEY = 'unlock_fixed_orphans_last_result';
 
-// listOpenIssues fetches per_page=100 without pagination, so a FULL page may be a truncated open
-// set — and a truncated open set reads as "these issues closed", reporting rows whose issue is merely
-// on page two. The report is skipped instead; unlocking does not depend on it.
-export const OPEN_ISSUE_PAGE_LIMIT = 100;
-
 export interface UnlockDeps {
   db: DB;
   log: pino.Logger;
@@ -82,11 +77,6 @@ async function reportWithheldRows(deps: UnlockDeps, now: Date): Promise<ReportOu
     return { ...empty, error: message(e) };
   }
 
-  if (open.length >= OPEN_ISSUE_PAGE_LIMIT) {
-    log.warn({ count: open.length }, 'unlock-fixed-orphans: open-issue page full, skipping');
-    return { ...empty, skippedReason: 'open_issue_page_full' };
-  }
-
   const openNumbers = new Set(open.map((i) => i.number));
   // Only rows that were locked BEFORE the request are judged against its answer: triage may have
   // opened an issue and attached a row since, and that issue is missing from `open`, not closed.
@@ -108,8 +98,7 @@ async function reportWithheldRows(deps: UnlockDeps, now: Date): Promise<ReportOu
   return { issuesClosed, withheld: withheldRows.length, skippedReason: null, error: null };
 }
 
-// Two independent halves: neither a GitHub outage nor a full issue page may hold a proved row, and
-// a failed unlock may not hide the report. Never throws; both failures are logged and returned.
+// Two independent halves: a GitHub outage may not hold a proved row, and a failed unlock may not hide the report. Never throws; both failures are logged and returned.
 // Kept separate from orphan-triage despite sharing the listOpenIssues call: triage's failure path is
 // the most intricate in this codebase (transient retry, day-burning, #316), and a job that writes to
 // `beers` must not be able to take triage down or be taken down by it.

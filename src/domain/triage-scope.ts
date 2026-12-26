@@ -158,6 +158,16 @@ export function rowSatisfiesScope(
   return scope.where.every((t) => termMatches(row, verdictClass, t));
 }
 
+/**
+ * Whether the row could be attached under SOME class: `review_class` terms are left out, because before
+ * the model answers a row has none. Ranks open issues for the prompt; the guard above still decides.
+ */
+export function rowMayMatchScope(row: UntriagedFailure, scope: Scope): boolean {
+  if (scope.beer_ids.includes(row.beer_id)) return true;
+  if (scope.where.length === 0) return false;
+  return scope.where.every((t) => t.col === 'review_class' || termMatches(row, 'matcher_bug', t));
+}
+
 // #509: a target the guard will refuse by construction must not be offered to the model as
 // one. A type predicate rather than a boolean so the prompt input cannot be built from
 // unfiltered issues.
