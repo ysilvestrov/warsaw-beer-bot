@@ -1,5 +1,7 @@
+import { cardAbv, cardText } from '../domain/card-text';
 import { openDb } from './db';
 import { recordEnrichFailure } from './enrich_failures';
+import { insertLegacyDisposition } from './legacy-orphan-dispositions';
 import { upsertMatch } from './match_links';
 import { upsertPub } from './pubs';
 import { migrate } from './schema';
@@ -73,6 +75,21 @@ test('not a beer and a retired row are out of both numbers', () => {
   w.db.prepare("UPDATE enrich_failures SET retired_at = '2026-12-01T00:00:00Z' WHERE beer_id = ?").run(retired);
   w.pour('one', FRESH, [['Wine', 'B'], ['Retired', 'B']]);
   expect(w.read()).toEqual({ onTapBeers: 0, onTapOrphans: 0, freshPubs: 1 });
+});
+
+test('a row with an active owner disposition is out of both numbers, a reopened one is back', () => {
+  const w = world();
+  const id = w.beer('Sealed', null);
+  upsertMatch(w.db, 'B', 'Sealed', id, 1);
+  w.pour('one', FRESH, [['Sealed', 'B']]);
+  insertLegacyDisposition(w.db, {
+    beerId: id, issueNumber: 1, cardBrewery: 'B', cardName: 'Sealed', cardAbv: null, breweryText: cardText('B'),
+    nameText: cardText('Sealed'), abvKey: cardAbv(null), failureSourceUrl: '', reason: 'r', evidenceUrl: 'https://e',
+    operator: 'test', inactiveAt: '2026-12-01T00:00:00Z',
+  });
+  const sealed = w.read();
+  w.db.prepare("UPDATE legacy_orphan_dispositions SET reopened_at = '2026-12-02T00:00:00Z', reopening_reason = 'r', reopening_evidence_url = 'https://e', reopening_operator = 'test'").run();
+  expect([sealed.onTapBeers, w.read().onTapBeers]).toEqual([0, 1]);
 });
 
 test('linked rows: 24 hours and 7 days, each from its own moment', () => {

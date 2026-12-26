@@ -1,4 +1,7 @@
-/** Reads of GitHub's REST API for the daily status: one deadline over a whole series of requests. */
+/**
+ * Reads of GitHub's REST API for the daily status: one deadline over a whole series of requests.
+ * jobs/agent-activity.ts still has its own copy; moving it here is a refactor of its own.
+ */
 
 export interface GithubReadConfig {
   token: string;
