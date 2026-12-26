@@ -1,5 +1,5 @@
 import { AGENT_IDS, AGENT_LABEL, type AgentId } from '../agents';
-import type { AgentsInputs, Evaluation } from './types';
+import type { AgentsInputs, Evaluation, FactoryGithub } from './types';
 
 // The «Агенти» subsystem and section of the daily status (spec 2026-12-12-agent-daily-metrics-design.md).
 
@@ -28,13 +28,15 @@ export function agentLines(a: AgentsInputs, tracked: readonly AgentId[]): string
 }
 
 /** 🟡 for a tracked agent with no run in the day, and for either source unread; never 🔴. */
-export function evaluateAgents(a: AgentsInputs, tracked: readonly AgentId[]): Evaluation {
+export function evaluateAgents(a: AgentsInputs, tracked: readonly AgentId[], factory: FactoryGithub): Evaluation {
   const reasons = [
     ...(a.runs.ok
       ? AGENT_IDS.filter((agent) => tracked.includes(agent) && a.runs.ok && a.runs.value[agent] === 0)
         .map((agent) => `${AGENT_LABEL[agent]}: 0 runs за добу`)
       : [`нема даних: прогони — ${a.runs.reason}`]),
     ...(a.github.ok ? [] : [`нема даних: GitHub — ${a.github.reason}`]),
+    ...(factory.openIssues.ok ? [] : [`нема даних: відкриті issue — ${factory.openIssues.reason}`]),
+    ...(factory.waiting.ok ? [] : [`нема даних: черга на тебе — ${factory.waiting.reason}`]),
   ];
   return { subsystem: 'agents', colour: reasons.length === 0 ? 'green' : 'yellow', reasons };
 }

@@ -3,6 +3,7 @@ import type { DB } from './db';
 import { getJobState } from './job_state';
 import { getUsageForDate } from './api_usage';
 import { installDayStats } from './install_stats';
+import { countLinkedExits } from './orphan_exits';
 import { inactiveLegacyOrphanPredicate, orphanNotOnTapPredicate } from './beers';
 import { warsawDateAndHour, previousDate } from '../domain/warsaw-time';
 
@@ -85,6 +86,38 @@ export interface StatusMetrics {
   // живе повний тиждень.
   unrescuedRows: number;
   unlockedUnadjudicated7d: number;
+  // Spec 2026-12-26-factory-outcome-status-design. Null only in a snapshot older than these fields.
+  /** Different beers on the latest snapshots of pubs read within three days, but those nobody will link. */
+  onTapBeers: number | null;
+  /** Those of them without a link to Untappd. */
+  onTapOrphans: number | null;
+  /** Pubs whose latest snapshot is within three days. */
+  freshPubs: number | null;
+  /** Rows of an issue that left it because their beer got a link. */
+  rowsLinked24h: number | null;
+  rowsLinked7d: number | null;
+}
+
+const FRESH_CTE = `
+  WITH fresh AS (
+    SELECT pub_id, MAX(snapshot_at) AS at FROM tap_snapshots GROUP BY pub_id HAVING MAX(snapshot_at) >= ?)`;
+
+function onTapCounts(db: DB, sinceIso: string): { beers: number; orphans: number } {
+  // A tap without a match_links row is empty or nameless: refresh-ontap skips it, and so does this.
+  return db.prepare(`${FRESH_CTE},
+    pairs AS (
+      SELECT DISTINCT t.beer_ref, coalesce(t.brewery_ref, '') AS brewery_ref FROM taps t
+      JOIN tap_snapshots s ON s.id = t.snapshot_id
+      JOIN fresh f ON f.pub_id = s.pub_id AND f.at = s.snapshot_at)
+    SELECT COUNT(*) AS beers, COUNT(*) FILTER (WHERE b.untappd_id IS NULL) AS orphans
+      FROM pairs p
+      JOIN match_links ml ON ml.ontap_ref = p.beer_ref AND ml.brewery_ref = p.brewery_ref
+      LEFT JOIN beers b ON b.id = ml.untappd_beer_id
+      LEFT JOIN enrich_failures ef ON ef.beer_id = b.id
+     WHERE ef.review_class IS NOT 'not_a_beer' AND ef.retired_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM legacy_orphan_dispositions lod
+         WHERE lod.beer_id = b.id AND lod.reopened_at IS NULL)`)
+    .get(sinceIso) as { beers: number; orphans: number };
 }
 
 export function collectStatus(db: DB, now: Date): StatusMetrics {
@@ -126,6 +159,8 @@ export function collectStatus(db: DB, now: Date): StatusMetrics {
   const yesterday = previousDate(warsawDateAndHour(now).date);
   const usage = getUsageForDate(db, yesterday);
   const installs = installDayStats(db, yesterday);
+  const cutoff3d = new Date(nowMs - 3 * 24 * 3600 * 1000).toISOString();
+  const onTap = onTapCounts(db, cutoff3d);
 
   return {
     lastScrapeHoursAgo,
@@ -259,5 +294,10 @@ export function collectStatus(db: DB, now: Date): StatusMetrics {
     installRegistrations: installs.registrations,
     installRegistrationsRejected: installs.registrationsRejected,
     installsEnrichCapped: installs.enrichCapped,
+    onTapBeers: onTap.beers,
+    onTapOrphans: onTap.orphans,
+    freshPubs: count(`${FRESH_CTE} SELECT COUNT(*) AS c FROM fresh`, [cutoff3d]),
+    rowsLinked24h: countLinkedExits(db, cutoff24),
+    rowsLinked7d: countLinkedExits(db, cutoff7d),
   };
 }

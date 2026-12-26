@@ -1,7 +1,7 @@
 # Щоденний статус показує результат фабрики, а не лише її рух
 
 Дата: 2026-12-26
-Статус: чекає на затвердження
+Статус: затверджено 2026-12-26 (мердж PR 1188)
 Spec-review: codex/gpt-6.1-sol @ f588f8b (author: claude) — 3 findings: 3 fixed, 0 rejected
 
 Доповнює `2026-10-06-daily-status-traffic-light-design.md` і `2026-12-12-agent-daily-metrics-design.md`. Спека Ґ
