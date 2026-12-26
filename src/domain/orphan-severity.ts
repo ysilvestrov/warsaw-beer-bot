@@ -74,7 +74,8 @@ export function isOwnersLabel(
     .sort((a, b) => b.id - a.id)[0];
   // A label with no event is one whose author GitHub did not name: leave it.
   if (last === undefined) return true;
-  if (Date.parse(last.at) < Date.parse(startedAt)) return false;
+  // GitHub's times are whole seconds: an event of the starting second may be later than the start.
+  if (Date.parse(last.at) < Math.floor(Date.parse(startedAt) / 1000) * 1000) return false;
   if (last.app === AGENT_APP || last.actor === AGENT_LOGIN) return false;
   if (memory?.events?.[label] === last.id) return false;
   if (pendingEvent(events, memory)?.id === last.id) return false;

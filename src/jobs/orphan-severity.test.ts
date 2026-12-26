@@ -79,19 +79,18 @@ const run = (): Promise<void> => orphanSeverity({ db, log, github: github.client
 const nextDay = async (): Promise<void> => { clock += DAY; await run(); };
 const result = (): unknown => JSON.parse(getJobState(db, SEVERITY_LAST_RESULT_KEY)!);
 
-/** An orphan of the issue; `onTap` puts it on a pub's latest snapshot, `soldAt` makes it a shop row. */
-function orphan(name: string, issue = ISSUE, over: { onTap?: boolean; soldAt?: number } = {}): number {
+/** An orphan of the issue; with a `shop` row, looked up at `at`, it is on sale. */
+function orphan(name: string, issue = ISSUE, shop = '', at = START): number {
   const id = seedBeer(db, {
     untappd_id: null, name, brewery: 'B', style: null, abv: null, rating_global: null,
     normalized_name: name.toLowerCase(), normalized_brewery: 'b',
   });
   recordEnrichFailure(db, {
-    beer_id: id, brewery: 'B', name, search_url: '', source_url: over.soldAt === undefined ? '' : 'https://shop',
-    outcome: 'not_found', candidates_count: 0, candidates_summary: '', at: new Date(over.soldAt ?? START).toISOString(),
+    beer_id: id, brewery: 'B', name, search_url: '', source_url: shop,
+    outcome: 'not_found', candidates_count: 0, candidates_summary: '', at: new Date(at).toISOString(),
   });
   expect(setEnrichFailureReview(db, id, 'matcher_bug', 'n', new Date(START).toISOString(), issue)).toBe('written');
   upsertMatch(db, 'B', name, id, 1);
-  if (over.onTap === true) pour([name]);
   return id;
 }
 
@@ -113,7 +112,8 @@ beforeEach(() => {
 
 describe('the severity an issue gets', () => {
   it('is Severity-3 for a beer on tap', async () => {
-    orphan('Live', ISSUE, { onTap: true });
+    orphan('Live');
+    pour(['Live']);
     await run();
     expect(github.labels(ISSUE)).toEqual(['Severity-3']);
     expect(result()).toEqual({ date: '2026-12-20', changed: 1, owners: 0, error: null });
@@ -126,7 +126,8 @@ describe('the severity an issue gets', () => {
   });
 
   it('is Severity-4 when the pub was last scraped more than three days ago', async () => {
-    orphan('Stale', ISSUE, { onTap: true });
+    orphan('Stale');
+    pour(['Stale']);
     clock += 3 * DAY + MINUTE;
     await run();
     expect(github.labels(ISSUE)).toEqual(['Severity-4']);
@@ -134,7 +135,7 @@ describe('the severity an issue gets', () => {
 
   it.each([[14 * DAY, 'Severity-3'], [14 * DAY + MINUTE, 'Severity-4']])(
     'for a shop row looked up %d ms ago is %s', async (age, expected) => {
-      orphan('Shop', ISSUE, { soldAt: START - age });
+      orphan('Shop', ISSUE, 'https://shop', START - age);
       await run();
       expect(github.labels(ISSUE)).toEqual([expected]);
     });
@@ -267,7 +268,8 @@ describe('whose label it is', () => {
 });
 
 it('a label the owner put and took off seconds before the bot put its own is not taken for the bot\'s', async () => {
-  orphan('Beer', ISSUE, { onTap: true });
+  orphan('Beer');
+  pour(['Beer']);
   github.put(ISSUE, 'Severity-3');
   github.take(ISSUE, 'Severity-3');
   clock += 3_000;
@@ -278,9 +280,25 @@ it('a label the owner put and took off seconds before the bot put its own is not
   expect(github.labels(ISSUE)).toEqual(['Severity-4']);
 });
 
+it('a label the owner put in the second the memory began is the owner\'s', async () => {
+  orphan('Beer');
+  pour(['Beer']);
+  clock += 500;
+  github.fail = (op) => op === 'events';
+  github.put(ISSUE, 'Severity-4', { app: 'claude' });
+  await run(); // begins the memory, changes nothing
+  github.fail = () => false;
+  github.take(ISSUE, 'Severity-4');
+  clock += 300;
+  github.put(ISSUE, 'Severity-4');
+  await run();
+  expect(github.labels(ISSUE)).toEqual(['Severity-4']);
+});
+
 describe('a run that broke off', () => {
   beforeEach(async () => {
-    orphan('Beer', ISSUE, { onTap: true });
+    orphan('Beer');
+    pour(['Beer']);
     await run();
     clock += DAY;
     pour([]);
