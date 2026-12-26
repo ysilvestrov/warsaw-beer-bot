@@ -11,6 +11,7 @@ import { recordHandlerFailure } from '../storage/handler_failures';
 import { collectStatusInputs, previousWarsawDay } from './status-inputs';
 import { collectStatus } from '../storage/stats';
 import { CANARY_STATE_KEY } from './enrich-orphans';
+import { SEVERITY_LAST_RESULT_KEY, SEVERITY_LAST_RUN_KEY } from './orphan-severity';
 import { TRIAGE_LAST_RESULT_KEY, TRIAGE_LAST_RUN_KEY } from './orphan-triage';
 import { UNLOCK_LAST_RESULT_KEY, UNLOCK_LAST_RUN_KEY } from './unlock-fixed-orphans';
 import { BUG_REPORT_PAUSED_KEY } from './bug-report-worker';
@@ -413,6 +414,18 @@ describe('fest eyes in the status (#885)', () => {
     const after = (h: number) => collectStatusInputs(db, new Date(Date.parse('2026-10-17T22:00:00.000Z') + h * 3_600_000), '2026-10-18', missing).fest;
     expect([after(23)?.over, after(23)?.session?.to, after(25)]).toEqual([true, '2026-10-17T22:00:00.000Z', null]);
   });
+});
+
+// spec 2026-12-26-triage-severity-routing
+test.each([
+  [DATE, { date: DATE, changed: 2, owners: 1, error: null }, { ranToday: true, line: 'severity: 2 змінено, 1 твоїх', error: null }],
+  ['2026-01-01', { date: DATE, changed: 0, owners: 0, error: 'boom' }, { ranToday: false, line: 'severity: 0 змінено, 0 твоїх', error: 'boom' }],
+  ['2026-01-01', { date: '2026-01-01', changed: 5, owners: 0, error: 'old' }, { ranToday: false, line: null, error: null }],
+])('severity last run %s with result %j', (lastRun, result, expected) => {
+  const db = emptyDb();
+  setJobState(db, SEVERITY_LAST_RUN_KEY, lastRun);
+  setJobState(db, SEVERITY_LAST_RESULT_KEY, JSON.stringify(result));
+  expect(collectStatusInputs(db, NOW, DATE, missing).severity).toEqual(expected);
 });
 
 // spec 2026-12-12-agent-daily-metrics: the agents' day is the previous Warsaw calendar day.

@@ -19,7 +19,7 @@ test('listOpenIssues: filters by label, maps fields, sends auth', async () => {
   const issues = await client(fn).listOpenIssues('orphan-triage');
   const [url, init] = fn.mock.calls[0];
   expect(String(url)).toBe(
-    'https://api.github.com/repos/o/r/issues?state=open&labels=orphan-triage&per_page=100',
+    'https://api.github.com/repos/o/r/issues?state=open&labels=orphan-triage&per_page=100&page=1',
   );
   const headers = init.headers as Record<string, string>;
   expect(headers.Authorization).toBe('Bearer tkn');
@@ -28,6 +28,39 @@ test('listOpenIssues: filters by label, maps fields, sends auth', async () => {
     { number: 228, title: 'nano-noise', body: 'strip', labels: ['orphan-triage', 'matcher-bug'] },
     { number: 229, title: 'nullbody', body: '', labels: [] },
   ]);
+});
+
+const page = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+const raw = (number: number, over = {}) => ({ number, title: `t${number}`, body: '', labels: [], created_at: 'x', ...over });
+const hundred = (from: number) => Array.from({ length: 100 }, (_, i) => raw(from + i));
+
+test('listOpenIssues: reads every page, drops pull requests and a number seen twice', async () => {
+  const fn = vi.fn()
+    .mockResolvedValueOnce(page(hundred(1)))
+    .mockResolvedValueOnce(page([raw(100), raw(101), raw(102, { pull_request: { url: 'u' } })]));
+  const issues = await client(fn).listOpenIssues('orphan-triage');
+  expect(issues.map((i) => i.number)).toEqual(Array.from({ length: 101 }, (_, i) => i + 1));
+  expect(fn.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('page'))).toEqual(['1', '2']);
+});
+
+test('listOpenIssues: more than ten pages is an error, not a cut list', async () => {
+  const fn = vi.fn().mockImplementation(async () => page(hundred(1)));
+  await expect(client(fn).listOpenIssues('orphan-triage')).rejects.toThrow('more than 10 pages');
+  expect(fn).toHaveBeenCalledTimes(10);
+});
+
+test('listLabelEvents: keeps labeled events with their author and app', async () => {
+  const fn = stubFetch(200, [
+    { id: 1, event: 'labeled', created_at: 'a', actor: { login: 'o' }, label: { name: 'Severity-3' }, performed_via_github_app: null },
+    { id: 2, event: 'unlabeled', created_at: 'b', actor: { login: 'o' }, label: { name: 'Severity-3' } },
+    { id: 3, event: 'labeled', created_at: 'c', actor: null, label: { name: 'Severity-4' }, performed_via_github_app: { slug: 'claude' } },
+    { id: 4, event: 'closed', created_at: 'd', actor: { login: 'o' } },
+  ]);
+  expect(await client(fn).listLabelEvents(7)).toEqual([
+    { id: 1, label: 'Severity-3', at: 'a', actor: 'o', app: null },
+    { id: 3, label: 'Severity-4', at: 'c', actor: null, app: 'claude' },
+  ]);
+  expect(String(fn.mock.calls[0][0])).toBe('https://api.github.com/repos/o/r/issues/7/events?per_page=100&page=1');
 });
 
 test('createIssue: POSTs title/body/labels, returns number', async () => {

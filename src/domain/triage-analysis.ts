@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { UntriagedFailure } from '../storage/enrich_failures';
 import type { TriageProbe } from './triage-probes';
 import {
-  ScopeSchema, SCOPE_TERM_JSON_SCHEMA, renderScopeBlock, stripScopeBlocks, type Scope,
+  ScopeSchema, SCOPE_TERM_JSON_SCHEMA, renderScopeBlock, rowMayMatchScope, stripScopeBlocks, type Scope,
 } from './triage-scope';
 import { eligibleFamiliesForPrompt } from './drink-boundary';
 
@@ -130,7 +130,8 @@ export const ANALYSIS_TOOL_SCHEMA = {
 } as const;
 
 const ISSUE_BODY_CAP = 2000; // bound prompt tokens; titles carry most signal
-const MAX_OPEN_ISSUES = 30; // more open triage issues than this is itself a bug
+/** The most characters the open issues may take in the prompt. */
+export const ISSUE_BLOCK_CAP = 80_000;
 
 // Orphan fields are scraped from shop pages — untrusted and unbounded. Cap each
 // text field before it reaches the prompt so one garbage row can't blow the
@@ -171,18 +172,48 @@ function boundOrphan(o: UntriagedFailure, probe?: TriageProbe) {
   };
 }
 
-export function buildTriagePrompt(input: TriageInput): string {
+/**
+ * The open issues as the prompt shows them: every routable one, none left out — a pattern the model
+ * cannot see gets a second issue (#862 stood 37th of 48 when #1166 and #1172 were filed). Over the cap
+ * the texts go first, title and scope stay: the text of the issue whose scope fits the fewest rows of the
+ * batch, then of the older one. Titles alone over the cap are an error, never a silent cut.
+ */
+export function renderOpenIssues(input: TriageInput): { block: string; textDropped: number[] } {
   // #509: the scope is rendered from the PARSED structure and placed before the body, not
   // left to survive the body slice. renderScopeBlock is the same function that wrote the
   // block into the issue, so what the model reads round-trips through parseScopeBlock into
   // exactly what the guard will enforce. Any fence in the model-authored body is stripped
   // first, so there is one scope on screen rather than two competing ones.
-  const issues = input.openIssues.slice(0, MAX_OPEN_ISSUES).map((i) =>
-    `#${i.number} [${i.labels.join(', ')}] ${i.title}\n`
-    + `Scope (enforced — a row contradicting this can never be attached):\n`
-    + `${renderScopeBlock(i.scope)}\n`
-    + `${stripScopeBlocks(i.body).slice(0, ISSUE_BODY_CAP)}`,
-  ).join('\n---\n') || '(none)';
+  const SEPARATOR = '\n---\n';
+  const issues = input.openIssues.map((i) => ({
+    number: i.number,
+    createdAt: i.createdAt,
+    fits: input.orphans.filter((o) => rowMayMatchScope(o, i.scope)).length,
+    head: `#${i.number} [${i.labels.join(', ')}] ${i.title}\n`
+      + `Scope (enforced — a row contradicting this can never be attached):\n`
+      + `${renderScopeBlock(i.scope)}\n`,
+    text: stripScopeBlocks(i.body).slice(0, ISSUE_BODY_CAP),
+  }));
+  let size = issues.reduce((n, i) => n + i.head.length + i.text.length + SEPARATOR.length, 0);
+  const textDropped = new Set<number>();
+  const leastFitting = [...issues].sort((a, b) =>
+    a.fits - b.fits || a.createdAt.localeCompare(b.createdAt) || a.number - b.number);
+  for (const issue of leastFitting) {
+    if (size <= ISSUE_BLOCK_CAP) break;
+    size -= issue.text.length;
+    textDropped.add(issue.number);
+  }
+  if (size > ISSUE_BLOCK_CAP) {
+    throw new Error(`відкриті issue не вміщаються в промпт навіть без текстів: ${size} символів`);
+  }
+  return {
+    block: issues.map((i) => i.head + (textDropped.has(i.number) ? '' : i.text)).join(SEPARATOR) || '(none)',
+    textDropped: [...textDropped],
+  };
+}
+
+export function buildTriagePrompt(input: TriageInput): string {
+  const issues = renderOpenIssues(input).block;
   return [
     'You are the triage analyst for a Warsaw beer-catalog → Untappd matching pipeline.',
     'Each orphan below is a beer our matcher failed to match. `candidates_summary` lists',

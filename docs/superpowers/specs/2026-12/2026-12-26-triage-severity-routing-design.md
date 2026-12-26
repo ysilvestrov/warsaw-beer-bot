@@ -1,7 +1,7 @@
 # Тріаж бачить усі відкриті issue, а severity щодня рахується за живими кранами
 
 Дата: 2026-12-26
-Статус: чекає на затвердження
+Статус: затверджено 2026-12-26 (мердж PR 1187)
 Spec-review: codex/gpt-6.1-sol @ 7112c42 (author: claude) — 4 findings: 4 fixed, 0 rejected; codex/gpt-6.1-sol @ 2932158 (author: claude) — 3 findings: 3 fixed, 0 rejected
 
 Змінює `docs/issue-severity.md` («Нові issues») і збірку промпту тріажу. Спека Г із п'яти про фабрику; від решти
@@ -125,7 +125,9 @@ Spec-review: codex/gpt-6.1-sol @ 7112c42 (author: claude) — 4 findings: 4 fixe
 `legacy_orphan_dispositions`, `beers.untappd_id` порожній. Запит у `docs/issue-severity.md` і його копія в
 `docs/agent/triage-fixer.md` дістають ті самі умови, щоб людина, агент і бот рахували однаково.
 
-**Пам'ять** — `job_state` `orphan_severity`: `{ startedAt, issues: { "<issue>": { eventId?, pending?: { label, at } } } }`.
+**Пам'ять** — `job_state` `orphan_severity`: `{ startedAt, issues: { "<issue>": { events?: { "<мітка>": <номер події> }, pending?: { label, at } } } }`.
+Номер пам'ятається окремо для кожної мітки: після обриву між додаванням і зняттям на issue стоять обидві мітки бота,
+і один номер зробив би стару «власниковою» (уточнено під час реалізації, 26.12).
 `startedAt` пишеться до першої зміни мітки. Перед додаванням мітки записується `pending`, після успіху бот
 читає події, пише `eventId` — номер своєї події `labeled` — і прибирає `pending`. Новий `pending` ставиться лише
 коли мітку справді треба додати; зняття іншої мітки запису не потребує, тож повтори нічого не витісняють. Для

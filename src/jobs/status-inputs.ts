@@ -17,6 +17,7 @@ import { MENU_INTERVAL_RUN_UP_MS } from '../domain/fest/schedule';
 import { readTestDiagnostics } from './test-diagnostics';
 import { CANARY_STATE_KEY } from './enrich-orphans';
 import { TRIAGE_LAST_RESULT_KEY, TRIAGE_LAST_RUN_KEY } from './orphan-triage';
+import { SEVERITY_LAST_RESULT_KEY, SEVERITY_LAST_RUN_KEY } from './orphan-severity';
 import { UNLOCK_LAST_RESULT_KEY, UNLOCK_LAST_RUN_KEY } from './unlock-fixed-orphans';
 import { readHostPatch } from './host-patch';
 import { readHostUpstream } from './host-upstream';
@@ -103,6 +104,15 @@ function readTriage(db: DB, dateKey: string): StatusInputs['triage'] {
   const saturatedOk = r.saturated === undefined || r.saturated === null || typeof r.saturated === 'string';
   if (typeof r.line !== 'string' || !saturatedOk) return { ranToday, line: null, saturated: null, unreadable: true };
   return { ranToday, line: r.line, saturated: typeof r.saturated === 'string' ? r.saturated : null };
+}
+
+function readSeverity(db: DB, dateKey: string): StatusInputs['severity'] {
+  const ranToday = getJobState(db, SEVERITY_LAST_RUN_KEY) === dateKey;
+  const p = parse(getJobState(db, SEVERITY_LAST_RESULT_KEY));
+  if (p === null || p === undefined || typeof p !== 'object') return { ranToday, line: null, error: null };
+  const r = p as { date?: unknown; changed?: unknown; owners?: unknown; error?: unknown };
+  if (r.date !== dateKey || !Number.isInteger(r.changed) || !Number.isInteger(r.owners)) return { ranToday, line: null, error: null };
+  return { ranToday, line: `severity: ${r.changed} змінено, ${r.owners} твоїх`, error: typeof r.error === 'string' ? r.error : null };
 }
 
 const validId = (n: unknown): boolean => Number.isSafeInteger(n) && Number(n) > 0;
@@ -214,6 +224,7 @@ export function collectStatusInputs(db: DB, now: Date, dateKey: string, opts: St
     algoliaOpenUntil: getJobState(db, 'untappd_circuit_open_until'),
     profileOpenUntil: getJobState(db, 'untappd_profile_http_open_until'),
     triage: readTriage(db, dateKey),
+    severity: readSeverity(db, dateKey),
     unlock: readUnlock(db, dateKey),
     handlerFailures: readHandlerFailures(db, now),
     bugReports: opts.repo

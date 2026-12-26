@@ -7,6 +7,7 @@ import { normalizeName, normalizeBrewery } from '../domain/normalize';
 import { parseScopeBlock } from '../domain/triage-scope';
 import { getJobState, setJobState } from '../storage/job_state';
 import { recordEnrichFailure, setEnrichFailureReview } from '../storage/enrich_failures';
+import { SEVERITY_MEMORY_KEY } from '../storage/severity_memory';
 import {
   orphanTriage, shouldRunTriage, buildTriageLine, buildSaturatedLine, reportGuardAnomalies,
   TRIAGE_LAST_RUN_KEY, TRIAGE_LAST_RESULT_KEY, TRIAGE_ATTEMPTS_KEY, TRIAGE_MAX_ATTEMPTS,
@@ -72,6 +73,7 @@ const gh = (over = {}) => ({
   commentOnIssue: vi.fn().mockResolvedValue(undefined),
   addLabel: vi.fn().mockResolvedValue(undefined),
   removeLabel: vi.fn().mockResolvedValue(undefined),
+  listLabelEvents: vi.fn().mockResolvedValue([]),
   setIssueBody: vi.fn().mockResolvedValue(undefined),
   ...over,
 });
@@ -107,7 +109,7 @@ test('happy path: comment + new issue + quiet; DB and job_state written', async 
 
   expect(github.commentOnIssue).toHaveBeenCalledTimes(1);
   expect(github.createIssue).toHaveBeenCalledWith(
-    expect.objectContaining({ labels: ['orphan-triage', 'parser-bug'] }),
+    expect.objectContaining({ labels: ['orphan-triage', 'parser-bug', 'Severity-4', 'effort/M'] }),
   );
   const rows = d.prepare(
     'SELECT beer_id, review_class, review_note FROM enrich_failures ORDER BY beer_id',
@@ -125,6 +127,43 @@ test('happy path: comment + new issue + quiet; DB and job_state written', async 
   const result = JSON.parse(getJobState(d, TRIAGE_LAST_RESULT_KEY)!);
   expect(result.date).toBe('2026-07-05');
   expect(result.line).toContain('3 нових');
+});
+
+test('a new issue with live beer gets Severity-3, and the label event is remembered as the bot\'s', async () => {
+  const d = db();
+  seedOrphan(d, 1);
+  // A shop row looked up within fourteen days.
+  d.prepare("UPDATE enrich_failures SET source_url = 'https://shop' WHERE beer_id = 1").run();
+  const analysis: Analysis = {
+    verdicts: [{ beer_id: 1, review_class: 'parser_bug', review_note: 'n', issue_number: null, new_issue_key: 'k' }],
+    new_issues: [{ key: 'k', title: 'T', body: 'b', labels: [], scope: { beer_ids: [1], where: [] } }],
+  };
+  const github = gh({
+    listLabelEvents: vi.fn().mockResolvedValue([
+      { id: 77, label: 'effort/M', at: '2026-07-05T05:30:01Z', actor: 'o', app: null },
+      { id: 78, label: 'Severity-3', at: '2026-07-05T05:30:01Z', actor: 'o', app: null },
+    ]),
+  });
+  await orphanTriage({ db: d, log, llm: llm(analysis), github, now: inWindow });
+
+  expect(github.createIssue.mock.calls[0][0].labels).toEqual(['orphan-triage', 'parser-bug', 'Severity-3', 'effort/M']);
+  expect(github.listLabelEvents).toHaveBeenCalledWith(231);
+  expect(JSON.parse(getJobState(d, SEVERITY_MEMORY_KEY)!)).toEqual({
+    startedAt: '2026-07-05T05:30:00.000Z', issues: { 231: { events: { 'Severity-3': 78 } } },
+  });
+});
+
+test('unreadable label memory costs the new issue nothing', async () => {
+  const d = db();
+  seedOrphan(d, 1);
+  setJobState(d, SEVERITY_MEMORY_KEY, '{');
+  const analysis: Analysis = {
+    verdicts: [{ beer_id: 1, review_class: 'parser_bug', review_note: 'n', issue_number: null, new_issue_key: 'k' }],
+    new_issues: [{ key: 'k', title: 'T', body: 'b', labels: [], scope: { beer_ids: [1], where: [] } }],
+  };
+  await orphanTriage({ db: d, log, llm: llm(analysis), github: gh(), now: inWindow });
+  expect(d.prepare('SELECT issue_number FROM enrich_failures WHERE beer_id = 1').get()).toEqual({ issue_number: 231 });
+  expect(getJobState(d, SEVERITY_MEMORY_KEY)).toBe('{');
 });
 
 test('github comment failure: affected orphan stays untriaged, others proceed', async () => {
