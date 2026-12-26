@@ -350,9 +350,10 @@ npm run -s data-agent -- <команда> …
   `adjudicate`.
 - **`decide --id <decisionId>`.** Виконує рішення, яке людина погодила мерджем PR з файлом
   `decisions/<decisionId>.json`: пін (дизайн: `docs/superpowers/specs/2026-12/2026-12-05-agent-decisions-pin-design.md`)
-  чи перемап рядків (`docs/superpowers/specs/2026-12/2026-12-08-agent-decisions-remap-design.md`, нижче).
-  Від викликача — лише id: `<YYYY-MM-DD>-pin-<beer_id>` чи `<YYYY-MM-DD>-remap-<from>-<to>`, рівно за
-  шаблоном `^[0-9]{4}-[0-9]{2}-[0-9]{2}-(pin-[0-9]+|remap-[1-9][0-9]*-[1-9][0-9]*)$` (інакше клієнт відповідає
+  перемап рядків (`docs/superpowers/specs/2026-12/2026-12-08-agent-decisions-remap-design.md`, нижче) чи
+  звільнення рядків з issue (`docs/superpowers/specs/2026-12/2026-12-26-weekly-decisions-design.md`, нижче).
+  Від викликача — лише id: `<YYYY-MM-DD>-pin-<beer_id>`, `<YYYY-MM-DD>-remap-<from>-<to>` чи `<YYYY-MM-DD>-release-<from>`, рівно за
+  шаблоном `^[0-9]{4}-[0-9]{2}-[0-9]{2}-(pin-[0-9]+|remap-(0|[1-9][0-9]*)-[1-9][0-9]*|release-(0|[1-9][0-9]*))$` (інакше клієнт відповідає
   кодом 2 і нічого не надсилає; іншого прапорця немає). Кроки 1–2 спільні; кроки 3–5 нижче — для піна. Зміст рішення сервіс бере з GitHub сам. Порядок, кожна відмова — без
   запису:
   1. **Згода** — публічний API GitHub без токена (таймаут 10 с, лише `GET`, лише цей репозиторій),
@@ -438,6 +439,29 @@ npm run -s data-agent -- <команда> …
   `moved` — рядки, перенесені цим викликом; `cleared` — рядки, що вже були на `to`, з яких цей виклик
   зняв маркер чужого issue. `pin_would_not_hold` і `target_unavailable` перемап не дає. Поле
   `decision_stale` у журналі сервісу для перемапу — `rows.<…>` чи `to.<…>`.
+
+  `from` = `0` — перемап «із нізвідки»: рядок до зміни не має issue (`issue_number IS NULL`) і має клас
+  `matcher_bug` чи `parser_bug`; решта правил та сама.
+
+  **Звільнення** (`kind: "release"`). Після кроків 1–2 ані Untappd, ані issue в GitHub не читаються:
+  3. **Стан рядків** (хендл читання, одна транзакція; спершу — що файл БД той самий). Рядок до зміни:
+     `issue_number` = `from` (`NULL` для `0`), ті самі броварня, назва, `review_class` і маркер `unrescued`,
+     `outcome` = `not_found`, `retired_at` і `untappd_id` порожні, чинного доказу порятунку немає (застарілий не
+     заважає). Рядок із `decision_id` = `<id>` — уже звільнено. Для `to: "retry"` рядок уже виконано, коли
+     `beers.rearm_count` більший за `rearmCount` файла або запису провалу вже немає. Будь-що інше —
+     `decision_stale`. Усі рядки виконано — `already_applied` без запису.
+  4. **Запис** — перевірка файла БД, одна транзакція `IMMEDIATE`, крок 3 знову на хендлі запису; усе або нічого.
+     `not_on_untappd` («ні») і `keep` («відкласти»): `issue_number = NULL`, маркер знято, клас —
+     `not_on_untappd` або попередній, `review_note` = `рішення <id>: ні|відкладено | <попередня нотатка>`,
+     `reviewed_at` = зараз, `decision_id` = `<id>`; лічильник лукапів не чіпається. `retry` (лише `from` = `0`) —
+     `rearmLookup` і очищення `decision_id`.
+
+  ```json
+  {"decisionId":"<id>","kind":"release","result":"applied"|"already_applied","from":0,
+   "released":[0],"pullRequest":0,"mergeCommit":"<sha>","codeRevision":"<sha>"|null}
+  ```
+
+  `released` — рядки, які змінив цей виклик. `pin_would_not_hold` і `target_unavailable` звільнення не дає.
 - **`deployed --contains <commit>`.** Чи містить код, що зараз працює на сервері, коміт `<commit>`
   (повний 40-значний hex у нижньому регістрі, як `merge_commit_sha` з GitHub API; скорочення, ім'я гілки
   чи опція до `git` не потрапляють: інакше код виходу 2). Читає публічний `/healthz` (токен не
@@ -654,6 +678,9 @@ npm run -s replay:issue-diff -- --before "$EVID/issue-main.json" --after "$EVID/
   (2 × (2 + рядки × 8), §4) і щонайменше K + 2 на кожен (§4). Залишок без витрат показує
   порожня сторінка `adjudicate`:
   `npm run -s data-agent -- adjudicate --issue <n> --after-beer-id 999999999`.
+- **`--beer-ids <id,id,…>`** замість `--issue` (рівно один із двох) пробує названі рядки, які **не мають
+  issue**; у файлі й stdout тоді `"issue": null`. Id, що не є живою сиротою без issue у зліпку, — помилка до
+  першого пошуку, з переліком таких id. Вердиктів із такої проби не роблять: `adjudicate` і `apply` приймають лише issue.
 - **`--max-rows <n>`** (ціле ≥ 1; без прапорця межі немає) зупиняє пробу після `n` рядків, які **були
   пробувані**: рядок, якого проба не бере (знятий з обліку чи вже зв'язаний), межу не витрачає.
   Рядки йдуть за зростанням `beer_id`, тож обидва прогони з тим самим `n` на тому самому зліпку

@@ -12,7 +12,7 @@
 # executes a decision (src/data-agent/merge-proof.ts), and every push to main runs in full.
 set -euo pipefail
 
-no_code='^(decisions/[0-9]{4}-[0-9]{2}-[0-9]{2}-(pin-[0-9]+|remap-[1-9][0-9]*-[1-9][0-9]*)\.json|docs/superpowers/.+\.md|PLAN\.md)$'
+no_code='^(decisions/[0-9]{4}-[0-9]{2}-[0-9]{2}-(pin-[0-9]+|remap-(0|[1-9][0-9]*)-[1-9][0-9]*|release-(0|[1-9][0-9]*))\.json|docs/superpowers/.+\.md|PLAN\.md)$'
 
 # Reads to the end even after the answer is known: the producer (`git diff` in a pipeline under
 # `set -o pipefail`) must never meet a closed pipe, or a large PR would fail the step with SIGPIPE.

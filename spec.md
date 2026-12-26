@@ -557,6 +557,7 @@ API/MCP не змінюються. При зміні прив'язаного use
 | `retired_at` | TEXT | nullable (міграція 18) | термінальний стан для класифікованого провалу, чия причина вже усунена (відповідний фікс задеплоєно). Виставляється ops-тулою `retire-resolved-orphans`. Рядок **зберігає** початковий `review_class` (для аудиту); `review_note` доповнюється причиною |
 | `unrescued_at` | TEXT | nullable (міграція 27) | негативний реплей (#558): цей фікс не рятує рядок. Пулів не змінює; не дозволяє закрити issue і не дає `unlock-fixed-orphans` ані зняти замок, ані зробити rearm (#697). Останній негативний вимір: пробу не зупиняє (#1087). Знімається разом із `unrescued_issue` явним `rearmLookup`, застосованим позитивним вердиктом і зміною `issue_number` (`setEnrichFailureReview`, `decide`) |
 | `unrescued_issue` | INTEGER | nullable (міграція 27) | issue, чий реплей довів `unrescued_at` — машиночитана причина окремо від `review_note`, щоб її можна було запитати, а не парсити текст |
+| `decision_id` | TEXT | nullable (міграція 54) | id змердженого рішення `release` (§ про `decide`), яким власник відпустив рядок: «ні» чи «відкласти». Пише лише `decide`. Поки не порожня, `recordEnrichFailure` не чіпає `review_class`/`review_note`/`reviewed_at`, тож рядок не вертається в тріаж. Очищають її новий вердикт (`setEnrichFailureReview`), перемап і `release` з `to: "retry"` |
 | `rescued_issue`/`rescued_at`/`rescued_bid` | INTEGER/TEXT/INTEGER | nullable (міграція 36) | застосований позитивний реплей для конкретного issue, час застосування і знайдений bid. Без бекфілу; сам факт закриття issue чи старий `retired_at` не створює доказу |
 | `rescued_brewery`/`rescued_name`/`rescued_abv` | TEXT/TEXT/REAL | nullable (міграція 36) | точний вхід пошуку на момент позитивного реплею; `rescued_abv = NULL` є доказовою відсутністю ABV, не пропущеним полем |
 | `rescued_lookup_count`/`rescued_lookup_at`/`rescued_rearm_count`/`rescued_probed_at` | INTEGER/TEXT/INTEGER/TEXT | nullable (міграція 36) | знімок lookup/rearm і час проби. Closeout і unlock приймають його тільки при збігу з поточними полями |
@@ -621,7 +622,8 @@ client-relay (`/enrich/result`), серверний крон пише `''`. За
 `review_class`/`review_note`/`reviewed_at` до `NULL` **лише коли `candidates_count`
 перетинає межу `0 ↔ >0`** (результат пошуку суттєво змінився — варто перетріажити); за
 незмінного боку класифікація зберігається і рядок НЕ повертається в тріаж (щоб прибрати
-щоденний шум повторних однакових провалів).
+щоденний шум повторних однакових провалів). Виняток — рядок із `decision_id`: відповідь власника лукап не
+скидає ніколи.
 
 **Пост-пошуковий enforcer (`classifyOrphanAsNonBeer`, #430).** Крім ingest-фільтра (таблиця вище) межа «напій, який шукаємо на Untappd» перевіряється й ДРУГИЙ раз — уже після невдалого пошуку. `classifyOrphanAsNonBeer` (`src/domain/drink-boundary.ts`) викликається з гілки `not_found` у `applyLookupOutcome` (`src/domain/lookup-outcome.ts`), тобто ПІСЛЯ провального Untappd-пошуку, і тому діє однаково і на серверний enrich-крон, і на client-relay `/enrich/result` — обидва йдуть через `applyLookupOutcome`. Три необхідні умови, усі разом: (1) `candidates_count = 0`; (2) жодна eligible-родина (`ELIGIBLE_TOKENS`, див. вище) не згадана ніде в brewery/name/style — підрядком; (3) не-пивний токен (`NON_BEER_NAME_TOKENS`) знайдений на межі слова, а не підрядком. Наразі модуль живе в **shadow-режимі** (`SHADOW_ONLY = true`): при спрацюванні він лише пише в лог `drink-boundary: would classify as not_a_beer` і нічого не записує в `enrich_failures`. Увімкнення (`SHADOW_ONLY = false`) — окрема свідома зміна, після тижня звірки shadow-логу з власними вердиктами LLM-тріажу. Список `NON_BEER_NAME_TOKENS` навмисно короткий: кожен токен, що лишився, перевірений на межі слова проти всіх 31224 зматчених пив каталогу і не влучає в жодне з них як ціле слово (детальніше — коментар над константою в `drink-boundary.ts`, і design-документ #430).
 
@@ -886,6 +888,7 @@ pubs          *───* pubs             via pub_distances (a<b)
 | 51 | `fest_presence` (team_id, telegram_id, kind `start`/`end`, at) — явні початок і кінець дня учасника; `fest_glass_marks` (queue_id → `fest_queue` каскадом, telegram_id, marked_at) — власні відмітки `☑️`; ідемпотентна |
 | 52 | `extension_installs`, `install_usage_daily`, `install_registrations_daily`, `match_misses` (§3.16.1–3.16.4) і `api_usage.install_requests` — токен установки без Telegram і журнал промахів (#923). Expand-only: нові таблиці й колонка з `DEFAULT`; без бекфілу, ідемпотентна |
 | 53 | `agent_runs` (id, agent `claude`/`agy` CHECK, started_at) + індекс по `started_at` — відмітки старту прогонів агентів (скіл data-agent `run-start`, годинник сервісу); рядки старші за 90 днів прибирає щоденний статус. Expand-only, ідемпотентна |
+| 54 | `enrich_failures.decision_id` — рішення `release`, що діє на рядок. Nullable, без бекфілу, expand-only: попередній реліз її не читає |
 
 **Сумісність для відкату лише коду (дизайн `2026-10-11-wbb-image-deployment-design.md` §6).** Попередній реліз мусить працювати на БД, яку лишив новий: після його міграцій, стартових перетворень і записів. Тому зміни схеми двокрокові: **expand** (нова таблиця, колонка nullable чи з `DEFAULT`, індекс) — у будь-якому релізі; **contract** (`DROP`, `RENAME`, перебудова таблиці, `UPDATE`/`DELETE` наявних рядків) — лише коли реліз, що перестав користуватися старою формою, став settled; перейменування = додати → писати в обидва → прибрати, щонайменше два релізи. Зміна формату чи сенсу даних, які код пише (нове значення enum, новий JSON), — теж contract, навіть без SQL: PR несе цільовий тест сумісності або мітку `rollback:unsafe`. PR з міткою `migration:contract` чи `rollback:unsafe` мусить мати `[deploy:hold]` і мітку `deploy:hold`. Лінтер `scripts/migrations/contract-lint.ts` (другий крок workflow `deploy-hold`) читає SQL міграцій, новіших за базу PR, і вимагає цих міток на contract-ключових словах поза коментарями й літералами: `DROP`, `RENAME`, `UPDATE`, `DELETE`, `REPLACE INTO`, `INSERT OR REPLACE`, `CREATE UNIQUE INDEX` (перебудову таблиці ловлять її `DROP`/`RENAME`; `INSERT … SELECT` сам по собі — сид нової таблиці, не contract). FK-дії `ON DELETE`/`ON UPDATE` і подія тригера (`AFTER DELETE ON …`, `BEFORE UPDATE OF … ON …`) не рахуються; те, що виконує тіло тригера, — рахується. Він — сигнал для рев'ю, не доказ сумісності: зміни даних у TypeScript він не бачить.
 
@@ -2857,7 +2860,7 @@ submit сторінки до backend або паузу між сторінкам
 
 Повторний `recordEnrichFailure` на тому самому пиві скидає `review_class`/`review_note`/
 `reviewed_at` до `NULL` **лише коли `candidates_count` перетинає межу `0 ↔ >0`** — тоді рядок
-знову з'являється в тріажі; інакше класифікація зберігається (§3.13).
+знову з'являється в тріажі; інакше класифікація зберігається (§3.13). Рядок із `decision_id` зберігає її завжди.
 
 ### Data-agent — окремий процес (A2A, лише читання; юніт ставить людина)
 
@@ -2935,7 +2938,19 @@ submit сторінки до backend або паузу між сторінкам
   усе або нічого; він знімає маркер `unrescued`, `review_class` не чіпає; маркер чужого issue на рядку,
   що вже на `to`, теж знімається. Untappd не викликається. «Вже виконано» — усі рядки на `to` без
   маркера чужого issue. Лінтер не пропускає два перемапи одного рядка з того самого issue й цикл
-  перемапів рядка: зворотний перемап видаляє файл прямого.
+  перемапів рядка: зворотний перемап видаляє файл прямого. `from` = `0` — рядки без issue (лише класи
+  `matcher_bug`/`parser_bug`).
+  **Третій вид — звільнення** (дизайн: `docs/superpowers/specs/2026-12/2026-12-26-weekly-decisions-design.md`): файл
+  `<дата>-release-<from>` називає рядки (1–20), які виходять з issue `from` (`0` — без issue), і відповідь
+  власника на кожен: `not_on_untappd` («ні» — рядок лишається сиротою, лукап раз на ~30 днів), `keep`
+  («відкласти» — дефект справжній, клас лишається) або, лише з `0`, `retry` (один безкоштовний лукап,
+  прив'язаний до `rearm_count` рядка). `decide` звіряє issue, броварню, назву, клас, маркер, `outcome`, списання,
+  bid і відсутність чинного доказу порятунку — усе або нічого; «ні» й «відкласти» очищають issue й маркер, дописують
+  нотатку й ставлять `enrich_failures.decision_id`; лічильник лукапів не міняється. Вердикт `not_on_untappd` тут
+  спирається на згоду власника, а не на пробу. «Вже виконано» — `decision_id` рядка дорівнює id файла (для
+  `retry` — лічильник ре-армів більший за названий або запису провалу немає). Untappd і GitHub-issue не
+  читаються. Лінтер: рядок виходить з одного `from` не більше ніж одним файлом `release`; звільнення з issue —
+  перехід на `0` у спільній із перемапами перевірці циклів, звільнення з `0` переходом не є.
 - **Оточення.** Власна вузька схема (`src/data-agent/env.ts`, 14 ключів, таблиця з типовими
   значеннями й межами — `docs/data-agent.md` §3) у файлі `/etc/wbb-data-agent/data-agent.env`
   (власник `wbb-data-agent`, 600; не в `/etc/warsaw-beer-bot/`). `loadEnv` бота не викликається:
@@ -3526,7 +3541,7 @@ Browser/extension relay не гейтиться цими breaker-ами: бло�
   merge-deploy цей SHA не деплоїть; на PR — лише анотація `::error::`, job не падає (advisory,
   опублікований апстрімом, не блокує мердж). Check `ci` вимагає `image=success`
   на будь-якій події, з одним винятком: PR, що міняє **лише** файли рішень
-  (`decisions/<дата>-pin-….json`, `decisions/<дата>-remap-….json`), дизайн-документи
+  (`decisions/<дата>-pin-….json`, `-remap-….json`, `-release-….json`), дизайн-документи
   (`docs/superpowers/**/*.md`) і `PLAN.md`, коду не зачіпає, тож job `scope`
   (`scripts/decisions/pr-scope.sh`, класифікує власний диф PR) позначає його, typecheck, тести й
   `image` для нього пропускаються, лишається лінтер рішень, а `ci` вимагає, щоб `image` був саме

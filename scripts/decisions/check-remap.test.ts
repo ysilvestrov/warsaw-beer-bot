@@ -59,6 +59,23 @@ describe('check', () => {
     expect(await check({ snapshot: w.snapshot, file: w.file(w.remap()), issue: null })).toBe('check: ok');
   });
 
+  const RELEASE_ID = `2026-12-28-release-${FROM}`;
+  const releaseOf = (w: ReturnType<typeof world>) => w.file({
+    kind: 'release', id: RELEASE_ID, from: FROM,
+    rows: [{ beerId: w.ids[1], brewery: 'Moczybroda Brewery', name: 'LSD', reviewClass: 'matcher_bug', unrescued: null, to: 'keep' }],
+  }, RELEASE_ID);
+
+  test.each([
+    ['as it is: ok', () => {}, 'check: ok'],
+    ['with another class: stale', (w: ReturnType<typeof world>) => { w.write("UPDATE enrich_failures SET review_class = 'parser_bug' WHERE beer_id = ?", w.ids[1]); }, 'check: rows.review_class'],
+    ['let go by this file already: nothing to propose', (w: ReturnType<typeof world>) => { w.write('UPDATE enrich_failures SET decision_id = ? WHERE beer_id = ?', RELEASE_ID, w.ids[1]); }, 'check: rows.done'],
+  ])('a release row %s', async (_name, change, line) => {
+    const w = world();
+    change(w);
+    w.close();
+    expect(await check({ snapshot: w.snapshot, file: releaseOf(w), issue: null })).toBe(line);
+  });
+
   test('the file and the child issue as GitHub stored it: ok', async () => {
     const w = world();
     w.close();
@@ -139,7 +156,7 @@ describe('check', () => {
       kind: 'pin', id: '2026-12-09-pin-1', beer: { id: 1, brewery: 'B', name: 'N', abv: null }, links: [],
       target: { bid: 5, brewery: 'B', name: 'N' }, outcome: { kind: 'set' },
     };
-    expect(await check({ snapshot: w.snapshot, file: w.file(pin, '2026-12-09-pin-1'), issue: null })).toBe('check: file — not a remap decision');
+    expect(await check({ snapshot: w.snapshot, file: w.file(pin, '2026-12-09-pin-1'), issue: null })).toBe('check: file — not a remap or release decision');
   });
 });
 

@@ -11,6 +11,7 @@ import { migrate } from '../../src/storage/schema';
 import { seedBeer } from '../../src/storage/seed-beer.testing';
 import { runCli, writeFileAtomic } from './cli';
 import { formatIssueReplay, replayIssue, type IssueReplay } from './issue';
+import { parseIssueReplayFile } from './issue-diff';
 import type { CodeRevision } from './revision';
 
 const REVISION: CodeRevision = { commit: 'c0ffee0123456789abcdef0123456789abcdef01', dirty: false };
@@ -99,7 +100,7 @@ async function fixture(seed?: (db: DB, ids: { atak: number; pacific: number; roc
   const workDir = mkdtempSync(join(tmpdir(), 'wbb-replay-issue-work-'));
   const shaBefore = sha256(snapshotPath);
   const run = (search: BeerSearch, over: Partial<Parameters<typeof replayIssue>[0]> = {}) => replayIssue({
-    snapshotPath, workDir, issue: ISSUE, search, budget: () => null, callsPerRow: 8,
+    snapshotPath, workDir, scope: ISSUE, search, budget: () => null, callsPerRow: 8,
     now: () => NOW, sleep: async () => {}, codeRevision: REVISION, ...over,
   });
   return { ids, snapshotPath, workDir, schemaVersion: report.schemaVersion, shaBefore, run };
@@ -286,7 +287,7 @@ test('a closing canary that fails after a max-rows stop still discards the run',
 
 test('an issue with no rows still names the limit it was given', async () => {
   const f = await fixture();
-  const replay = asReplay(await f.run(fakeSearch().search, { issue: 999, maxRows: 5 }));
+  const replay = asReplay(await f.run(fakeSearch().search, { scope: 999, maxRows: 5 }));
   expect([replay.maxRows, replay.stoppedBy]).toEqual([5, null]);
 });
 
@@ -354,7 +355,7 @@ test('rowsTotal and marked use the probe filter: retired and already linked rows
 test('an issue with no rows searches nothing, not even the canary, and still answers an honest zero', async () => {
   const f = await fixture();
   const fake = fakeSearch();
-  const replay = asReplay(await f.run(fake.search, { issue: 999 }));
+  const replay = asReplay(await f.run(fake.search, { scope: 999 }));
   expect({ issue: replay.issue, rows: replay.rows, counts: replay.counts, stoppedBy: replay.stoppedBy, probedAt: replay.probedAt, work: readdirSync(f.workDir), queries: fake.queries }).toEqual({
     issue: 999, rows: [], stoppedBy: null, probedAt: '2026-12-02T10:00:00.000Z', work: [],
     counts: { rowsTotal: 0, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 0, marked: 0 },
@@ -473,13 +474,13 @@ const withCollabRow = (db: DB) => { addIssueRow(db, { brewery: 'Pinta/Stu Mostow
 test('control: the collab row\'s later part is searched and, finding nothing, the row is unrescued', async () => {
   const f = await fixture(withCollabRow);
   const fake = fakeSearch({ found: ['pinta'] });
-  const replay = asReplay(await f.run(fake.search, { issue: COLLAB_ISSUE }));
+  const replay = asReplay(await f.run(fake.search, { scope: COLLAB_ISSUE }));
   expect([replay.rows.map((r) => r.verdict), fake.queries.some((q) => q.toLowerCase().includes('mostow'))]).toEqual([['unrescued'], true]);
 });
 
 test('a refusal on a later search of a row, after earlier ones returned non-matching candidates: unreached, never unrescued', async () => {
   const f = await fixture(withCollabRow);
-  const replay = asReplay(await f.run(fakeSearch({ found: ['pinta'], fail: { mostow: refusal('busy') } }).search, { issue: COLLAB_ISSUE }));
+  const replay = asReplay(await f.run(fakeSearch({ found: ['pinta'], fail: { mostow: refusal('busy') } }).search, { scope: COLLAB_ISSUE }));
   expect([replay.rows, replay.counts, replay.stoppedBy]).toEqual([
     [], { rowsTotal: 1, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 1, marked: 0 }, 'refused',
   ]);
@@ -511,7 +512,7 @@ test('the last slot belongs to the closing canary: a lookup is refused before th
 test('with the budget unknown throughout, the last-slot guard never refuses', async () => {
   const f = await fixture(withCollabRow);
   const fake = fakeSearch({ found: ['pinta'] });
-  const replay = asReplay(await f.run(fake.search, { issue: COLLAB_ISSUE, callsPerRow: 1, budget: () => null }));
+  const replay = asReplay(await f.run(fake.search, { scope: COLLAB_ISSUE, callsPerRow: 1, budget: () => null }));
   expect([replay.rows.map((r) => r.verdict), replay.stoppedBy]).toEqual([['unrescued'], null]);
 });
 
@@ -542,4 +543,38 @@ test('a rescued row carries the bid it was matched to; other verdicts carry null
     { beerId: f.ids.pacific, verdict: 'inconclusive', bid: null, wasMarked: true },
     { beerId: f.ids.rocket, verdict: 'unrescued', bid: null, wasMarked: false },
   ]);
+});
+
+describe('named rows without an issue', () => {
+  const loose = async () => {
+    let id = 0;
+    const f = await fixture((db) => {
+      id = addIssueRow(db, { brewery: 'Pinta', name: 'Atak Chmielu Loose', abv: 6.1 });
+      db.prepare('UPDATE enrich_failures SET issue_number = NULL WHERE beer_id = ?').run(id);
+    });
+    return { f, id };
+  };
+
+  test('only the named row is probed, and the file names no issue', async () => {
+    const { f, id } = await loose();
+    const { search } = fakeSearch({ found: ['atak'] });
+    const replay = asReplay(await f.run(search, { scope: { beerIds: [id] } }));
+    expect({ issue: replay.issue, rows: replay.rows.map((r) => r.beerId), rowsTotal: replay.counts.rowsTotal })
+      .toEqual({ issue: null, rows: [id], rowsTotal: 1 });
+  });
+
+  test('a row that has an issue is refused before any search, by its id', async () => {
+    const { f, id } = await loose();
+    const { search, queries } = fakeSearch({ found: ['atak'] });
+    await expect(f.run(search, { scope: { beerIds: [id, f.ids.rocket] } }))
+      .rejects.toThrow(`replay: not a live orphan without an issue in the snapshot: ${f.ids.rocket}`);
+    expect(queries).toEqual([]);
+  });
+
+  test('the file of such a run reads back', async () => {
+    const { f, id } = await loose();
+    const { search } = fakeSearch({ found: ['atak'] });
+    const replay = asReplay(await f.run(search, { scope: { beerIds: [id] } }));
+    expect(parseIssueReplayFile('x.json', formatIssueReplay(replay)).issue).toBe(null);
+  });
 });

@@ -283,7 +283,9 @@ test('the decision-PR path check greps with the pattern of the Terms', () => {
 test.each([
   ['decisions/2026-12-05-pin-37895.json', true],
   ['decisions/2026-12-09-remap-511-1061.json', true],
-  ['decisions/2026-12-09-remap-0-1061.json', false],
+  ['decisions/2026-12-28-remap-0-1061.json', true],
+  ['decisions/2026-12-28-release-831.json', true],
+  ['decisions/2026-12-28-release-0831.json', false],
   ['decisions/2026-12-09-remap-0511-1061.json', false],
   ['decisions/2026-12-09-remap-511.json', false],
   ['decisions/README.md', false],

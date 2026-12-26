@@ -9,10 +9,11 @@ import { z } from 'zod';
  */
 
 /**
- * `<YYYY-MM-DD>-pin-<beer_id>` or `<YYYY-MM-DD>-remap-<from>-<to>` (spec 2026-12-08-agent-decisions-remap-design.md).
+ * `<YYYY-MM-DD>-pin-<beer_id>`, `<YYYY-MM-DD>-remap-<from>-<to>` (spec 2026-12-08-agent-decisions-remap-design.md) or
+ * `<YYYY-MM-DD>-release-<from>` (spec 2026-12-26-weekly-decisions-design.md); `<from>` 0 is a row without an issue.
  * The only shapes an id may have before it reaches a path or a URL.
  */
-export const DECISION_ID_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-(pin-[0-9]+|remap-[1-9][0-9]*-[1-9][0-9]*)$/;
+export const DECISION_ID_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}-(pin-[0-9]+|remap-(0|[1-9][0-9]*)-[1-9][0-9]*|release-(0|[1-9][0-9]*))$/;
 
 /** The repository path of a decision file. Throws on an id that is not of the decision shape. */
 export function decisionPath(id: string): string {
@@ -21,6 +22,8 @@ export function decisionPath(id: string): string {
 }
 
 const nonEmpty = z.string().min(1);
+/** The row's `unrescued` marker as it is now, or null. */
+const Marker = z.strictObject({ issue: z.int().positive(), at: nonEmpty }).nullable();
 
 const PinFile = z.strictObject({
   kind: z.literal('pin'),
@@ -51,25 +54,52 @@ export const REMAP_MAX_ROWS = 20;
 // A remap (spec 2026-12-08-agent-decisions-remap-design.md, «Файл рішення `remap`»): rows of the
 // `orphan-triage` issue `from` move to `to`. Each row names what it is now — the beer as `beers` has it
 // and its `unrescued` marker — so the service can tell this row from another, and the marker the move
-// clears stays on record in git.
+// clears stays on record in git. `from` 0: the rows have no issue yet (`issue_number` NULL).
 const RemapFile = z.strictObject({
   kind: z.literal('remap'),
   id: z.string().regex(DECISION_ID_RE),
-  from: z.int().positive(),
+  from: z.int().nonnegative(),
   to: z.int().positive(),
   rows: z.array(z.strictObject({
     beerId: z.int().positive(),
     brewery: nonEmpty,
     name: nonEmpty,
-    unrescued: z.strictObject({ issue: z.int().positive(), at: nonEmpty }).nullable(),
+    unrescued: Marker,
   })).min(1).max(REMAP_MAX_ROWS),
 });
 
-const DecisionFile = z.discriminatedUnion('kind', [PinFile, RemapFile]);
+/** The most rows one release file may let go. */
+export const RELEASE_MAX_ROWS = 20;
+
+const releaseRow = {
+  beerId: z.int().positive(),
+  brewery: nonEmpty,
+  name: nonEmpty,
+  reviewClass: z.enum(['matcher_bug', 'parser_bug']),
+  unrescued: Marker,
+};
+
+// A release (spec 2026-12-26-weekly-decisions-design.md, «Файл `release`»): rows leave the issue `from`
+// and stay orphans. `not_on_untappd`: "no, a different beer" — searched for about monthly; `keep`: a real
+// defect with no live beer — the class stays, no issue; `retry`: deployed code finds a row without an
+// issue already — one free lookup, bound to the row's `rearm_count` so that it is granted once.
+const ReleaseFile = z.strictObject({
+  kind: z.literal('release'),
+  id: z.string().regex(DECISION_ID_RE),
+  from: z.int().nonnegative(),
+  rows: z.array(z.discriminatedUnion('to', [
+    z.strictObject({ ...releaseRow, to: z.literal('not_on_untappd') }),
+    z.strictObject({ ...releaseRow, to: z.literal('keep') }),
+    z.strictObject({ ...releaseRow, to: z.literal('retry'), rearmCount: z.int().nonnegative() }),
+  ])).min(1).max(RELEASE_MAX_ROWS),
+});
+
+const DecisionFile = z.discriminatedUnion('kind', [PinFile, RemapFile, ReleaseFile]);
 
 export type PinDecision = z.infer<typeof PinFile>;
 export type RemapDecision = z.infer<typeof RemapFile>;
-export type Decision = PinDecision | RemapDecision;
+export type ReleaseDecision = z.infer<typeof ReleaseFile>;
+export type Decision = PinDecision | RemapDecision | ReleaseDecision;
 
 function fieldName(path: readonly PropertyKey[]): string {
   return path.length === 0 ? '(file)' : path.map(String).join('.');
@@ -104,7 +134,8 @@ function fail(problems: string[]): never {
  * The decision in `raw` (a parsed JSON value), or an Error naming every field that is wrong. No field
  * beyond the schema on any level; `id` must be `expectedId` (the file's own name). A pin: the id ends
  * in `-pin-<beer.id>`; no pair twice in `links`; a merge never into the row itself. A remap: the id
- * ends in `-remap-<from>-<to>`; `from` ≠ `to`; no row twice.
+ * ends in `-remap-<from>-<to>`; `from` ≠ `to`; no row twice. A release: the id ends in
+ * `-release-<from>`; no row twice; `retry` only for rows without an issue (`from` 0).
  */
 export function parseDecisionFile(raw: unknown, expectedId: string): Decision {
   const parsed = DecisionFile.safeParse(raw);
@@ -112,9 +143,16 @@ export function parseDecisionFile(raw: unknown, expectedId: string): Decision {
   const d = parsed.data;
   const problems: string[] = [];
   if (d.id !== expectedId) problems.push('id: does not match the file name');
-  if (d.kind === 'remap') {
-    if (!d.id.endsWith(`-remap-${d.from}-${d.to}`)) problems.push('from, to: do not match the id');
-    if (d.from === d.to) problems.push('to: equals from');
+  if (d.kind === 'remap' || d.kind === 'release') {
+    if (d.kind === 'remap') {
+      if (!d.id.endsWith(`-remap-${d.from}-${d.to}`)) problems.push('from, to: do not match the id');
+      if (d.from === d.to) problems.push('to: equals from');
+    } else {
+      if (!d.id.endsWith(`-release-${d.from}`)) problems.push('from: does not match the id');
+      d.rows.forEach((row, i) => {
+        if (row.to === 'retry' && d.from !== 0) problems.push(`rows.${i}.to: retry is only for rows without an issue`);
+      });
+    }
     const rows = new Set<number>();
     d.rows.forEach((row, i) => {
       if (rows.has(row.beerId)) problems.push(`rows.${i}: duplicates an earlier row`);

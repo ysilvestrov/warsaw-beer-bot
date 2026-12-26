@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   # What this run has to prove. A pull request that changes nothing but decision files
-  # (decisions/<date>-pin-….json, -remap-….json — a human's consent, executed by the data-agent
+  # (decisions/<date>-pin-….json, -remap-….json, -release-….json — a human's consent, executed by the data-agent
   # after the merge), design documents (docs/superpowers/**/*.md) and PLAN.md touches no code: its
   # tests, builds and image would exercise what the PR does not change, while the owner waits to
   # merge an approval. For such a `no-code` PR only the decision-file lint runs. Everything else, and every push, is `full`.

@@ -42,10 +42,11 @@ export interface VerdictFile {
 
 // #576: проба або ціла, або її немає. Часткового результату не буває — тому ніякого
 // `{status:'ok', partial:true}`.
-export type ProbeOutcome =
-  | { status: 'ok'; file: VerdictFile }
+type ProbeFailure =
   | { status: 'circuit_open' }
   | { status: 'canary_failed'; at: 'before' | 'after' };
+
+export type ProbeOutcome = { status: 'ok'; file: VerdictFile } | ProbeFailure;
 
 // #576 minor finding: the runner printed each row and then a bare file path — a zero-row
 // result, a bad `--limit`, and a typo'd `--issue` all render as the same silence. Shared by both
@@ -100,21 +101,30 @@ export interface ProbeDeps {
   now?: () => Date;
 }
 
+/**
+ * Whose rows a probe takes: an issue's, or the named rows that belong to no issue (spec
+ * 2026-12-26-weekly-decisions-design.md, «Проба рядків без issue»).
+ */
+export type ProbeScope = number | { beerIds: number[] };
+
 // Які рядки issue проба бере: одне джерело для запиту проби й для `countIssueRows`, щоб
 // лічильник і проба не розійшлися. Без курсора текст запиту побайтово той самий, що й до нього.
-function issueRowsFilter(issueNumber: number, afterBeerId: number | undefined): { sql: string; params: number[] } {
+function issueRowsFilter(scope: ProbeScope, afterBeerId: number | undefined): { sql: string; params: number[] } {
+  const [where, params] = typeof scope === 'number'
+    ? ['ef.issue_number = ?', [scope]]
+    : [`ef.issue_number IS NULL AND b.id IN (${scope.beerIds.map(() => '?').join(', ')})`, scope.beerIds];
   const base = `FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id
-        WHERE ef.issue_number = ?
+        WHERE ${where}
           AND ef.retired_at IS NULL
           AND b.untappd_id IS NULL`;
   return afterBeerId === undefined
-    ? { sql: base, params: [issueNumber] }
-    : { sql: `${base}\n          AND b.id > ?`, params: [issueNumber, afterBeerId] };
+    ? { sql: base, params }
+    : { sql: `${base}\n          AND b.id > ?`, params: [...params, afterBeerId] };
 }
 
 /** Скільки рядків issue проба взяла б без `limit` (з тим самим курсором). Лише читає. */
-export function countIssueRows(db: DB, issueNumber: number, afterBeerId?: number): number {
-  const { sql, params } = issueRowsFilter(issueNumber, afterBeerId);
+export function countIssueRows(db: DB, scope: ProbeScope, afterBeerId?: number): number {
+  const { sql, params } = issueRowsFilter(scope, afterBeerId);
   return (db.prepare(`SELECT COUNT(*) AS n ${sql}`).get(...params) as { n: number }).n;
 }
 
@@ -122,8 +132,8 @@ export function countIssueRows(db: DB, issueNumber: number, afterBeerId?: number
  * The rows the probe would take (no cursor), ascending by beer id, each with whether it carries an
  * `unrescued` marker. Lies on the same filter as the probe and `countIssueRows`. Only reads.
  */
-export function listIssueRowMarkers(db: DB, issueNumber: number): { beerId: number; marked: boolean }[] {
-  const { sql, params } = issueRowsFilter(issueNumber, undefined);
+export function listIssueRowMarkers(db: DB, scope: ProbeScope): { beerId: number; marked: boolean }[] {
+  const { sql, params } = issueRowsFilter(scope, undefined);
   const rows = db
     .prepare(`SELECT b.id AS beerId, ef.unrescued_at IS NOT NULL AS marked ${sql} ORDER BY b.id`)
     .all(...params) as { beerId: number; marked: number }[];
@@ -142,10 +152,17 @@ async function canaryOk(canary: () => Promise<boolean>): Promise<boolean> {
   }
 }
 
-export async function probeIssueRows(
+export async function probeIssueRows(deps: ProbeDeps, issueNumber: number): Promise<ProbeOutcome> {
+  const out = await probeRows(deps, issueNumber);
+  if (out.status !== 'ok') return out;
+  return { status: 'ok', file: { issue: issueNumber, probed_at: out.probedAt, verdicts: out.verdicts } };
+}
+
+/** The probe itself. Only `probeIssueRows` makes a file that can be applied: a verdict needs an issue. */
+export async function probeRows(
   deps: ProbeDeps,
-  issueNumber: number,
-): Promise<ProbeOutcome> {
+  scope: ProbeScope,
+): Promise<{ status: 'ok'; probedAt: string; verdicts: Verdict[] } | ProbeFailure> {
   const now = (deps.now ?? (() => new Date()))();
   const breaker = deps.breaker ?? noopBreaker;
   const sleepMs = deps.sleepMs ?? 500;
@@ -163,7 +180,7 @@ export async function probeIssueRows(
     return { status: 'canary_failed', at: 'before' };
   }
 
-  const filter = issueRowsFilter(issueNumber, deps.afterBeerId);
+  const filter = issueRowsFilter(scope, deps.afterBeerId);
   const rows = deps.db
     .prepare(
       `SELECT b.id, b.brewery, b.name, b.abv, b.untappd_lookup_at, b.untappd_lookup_count,
@@ -208,8 +225,5 @@ export async function probeIssueRows(
     return { status: 'canary_failed', at: 'after' };
   }
 
-  return {
-    status: 'ok',
-    file: { issue: issueNumber, probed_at: now.toISOString(), verdicts },
-  };
+  return { status: 'ok', probedAt: now.toISOString(), verdicts };
 }

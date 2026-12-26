@@ -29,6 +29,9 @@ export interface EnrichFailureRow {
 // unconditionally: the only way a row gets here with it set is that its bet just settled.
 // `issue_number` is deliberately kept — it is the residue that says WHICH fix was tested
 // and did not cover this row, and the daily audit counts exactly that.
+// A row with `decision_id` keeps its verdict through both rules above: the owner gave it in a merged
+// `release` decision, and a candidate that came or went is not an answer to it. Only a new verdict
+// (setEnrichFailureReview), a remap or a `retry` release clears the column.
 // Note the ordering with the blocked guard above: a blocked record returns before this
 // statement, so an Untappd outage can never settle a bet it did not test.
 export function recordEnrichFailure(db: DB, r: EnrichFailureRow): void {
@@ -91,16 +94,19 @@ export function recordEnrichFailure(db: DB, r: EnrichFailureRow): void {
          real_failure_count = enrich_failures.real_failure_count + 1,
          last_at            = excluded.last_at,
          review_class       = CASE
-           WHEN (enrich_failures.candidates_count = 0) <> (excluded.candidates_count = 0)
-             OR enrich_failures.unlocked_at IS NOT NULL
+           WHEN enrich_failures.decision_id IS NULL
+            AND ((enrich_failures.candidates_count = 0) <> (excluded.candidates_count = 0)
+             OR enrich_failures.unlocked_at IS NOT NULL)
            THEN NULL ELSE enrich_failures.review_class END,
          review_note        = CASE
-           WHEN (enrich_failures.candidates_count = 0) <> (excluded.candidates_count = 0)
-             OR enrich_failures.unlocked_at IS NOT NULL
+           WHEN enrich_failures.decision_id IS NULL
+            AND ((enrich_failures.candidates_count = 0) <> (excluded.candidates_count = 0)
+             OR enrich_failures.unlocked_at IS NOT NULL)
            THEN NULL ELSE enrich_failures.review_note END,
          reviewed_at        = CASE
-           WHEN (enrich_failures.candidates_count = 0) <> (excluded.candidates_count = 0)
-             OR enrich_failures.unlocked_at IS NOT NULL
+           WHEN enrich_failures.decision_id IS NULL
+            AND ((enrich_failures.candidates_count = 0) <> (excluded.candidates_count = 0)
+             OR enrich_failures.unlocked_at IS NOT NULL)
            THEN NULL ELSE enrich_failures.reviewed_at END,
          -- #558 review finding #1: unrescued_at/unrescued_issue name a (verdict, issue)
          -- pair -- "THIS fix, replayed against THIS row, does not rescue it". The pair must
@@ -391,7 +397,7 @@ export function setEnrichFailureReview(
          SET review_class = ?, review_note = ?, reviewed_at = ?,
              unrescued_at    = CASE WHEN issue_number IS ? THEN unrescued_at    ELSE NULL END,
              unrescued_issue = CASE WHEN issue_number IS ? THEN unrescued_issue ELSE NULL END,
-             issue_number = ?
+             issue_number = ?, decision_id = NULL
        WHERE beer_id = ?`,
     )
     .run(reviewClass, note, atIso, issueNumber, issueNumber, issueNumber, beerId);
