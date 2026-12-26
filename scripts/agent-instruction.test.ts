@@ -1102,7 +1102,7 @@ test('the instruction no longer stops on an issue with no rows, nor promises a r
 // The two rows that lift the label come before the row that leaves the issue alone: the first match acts.
 test('the rows that lift agent:needs-human stand before the row that leaves the issue alone', () => {
   const rows = instruction.split('\n').filter((line) => line.startsWith('| `agent:needs-human` | ')).map((line) => line.split('|')[3].trim());
-  expect(rows.slice(0, 3).map((action) => action.split(/[.:,]/)[0])).toEqual([
+  expect(rows.slice(0, 3).map((action) => action.split(/[.,]|: /)[0])).toEqual([
     'мердж і є рішенням власника', 'зняти `agent:needs-human`', 'issue не брати й не чіпати',
   ]);
 });
