@@ -6616,3 +6616,72 @@ describe('#731 leading Flavoured Beer strip & X-mark alias', () => {
     expect(out.kind).toBe('not_found');
   });
 });
+
+describe('#1097 Kapittel -> Leroy Breweries brand alias rescue', () => {
+  const kapittelHerfstbock = {
+    bid: 6399527,
+    beer_name: 'Kapittel Herfstbock',
+    brewery_name: 'Leroy Breweries',
+    style: 'Bock - Single / Traditional',
+    abv: 7.8,
+    global_rating: 3.28,
+    brewery_alias: ['brewery van eecke', 'Brouwerij Leroy', 'brouwerij van ecke nj'],
+    alias_alt: ['kapittel watou herfstbock'],
+    rating_count: 2041,
+  };
+  const kapittelWatou2025 = {
+    bid: 6542456,
+    beer_name: 'Kapittel Watou Herfstbock (2025)',
+    brewery_name: 'Leroy Breweries',
+    style: 'Bock - Single / Traditional',
+    abv: 6.5,
+    global_rating: 3.29,
+    brewery_alias: ['brewery van eecke', 'Brouwerij Leroy', 'brouwerij van ecke nj'],
+    alias_alt: [],
+    rating_count: 206,
+  };
+  const kapittelWatou2026 = {
+    bid: 7704765,
+    beer_name: 'Kapittel Watou Herfstbock 2026',
+    brewery_name: 'Leroy Breweries',
+    style: 'Bock - Single / Traditional',
+    abv: null,
+    global_rating: 3.34,
+    brewery_alias: ['brewery van eecke', 'Brouwerij Leroy', 'brouwerij van ecke nj'],
+    alias_alt: [],
+    rating_count: 18,
+  };
+  const kapittelBlond = {
+    bid: 12733,
+    beer_name: 'Kapittel Blond',
+    brewery_name: 'Leroy Breweries',
+    style: 'Belgian Blonde',
+    abv: 6.5,
+    global_rating: 3.39,
+    brewery_alias: ['brewery van eecke', 'Brouwerij Leroy', 'brouwerij van ecke nj'],
+    alias_alt: [],
+    rating_count: 14500,
+  };
+
+  test('matches Kapittel / 15° Herfstbock (null abv) to Leroy Breweries Kapittel Herfstbock (bid 6399527)', async () => {
+    const search = fakeSearch(() => [kapittelHerfstbock, kapittelWatou2025, kapittelWatou2026]);
+    const out = await lookupBeer({
+      brewery: 'Kapittel',
+      name: '15° Herfstbock',
+      abv: null,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 6399527 } });
+  });
+
+  test('does not match Kapittel / 15° Herfstbock to an unrelated Leroy Breweries beer when Herfstbock is absent', async () => {
+    const search = fakeSearch(() => [kapittelBlond]);
+    const out = await lookupBeer({
+      brewery: 'Kapittel',
+      name: '15° Herfstbock',
+      abv: null,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+});
