@@ -99,15 +99,20 @@ live AS (
   SELECT DISTINCT ml.untappd_beer_id AS beer_id FROM taps t
   JOIN tap_snapshots ts ON ts.id = t.snapshot_id
   JOIN latest l ON l.pub_id = ts.pub_id AND l.s = ts.snapshot_at
-  JOIN match_links ml ON ml.ontap_ref = t.beer_ref)
+  JOIN match_links ml ON ml.ontap_ref = t.beer_ref AND ml.brewery_ref = coalesce(t.brewery_ref, ''))
 SELECT ef.issue_number AS issue, COUNT(*) AS rows_total,
   SUM(ef.beer_id IN (SELECT beer_id FROM live)) AS on_tap_now,
   SUM(ef.source_url <> '' AND ef.last_at >=
       strftime('%Y-%m-%dT%H:%M:%fZ','now','-14 days')) AS shop_seen_14d
-FROM enrich_failures ef WHERE ef.issue_number IS NOT NULL
+FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id
+WHERE ef.issue_number IS NOT NULL AND ef.retired_at IS NULL AND b.untappd_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM legacy_orphan_dispositions lod
+    WHERE lod.beer_id = ef.beer_id AND lod.reopened_at IS NULL)
 GROUP BY 1 ORDER BY on_tap_now DESC, shop_seen_14d DESC;"
 ```
 
+- Рахуються лише рядки, що ще чекають лінка: злінковане, списане й розібране вручну
+  пиво severity не тримає. Так само рахують бот і агент triage-fixer.
 - `on_tap_now` — сироти, що зараз на крані в пабі зі свіжим знімком
   (≤ 3 доби). Сильний сигнал.
 - `shop_seen_14d` — рядки з крамниць, яких торкалося збагачення за 14 днів.
@@ -138,5 +143,15 @@ GROUP BY 1 ORDER BY on_tap_now DESC, shop_seen_14d DESC;"
 ## Нові issues
 
 Кожне нове issue отримує severity і effort при створенні або на
-найближчому тижневому розборі. Сирітські issues, що бот створює
-автоматично, приходять без них — їх розмічають за цим же документом.
+найближчому тижневому розборі.
+
+**Сирітські issues (`orphan-triage`) розмічає бот.** Нове приходить уже із severity й
+`effort/M`. Далі раз на добу, після тріажу, бот рахує охоплення запитом вище й рухає мітку
+лише між `Severity-3` (є живе пиво: на крані за 3 доби або рядок крамниці за 14 днів) і
+`Severity-4` (немає). `Severity-1` і `Severity-2` він не чіпає: вони про хибні відповіді, а
+не про охоплення. Issue без жодного рядка лишається зі старою міткою.
+
+**Твою severity бот не чіпає.** «Твоя» — мітка, яку поставлено з акаунта власника після
+запуску оновлення; бот упізнає свої за номером події GitHub, а не за значенням. Щоб закріпити ту, що вже
+стоїть, зніми її й постав знову. Щоб віддати назад боту — зніми мітку зовсім. Мітки агентів
+бот замінює. Локальна сесія Claude з `gh` пише з акаунта власника, тож її мітка теж «твоя».

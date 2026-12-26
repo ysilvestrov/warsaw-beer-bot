@@ -1,7 +1,7 @@
 import {
-  AnalysisSchema, VerdictSchema, buildTriagePrompt, ANALYSIS_TOOL_SCHEMA, type ScopedOpenIssue,
+  AnalysisSchema, VerdictSchema, buildTriagePrompt, renderOpenIssues, ANALYSIS_TOOL_SCHEMA, type ScopedOpenIssue,
 } from './triage-analysis';
-import { ScopeSchema, ScopeTermSchema, parseScopeBlock } from './triage-scope';
+import { ScopeSchema, ScopeTermSchema, parseScopeBlock, renderScopeBlock } from './triage-scope';
 import type { UntriagedFailure } from '../storage/enrich_failures';
 import { ELIGIBLE_TOKENS } from './drink-boundary';
 
@@ -141,13 +141,57 @@ test('buildTriagePrompt: bounds scraped orphan fields', () => {
   expect(p).not.toContain('c'.repeat(401));
 });
 
-test('buildTriagePrompt: caps rendered open issues at 30', () => {
-  const openIssues = Array.from({ length: 40 }, (_, i) => scopedIssue({
-    number: i + 1, title: `issue ${i + 1}`, body: 'b', labels: [],
+test('buildTriagePrompt: every open issue is shown, the thirty-eighth too', () => {
+  const openIssues = Array.from({ length: 50 }, (_, i) => scopedIssue({
+    number: 900 - i, title: `issue ${900 - i}`, body: 'b', labels: [],
   }));
   const p = buildTriagePrompt({ orphans: [], openIssues });
-  expect(p).toContain('#30 ');
-  expect(p).not.toContain('#31 ');
+  expect([...p.matchAll(/^#(\d+) \[/gm)].map((m) => Number(m[1]))).toEqual(openIssues.map((i) => i.number));
+});
+
+// Fifty texts of 1 700 characters are over the cap; one text less is under it.
+const overTheCap = (over: (i: number) => Partial<ScopedOpenIssue>): ScopedOpenIssue[] =>
+  Array.from({ length: 50 }, (_, i) => scopedIssue({
+    number: i + 1, title: 't', labels: [], body: `text of ${i + 1} `.padEnd(1_480, 'x'), ...over(i + 1),
+  }));
+
+test('renderOpenIssues: over the cap the text of the least fitting issue goes, its scope stays', () => {
+  // Issue 20 accepts no row of this batch; the others accept the orphan (three candidates).
+  const openIssues = overTheCap((n) => ({
+    scope: { beer_ids: [], where: [{ col: 'candidates_count', op: n === 20 ? '>' : '=', value: 3 }] },
+  }));
+  const { block, textDropped } = renderOpenIssues({ orphans: [orphan], openIssues });
+  expect(textDropped).toEqual([20]);
+  expect(block).not.toContain('text of 20 ');
+  expect(block).toContain('text of 19 ');
+  expect(block).toContain(`#20 [] t\nScope (enforced — a row contradicting this can never be attached):\n${renderScopeBlock(openIssues[19].scope)}`);
+});
+
+test('renderOpenIssues: among equally fitting issues the older one loses its text', () => {
+  const openIssues = overTheCap((n) => ({
+    scope: { beer_ids: [], where: [{ col: 'candidates_count', op: '=', value: 3 }] },
+    createdAt: n === 33 ? '2025-01-01T00:00:00.000Z' : '2026-01-01T00:00:00.000Z',
+  }));
+  expect(renderOpenIssues({ orphans: [orphan], openIssues }).textDropped).toEqual([33]);
+});
+
+test('renderOpenIssues: a review_class term does not count against an issue', () => {
+  const openIssues = overTheCap((n) => ({
+    scope: {
+      beer_ids: [],
+      where: [
+        { col: 'candidates_count', op: n === 7 ? '>' : '=', value: 3 },
+        { col: 'review_class', op: '=', value: 'parser_bug' },
+      ],
+    },
+  }));
+  expect(renderOpenIssues({ orphans: [orphan], openIssues }).textDropped).toEqual([7]);
+});
+
+test('renderOpenIssues: titles alone over the cap are an error', () => {
+  const openIssues = overTheCap(() => ({ title: 't'.repeat(2_000) }));
+  expect(() => renderOpenIssues({ orphans: [orphan], openIssues }))
+    .toThrow('відкриті issue не вміщаються в промпт навіть без текстів');
 });
 
 test('buildTriagePrompt: marks scraped sections as data-only', () => {

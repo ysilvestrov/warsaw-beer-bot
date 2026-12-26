@@ -34,6 +34,7 @@ function stubGithub(open: { number: number }[]): GithubIssuesClient {
     commentOnIssue: async () => { throw new Error('unexpected commentOnIssue'); },
     addLabel: async () => { throw new Error('unexpected addLabel'); },
     removeLabel: async () => { throw new Error('unexpected removeLabel'); },
+    listLabelEvents: async () => { throw new Error('unexpected listLabelEvents'); },
     setIssueBody: async () => { throw new Error('unexpected setIssueBody'); },
   };
 }
@@ -226,25 +227,6 @@ describe('unlockFixedOrphans', () => {
     // #376 is still open, so its row is untouched.
     const untouched = db.prepare('SELECT * FROM enrich_failures WHERE beer_id = ?').get(stillOpen) as any;
     expect(untouched.unlocked_at).toBeNull();
-  });
-
-  // Red if the pagination guard is removed. listOpenIssues fetches per_page=100 with no
-  // pagination, so a full page may be a TRUNCATED open set, and the report would name rows
-  // whose issue is open. The proved row does not wait for it.
-  it('skips the report but still unlocks when the open-issue page comes back full', async () => {
-    const db = fresh();
-    proveRescued(db, seedLocked(db, 'Bitter Cost', 'matcher_bug', 347), 347);
-    seedLocked(db, 'Unproved row', 'matcher_bug', 348);
-    const hundred = Array.from({ length: 100 }, (_, i) => ({ number: 1000 + i }));
-
-    const out = await unlockFixedOrphans({ db, log, github: stubGithub(hundred), now: NOW });
-
-    expect(out).toEqual({
-      unlocked: 1, issuesClosed: 0, withheld: 0, skippedReason: 'open_issue_page_full', error: null,
-    });
-    // And the day is not closed, so the next tick can still do the report.
-    expect(getJobState(db, UNLOCK_LAST_RUN_KEY)).toBeNull();
-    expect(getJobState(db, UNLOCK_LAST_RESULT_KEY)).toBeNull();
   });
 
   // The report runs once per Warsaw day; unlocking does not wait for tomorrow. A row already

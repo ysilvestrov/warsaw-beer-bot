@@ -2437,10 +2437,10 @@ EOF
    (`docs/issue-severity.md`, на зліпку):
 
    ```bash
-   sqlite3 -readonly /tmp/wbb-agent/snapshot.db "WITH latest AS (SELECT pub_id, MAX(snapshot_at) AS s FROM tap_snapshots GROUP BY pub_id HAVING MAX(snapshot_at) >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-3 days')), live AS (SELECT DISTINCT ml.untappd_beer_id AS beer_id FROM taps t JOIN tap_snapshots ts ON ts.id = t.snapshot_id JOIN latest l ON l.pub_id = ts.pub_id AND l.s = ts.snapshot_at JOIN match_links ml ON ml.ontap_ref = t.beer_ref) SELECT IFNULL(SUM(ef.beer_id IN (SELECT beer_id FROM live)), 0) + IFNULL(SUM(ef.source_url <> '' AND ef.last_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-14 days')), 0) FROM enrich_failures ef WHERE ef.beer_id IN (<ids>)"
+   sqlite3 -readonly /tmp/wbb-agent/snapshot.db "WITH latest AS (SELECT pub_id, MAX(snapshot_at) AS s FROM tap_snapshots GROUP BY pub_id HAVING MAX(snapshot_at) >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-3 days')), live AS (SELECT DISTINCT ml.untappd_beer_id AS beer_id FROM taps t JOIN tap_snapshots ts ON ts.id = t.snapshot_id JOIN latest l ON l.pub_id = ts.pub_id AND l.s = ts.snapshot_at JOIN match_links ml ON ml.ontap_ref = t.beer_ref AND ml.brewery_ref = coalesce(t.brewery_ref, '')) SELECT IFNULL(SUM(ef.beer_id IN (SELECT beer_id FROM live)), 0) + IFNULL(SUM(ef.source_url <> '' AND ef.last_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-14 days')), 0) FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id WHERE ef.beer_id IN (<ids>) AND ef.retired_at IS NULL AND b.untappd_id IS NULL AND NOT EXISTS (SELECT 1 FROM legacy_orphan_dispositions lod WHERE lod.beer_id = ef.beer_id AND lod.reopened_at IS NULL)"
    ```
 
-   Більше 0 — `Severity-3`, 0 — `Severity-4`. Effort — `effort/M` завжди (корінь названо, а чи
+   Більше 0 — `Severity-3`, 0 — `Severity-4`; далі мітку щодня оновлює бот. Effort — `effort/M` завжди (корінь названо, а чи
    вистачить легкого шляху, вирішує проба вже в дочірньому issue). Мітка класу — `matcher-bug` для
    `matcher_bug`, `parser-bug` для `parser_bug`. Заголовок — `[<мітка класу>] <механізм англійською,
    до 120 знаків>` у `/tmp/wbb-agent/child-title.txt`; тіло — за шаблоном «Дочірнє issue» (розділ 9) у

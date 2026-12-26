@@ -173,6 +173,7 @@ export function evaluateOrphans(i: StatusInputs): Evaluation {
   if (!i.triage.ranToday) f.push(yellow('тріаж сиріт сьогодні не відпрацював'));
   if (i.triage.unreadable === true) f.push(yellow('нема даних: результат тріажу пошкоджено'));
   if (i.triage.saturated !== null) f.push(yellow(i.triage.saturated));
+  if (!i.severity.ranToday) f.push(yellow(`severity сьогодні не оновлено${i.severity.error === null ? '' : `: ${i.severity.error}`}`));
   if (!i.unlock.ranToday) f.push(yellow('замок сьогодні не перевірявся (unlock-fixed-orphans)'));
   const w = i.unlock.withheld;
   if (w === null) f.push(yellow('нема даних: результат замка пошкоджено'));

@@ -1,5 +1,6 @@
 import type { OpenIssue } from '../domain/triage-analysis';
 import type { BugReportGithub, IssueCandidate, IssueDetail } from '../domain/bug-report-types';
+import type { LabelEvent } from '../domain/orphan-severity';
 import { HttpStatusError } from '../domain/transient-error';
 
 export interface GithubIssuesClient {
@@ -11,6 +12,8 @@ export interface GithubIssuesClient {
   // (priority/tier-2, extension-bug) every time the triage job reconciled.
   addLabel(issueNumber: number, label: string): Promise<void>;
   removeLabel(issueNumber: number, label: string): Promise<void>;
+  /** Every `labeled` event of the issue, oldest first. */
+  listLabelEvents(issueNumber: number): Promise<LabelEvent[]>;
   // #509: PATCH with ONLY `body`. The issues endpoint replaces every field it is given, so
   // sending title or labels here would overwrite whatever a human has since set — the same
   // hazard the addLabel/removeLabel comment above describes for PUT .../labels.
@@ -18,9 +21,11 @@ export interface GithubIssuesClient {
 }
 
 // Minimal GitHub REST client (plain fetch).
-// The triage job files at most a handful of requests per day, so no pagination
-// beyond per_page=100 and no rate-limit handling — a failure surfaces in the
-// digest and retries tomorrow.
+// The triage and severity jobs file at most a few dozen requests per day, so no rate-limit
+// handling — a failure surfaces in the digest and is retried.
+
+const PAGE_SIZE = 100;
+const MAX_PAGES = 10;
 export function createGithubIssuesClient(cfg: {
   token: string;
   repo: string;
@@ -55,14 +60,28 @@ export function createGithubIssuesClient(cfg: {
     return res.json() as Promise<T>;
   }
 
+  // Every page, or an error: a truncated list reads as "these do not exist".
+  async function callAllPages<T>(url: string): Promise<T[]> {
+    const query = url.includes('?') ? '&' : '?';
+    const all: T[] = [];
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const items = await call<T[]>(`${url}${query}per_page=${PAGE_SIZE}&page=${page}`);
+      all.push(...items);
+      if (items.length < PAGE_SIZE) return all;
+    }
+    throw new Error(`GitHub GET ${url}: more than ${MAX_PAGES} pages`);
+  }
+
   return {
     async listOpenIssues(label) {
       type Raw = {
         number: number; title: string; body: string | null;
-        labels: { name: string }[]; created_at: string;
+        labels: { name: string }[]; created_at: string; pull_request?: unknown;
       };
-      const raw = await call<Raw[]>(`${base}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`);
-      return raw.map((r) => ({
+      const raw = await callAllPages<Raw>(`${base}/issues?state=open&labels=${encodeURIComponent(label)}`);
+      // An issue opened between two requests shifts the pages, and one number comes twice.
+      const byNumber = new Map(raw.filter((r) => !r.pull_request).map((r) => [r.number, r]));
+      return [...byNumber.values()].map((r) => ({
         number: r.number,
         title: r.title,
         body: r.body ?? '',
@@ -155,6 +174,17 @@ export function createGithubIssuesClient(cfg: {
       await call(`${base}/issues/${issueNumber}/labels/${encodeURIComponent(label)}`, {
         method: 'DELETE',
       });
+    },
+    async listLabelEvents(issueNumber) {
+      type Raw = {
+        id: number; event: string; created_at: string; actor: { login: string } | null;
+        label?: { name: string }; performed_via_github_app?: { slug: string } | null;
+      };
+      const raw = await callAllPages<Raw>(`${base}/issues/${issueNumber}/events`);
+      return raw.flatMap((e) => (e.event === 'labeled' && e.label !== undefined ? [{
+        id: e.id, label: e.label.name, at: e.created_at,
+        actor: e.actor?.login ?? null, app: e.performed_via_github_app?.slug ?? null,
+      }] : []));
     },
     async setIssueBody(issueNumber, body) {
       await call(`${base}/issues/${issueNumber}`, {

@@ -47,6 +47,15 @@ describe('Сироти', () => {
   });
 });
 
+test.each([
+  [null, 'severity сьогодні не оновлено'],
+  ['boom', 'severity сьогодні не оновлено: boom'],
+])('no severity update today (%s) is yellow in Сироти', (error, reason) => {
+  expect(evaluateOrphans(greenInputs({ severity: { ranToday: false, line: null, error } }))).toEqual({
+    subsystem: 'orphans', colour: 'yellow', reasons: [reason],
+  });
+});
+
 test('an unreadable triage result is no data in Сироти', () => {
   expect(evaluateOrphans(greenInputs({ triage: { ranToday: true, line: null, saturated: null, unreadable: true } }))).toEqual({
     subsystem: 'orphans', colour: 'yellow', reasons: ['нема даних: результат тріажу пошкоджено'],

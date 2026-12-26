@@ -19,8 +19,11 @@ import { verifyCauses, isCausal } from '../domain/triage-verify';
 import { isTransient } from '../domain/transient-error';
 import { groupOwnerless, buildInboxBody } from '../domain/triage-inbox';
 import type { BeerSearch } from '../sources/untappd/search';
-import type { Analysis, Verdict, OpenIssue } from '../domain/triage-analysis';
+import { renderOpenIssues, type Analysis, type Verdict, type OpenIssue } from '../domain/triage-analysis';
+import { NEW_ISSUE_EFFORT, severityFor } from '../domain/orphan-severity';
+import { issueCoverage } from '../storage/issue_coverage';
 import { warsawDateAndHour } from '../domain/warsaw-time';
+import { rememberPending, settlePending } from '../storage/severity_memory';
 
 export const TRIAGE_LAST_RUN_KEY = 'orphan_triage_last_run';
 export const TRIAGE_LAST_RESULT_KEY = 'orphan_triage_last_result';
@@ -257,7 +260,8 @@ export async function orphanTriage(deps: OrphanTriageDeps): Promise<void> {
   triageRunning = true;
   try {
     const { db, log, llm, github } = deps;
-    const now = (deps.now ?? (() => new Date()))();
+    const clock = deps.now ?? (() => new Date());
+    const now = clock();
     const { run, dateKey } = shouldRunTriage({ now, lastRunDate: getJobState(db, TRIAGE_LAST_RUN_KEY) });
     if (!run) return;
 
@@ -366,6 +370,8 @@ export async function orphanTriage(deps: OrphanTriageDeps): Promise<void> {
       // `routable`, is today's batch.
       const batchBeerIds = new Set(orphans.map((o) => o.beer_id));
       const routable = parsed.filter(isRoutableTarget(batchBeerIds));
+      const { textDropped } = renderOpenIssues({ orphans, openIssues: routable });
+      log.info({ openIssues: routable.length, textDropped }, 'orphan-triage: open issues in the prompt');
       const ex1 = await llm.analyze({ orphans, openIssues: routable, probes });
       exchanges.push(ex1);
       // An empty verdict set on a non-empty batch is anomalous (the prompt asks
@@ -516,6 +522,17 @@ export async function orphanTriage(deps: OrphanTriageDeps): Promise<void> {
       }
     };
 
+    // The daily severity update must tell this label from one the owner puts later. A failure may not cost
+    // the issue: a label it cannot remember only looks like the owner's and is left alone.
+    const rememberSeverity = async (issue: number, label: string, at: Date): Promise<void> => {
+      try {
+        rememberPending(db, issue, label, at);
+        settlePending(db, issue, await github.listLabelEvents(issue), clock());
+      } catch (err) {
+        log.warn({ err, issue }, 'orphan-triage: severity label not remembered');
+      }
+    };
+
     for (const issue of plan.newIssues) {
       try {
         // The scope block is appended by US, not written by the model: the model
@@ -528,9 +545,14 @@ export async function orphanTriage(deps: OrphanTriageDeps): Promise<void> {
         // issue's scope instead of the structured field. Strip any such fence first so
         // exactly one exists and it is ours.
         const body = `${stripScopeBlocks(issue.body)}\n\n${renderScopeBlock(issue.scope)}`;
-        const number = await github.createIssue({ title: issue.title, body, labels: issue.labels });
+        const severity = severityFor(issueCoverage(db, issue.verdicts.map((v) => v.beer_id), now));
+        const askedAt = clock();
+        const number = await github.createIssue({
+          title: issue.title, body, labels: [...issue.labels, severity, NEW_ISSUE_EFFORT],
+        });
         issue.verdicts.forEach((v) => review(v, number));
         outcome.created.push({ issueNumber: number, count: issue.verdicts.length });
+        await rememberSeverity(number, severity, askedAt);
       } catch (e) {
         // Deliberately not retried by the #316 path even if isTransient(e): by
         // this point the run may already have GitHub side effects (an earlier

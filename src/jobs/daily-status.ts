@@ -176,7 +176,7 @@ export function buildDailyReport(db: DB, now: Date, dateKey: string, opts: Statu
     overall: evaluation.overall,
     subsystems: evaluation.subsystems,
     footers: [...evaluation.footers, EVENTS_FOOTER, NOT_MEASURED_FOOTER],
-    events: inputs.triage.line ? [inputs.triage.line] : [],
+    events: [[inputs.triage.line, inputs.severity.line].filter((l) => l !== null).join('; ')].filter((l) => l !== ''),
     agents: agentLines(inputs.agents, TRACKED_AGENTS),
     users: buildUserLines(inputs.metrics, bugReportLine),
     trends: computeTrends(dateKey, inputs.metrics, inputs.history),

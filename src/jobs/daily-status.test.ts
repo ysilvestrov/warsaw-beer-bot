@@ -15,6 +15,7 @@ import { recordMatchUsage } from '../storage/api_usage';
 import { listStatusSnapshots, saveStatusSnapshot } from '../storage/status_snapshots';
 import { recordHandlerFailure } from '../storage/handler_failures';
 import { GREEN_METRICS } from '../domain/status/test-inputs';
+import { SEVERITY_LAST_RESULT_KEY } from './orphan-severity';
 import { TRIAGE_LAST_RESULT_KEY } from './orphan-triage';
 import { recordAgentRun } from '../storage/agent_runs';
 
@@ -175,6 +176,16 @@ test('dailyStatus: picks up today\'s triage result from job_state', async () => 
     JSON.stringify({ date: '2026-07-05', line: 'Тріаж: 1 нових' }));
   await dailyStatus({ db, log: silentLog, ...missingMonitor, notifyAdmin: async (m) => { sent.push(m); }, now });
   expect(sent[0]).toContain('• Тріаж: 1 нових');
+});
+
+test('dailyStatus: the triage line carries today\'s severity changes', async () => {
+  const db = emptyDb();
+  const sent: string[] = [];
+  const now = () => new Date('2026-07-05T07:30:00Z');
+  setJobState(db, TRIAGE_LAST_RESULT_KEY, JSON.stringify({ date: '2026-07-05', line: 'Тріаж: 1 нових' }));
+  setJobState(db, SEVERITY_LAST_RESULT_KEY, JSON.stringify({ date: '2026-07-05', changed: 2, owners: 1, error: null }));
+  await dailyStatus({ db, log: silentLog, ...missingMonitor, notifyAdmin: async (m) => { sent.push(m); }, now });
+  expect(sent[0]).toContain('• Тріаж: 1 нових; severity: 2 змінено, 1 твоїх');
 });
 
 test('dailyStatus: stale (yesterday) triage result is ignored', async () => {
