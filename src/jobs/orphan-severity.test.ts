@@ -345,9 +345,12 @@ describe('when it runs', () => {
     expect(github.labels(ISSUE)).toEqual(['Severity-4']);
   });
 
-  it('at nine it no longer waits', async () => {
+  it('from ten to nine it no longer waits', async () => {
     orphan('Dead');
-    clock = Date.parse('2026-12-20T08:00:00.000Z');
+    clock = Date.parse('2026-12-20T07:49:59.999Z');
+    await run();
+    expect(github.calls).toEqual([]);
+    clock += 1;
     await run();
     expect(github.labels(ISSUE)).toEqual(['Severity-4']);
   });

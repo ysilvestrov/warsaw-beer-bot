@@ -129,6 +129,19 @@ test('happy path: comment + new issue + quiet; DB and job_state written', async 
   expect(result.line).toContain('3 нових');
 });
 
+test('the severity memory has begun before the first issue is created', async () => {
+  const d = db();
+  seedOrphan(d, 1);
+  const seen: (string | null)[] = [];
+  const github = gh({ createIssue: vi.fn(async () => { seen.push(getJobState(d, SEVERITY_MEMORY_KEY)); return 231; }) });
+  const analysis: Analysis = {
+    verdicts: [{ beer_id: 1, review_class: 'parser_bug', review_note: 'n', issue_number: null, new_issue_key: 'k' }],
+    new_issues: [{ key: 'k', title: 'T', body: 'b', labels: [], scope: { beer_ids: [1], where: [] } }],
+  };
+  await orphanTriage({ db: d, log, llm: llm(analysis), github, now: inWindow });
+  expect(seen).toEqual(['{"startedAt":"2026-07-05T05:30:00.000Z","issues":{}}']);
+});
+
 test('a new issue with live beer gets Severity-3, and the label event is remembered as the bot\'s', async () => {
   const d = db();
   seedOrphan(d, 1);
