@@ -33,8 +33,10 @@ function remember(db: DB, issue: number, now: Date, change: (m: IssueMemory) => 
   setJobState(db, SEVERITY_MEMORY_KEY, JSON.stringify(memory));
 }
 
-export function rememberPending(db: DB, issue: number, label: string, at: Date): void {
-  remember(db, issue, at, (m) => ({ ...m, pending: { label, at: at.toISOString() } }));
+/** `known`: the issue's events before the label is put, so an older event of the same label is not taken for it. */
+export function rememberPending(db: DB, issue: number, label: string, at: Date, known: LabelEvent[]): void {
+  const after = Math.max(0, ...known.map((e) => e.id));
+  remember(db, issue, at, (m) => ({ ...m, pending: { label, at: at.toISOString(), after } }));
 }
 
 /** Turns a written intent into the number of the event it produced; nothing found leaves the intent. */
