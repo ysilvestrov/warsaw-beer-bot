@@ -33,14 +33,12 @@ async function updateIssue(
   const worn = MANAGED_SEVERITIES.filter((l) => issue.labels.includes(l));
   if (worn.length === 1 && worn[0] === wanted) return 'same';
 
-  if (worn.length > 0) {
-    const events = await github.listLabelEvents(issue.number);
-    settlePending(db, issue.number, events, clock());
-    const memory = openSeverityMemory(db, clock());
-    if (worn.some((l) => isOwnersLabel(l, events, memory.issues[issue.number], memory.startedAt, owner))) return 'owners';
-  }
+  const events = await github.listLabelEvents(issue.number);
+  settlePending(db, issue.number, events, clock());
+  const memory = openSeverityMemory(db, clock());
+  if (worn.some((l) => isOwnersLabel(l, events, memory.issues[issue.number], memory.startedAt, owner))) return 'owners';
   if (!worn.includes(wanted)) {
-    rememberPending(db, issue.number, wanted, clock());
+    rememberPending(db, issue.number, wanted, clock(), events);
     await github.addLabel(issue.number, wanted);
     settlePending(db, issue.number, await github.listLabelEvents(issue.number), clock());
   }

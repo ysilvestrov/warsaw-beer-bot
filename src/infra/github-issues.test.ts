@@ -37,16 +37,35 @@ const hundred = (from: number) => Array.from({ length: 100 }, (_, i) => raw(from
 test('listOpenIssues: reads every page, drops pull requests and a number seen twice', async () => {
   const fn = vi.fn()
     .mockResolvedValueOnce(page(hundred(1)))
-    .mockResolvedValueOnce(page([raw(100), raw(101), raw(102, { pull_request: { url: 'u' } })]));
+    .mockResolvedValueOnce(page([raw(100), raw(101), raw(102, { pull_request: { url: 'u' } })]))
+    .mockResolvedValueOnce(page(hundred(1)))
+    .mockResolvedValueOnce(page([raw(101)]));
   const issues = await client(fn).listOpenIssues('orphan-triage');
   expect(issues.map((i) => i.number)).toEqual(Array.from({ length: 101 }, (_, i) => i + 1));
-  expect(fn.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('page'))).toEqual(['1', '2']);
+  expect(fn.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('page'))).toEqual(['1', '2', '1', '2']);
+});
+
+test('listOpenIssues: an issue the first read lost between pages is found by the next', async () => {
+  // Number 1 closed after page one, so 101 moved to page one and page two begins at 102.
+  const fn = vi.fn()
+    .mockResolvedValueOnce(page(hundred(1))).mockResolvedValueOnce(page([raw(102)]))
+    .mockResolvedValueOnce(page(hundred(2))).mockResolvedValueOnce(page([raw(102)]))
+    .mockResolvedValueOnce(page(hundred(2))).mockResolvedValueOnce(page([raw(102)]));
+  const numbers = (await client(fn).listOpenIssues('orphan-triage')).map((i) => i.number);
+  expect(numbers.sort((a, b) => a - b)).toEqual(Array.from({ length: 102 }, (_, i) => i + 1));
+});
+
+test('listLabelEvents: exactly ten full pages are read whole', async () => {
+  const event = { id: 1, event: 'labeled', created_at: 'a', actor: null, label: { name: 'x' } };
+  const full = Array.from({ length: 100 }, () => event);
+  const fn = vi.fn().mockImplementation(async (url: string) => page(url.endsWith('page=11') ? [] : full));
+  expect(await client(fn).listLabelEvents(7)).toHaveLength(1000);
 });
 
 test('listOpenIssues: more than ten pages is an error, not a cut list', async () => {
   const fn = vi.fn().mockImplementation(async () => page(hundred(1)));
   await expect(client(fn).listOpenIssues('orphan-triage')).rejects.toThrow('more than 10 pages');
-  expect(fn).toHaveBeenCalledTimes(10);
+  expect(fn).toHaveBeenCalledTimes(11);
 });
 
 test('listLabelEvents: keeps labeled events with their author and app', async () => {

@@ -29,7 +29,8 @@ export interface LabelEvent {
 const IssueMemory = z.strictObject({
   // Per label: while an issue wears both, each must still be told from the owner's.
   events: z.record(z.string(), z.int().positive()).optional(),
-  pending: z.strictObject({ label: z.string().min(1), at: z.iso.datetime() }).optional(),
+  // `after`: the issue's newest label event when the intent was written; its own event has a later id.
+  pending: z.strictObject({ label: z.string().min(1), at: z.iso.datetime(), after: z.int().nonnegative() }).optional(),
 });
 const SeverityMemorySchema = z.strictObject({
   startedAt: z.iso.datetime(),
@@ -50,8 +51,6 @@ export function parseSeverityMemory(raw: string): SeverityMemory | null {
 
 /** How long after a written intent an event may still be that intent's. */
 export const PENDING_WINDOW_MS = 2 * 60_000;
-// GitHub stamps whole seconds with its own clock.
-const CLOCK_SKEW_MS = 5_000;
 
 const AGENT_APP = 'claude';
 const AGENT_LOGIN = 'wbb-triage-fixer[bot]';
@@ -60,11 +59,10 @@ const AGENT_LOGIN = 'wbb-triage-fixer[bot]';
 export function pendingEvent(events: LabelEvent[], memory: IssueMemory | undefined): LabelEvent | null {
   const pending = memory?.pending;
   if (pending === undefined) return null;
-  const from = Date.parse(pending.at);
   const first = events
-    .filter((e) => e.label === pending.label && Date.parse(e.at) >= from - CLOCK_SKEW_MS)
-    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id)[0];
-  return first !== undefined && Date.parse(first.at) <= from + PENDING_WINDOW_MS ? first : null;
+    .filter((e) => e.label === pending.label && e.id > pending.after)
+    .sort((a, b) => a.id - b.id)[0];
+  return first !== undefined && Date.parse(first.at) <= Date.parse(pending.at) + PENDING_WINDOW_MS ? first : null;
 }
 
 /** True when the owner put this label, so the bot must leave the issue's severity alone. */
@@ -73,7 +71,7 @@ export function isOwnersLabel(
 ): boolean {
   const last = events
     .filter((e) => e.label === label)
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id - a.id)[0];
+    .sort((a, b) => b.id - a.id)[0];
   // A label with no event is one whose author GitHub did not name: leave it.
   if (last === undefined) return true;
   if (Date.parse(last.at) < Date.parse(startedAt)) return false;
