@@ -38,8 +38,11 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
 // it does is the row's own applied positive replay (`rescued_*`), so the lock is lifted row by row,
 // whether or not the issue is still open: waiting for the issue meant waiting for every neighbour.
 // The proof is checked inside the write transaction; IMMEDIATE, so nothing moves in between.
-function unlockProvedRows(db: DB, atIso: string): number {
+// The clock is read under the write lock too: isRescueInFlight orders the proof and the unlock by their
+// times, and a proof committed while this tick waited for the lock must not look newer than the unlock.
+function unlockProvedRows(db: DB, clock: () => Date): number {
   return db.transaction(() => {
+    const atIso = clock().toISOString();
     let count = 0;
     for (const row of listLockedRows(db)) {
       if (!hasCurrentRescueProof(db, row.beer_id, row.issue_number)) continue;
@@ -112,12 +115,13 @@ async function reportWithheldRows(deps: UnlockDeps, now: Date): Promise<ReportOu
 // `beers` must not be able to take triage down or be taken down by it.
 export async function unlockFixedOrphans(deps: UnlockDeps): Promise<UnlockOutcome> {
   const { db, log } = deps;
-  const now = (deps.now ?? (() => new Date()))();
+  const clock = deps.now ?? (() => new Date());
+  const now = clock();
 
   let unlocked = 0;
   let unlockError: string | null = null;
   try {
-    unlocked = unlockProvedRows(db, now.toISOString());
+    unlocked = unlockProvedRows(db, clock);
   } catch (e) {
     log.error({ err: e }, 'unlock-fixed-orphans: unlocking failed');
     unlockError = message(e);
