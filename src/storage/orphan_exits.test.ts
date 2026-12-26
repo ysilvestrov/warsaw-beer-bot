@@ -28,8 +28,8 @@ function orphan(db: ReturnType<typeof fresh>, name: string, issue: number | null
 }
 const exits = (db: ReturnType<typeof fresh>) => db.prepare('SELECT beer_id, issue_number FROM orphan_exits ORDER BY beer_id').all();
 
-test('migration v54 records its version', () => {
-  expect(fresh().prepare('SELECT version FROM schema_version WHERE version = 54').get()).toEqual({ version: 54 });
+test('migration v55 records its version', () => {
+  expect(fresh().prepare('SELECT version FROM schema_version WHERE version = 55').get()).toEqual({ version: 55 });
 });
 
 test('a row of an issue leaves an exit, deleted directly or with its beer; a row without an issue leaves none', () => {
@@ -67,7 +67,7 @@ test('a window that began before the record has no number; neither has any witho
 
 test('running the migration again keeps the moment the record began', () => {
   const db = fresh();
-  db.prepare('DELETE FROM schema_version WHERE version = 54').run();
+  db.prepare('DELETE FROM schema_version WHERE version = 55').run();
   migrate(db);
   expect(getJobState(db, EXITS_SINCE_KEY)).toBe(LONG_AGO);
 });
