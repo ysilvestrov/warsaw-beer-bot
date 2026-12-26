@@ -1,6 +1,10 @@
 import { openDb } from './db';
 import { migrate } from './schema';
 import { listStatusSnapshots, pruneStatusSnapshots, saveStatusSnapshot, STATUS_SNAPSHOT_VERSION } from './status_snapshots';
+import { evaluateOrphans } from '../domain/status/evaluate';
+import { shiftDate } from '../domain/status/helpers';
+import { DATE, greenInputs } from '../domain/status/test-inputs';
+import { computeTrends } from '../domain/status/trends';
 import type { Evaluation, SnapshotMetrics } from '../domain/status/types';
 
 function emptyDb() {
@@ -83,6 +87,18 @@ test('a snapshot written before the factory fields keeps its day, with nulls; a 
     date: '2026-10-03',
     metrics: { ...old, onTapBeers: null, onTapOrphans: null, freshPubs: null, rowsLinked24h: null, rowsLinked7d: null, openTriageIssues: null },
   }]);
+});
+
+test('the rules that compare with a day before the factory fields still work', () => {
+  const db = emptyDb();
+  const { onTapBeers: _a, onTapOrphans: _b, freshPubs: _c, rowsLinked24h: _d, rowsLinked7d: _e, openTriageIssues: _f, ...old } = metrics(400);
+  const put = db.prepare("INSERT INTO status_snapshots VALUES (?, ?, ?, '[]', 'x')");
+  put.run(shiftDate(DATE, -1), STATUS_SNAPSHOT_VERSION, JSON.stringify(old));
+  put.run(shiftDate(DATE, -7), STATUS_SNAPSHOT_VERSION, JSON.stringify(old));
+  const history = listStatusSnapshots(db, shiftDate(DATE, -13), DATE);
+  const today = { ...metrics(900), sealRetiredFalsified: 5 };
+  expect(evaluateOrphans(greenInputs({ history, metrics: today })).reasons).toEqual(['спростованих retire: 2 → 5']);
+  expect(computeTrends(DATE, today, history)).toEqual(['сиріт у черзі: 400 → 900 (+125 % за тиждень)']);
 });
 
 test('prune deletes strictly older rows and reports how many', () => {

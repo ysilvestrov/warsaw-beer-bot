@@ -7,8 +7,8 @@
    прибирання; `cleanup-polluted-ontap.ts` забирає вихід при злитті сироти із сиротою.
 2. **Лічильники** (`src/storage/stats.ts`, `status_snapshots.ts`): крани, свіжі паби, злінковані рядки; необов'язкові
    поля знімка.
-3. **GitHub** (`src/jobs/factory-activity.ts`; спільний запит із дедлайном — `src/infra/github-get.ts`, винесено з
-   `agent-activity.ts` без зміни поведінки).
+3. **GitHub** (`src/jobs/factory-activity.ts`; спільний запит із дедлайном — `src/infra/github-get.ts`; `agent-activity.ts` лишається зі своїм,
+   бо рефакторинг іде окремим PR).
 4. **Правило й розділ** (`src/domain/status/factory.ts`, `evaluate.ts`, `agents.ts`, `render.ts`, `daily-status.ts`).
 5. **Документи**: `spec.md`, статус спеки.
 

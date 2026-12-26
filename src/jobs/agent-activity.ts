@@ -4,7 +4,6 @@ import {
   type AgentCounts, type PrKind, type RawComment, type RawPull, type RawRecord,
 } from '../domain/agent-activity';
 import type { Avail } from '../domain/status/types';
-import { createGithubGet, type GithubReadConfig } from '../infra/github-get';
 
 // What each agent left on GitHub in [from, to) (spec 2026-12-12-agent-daily-metrics-design.md,
 // «Читач GitHub»): PRs it opened, by kind, and issues it closed, by its own closing comment. Read
@@ -14,16 +13,30 @@ const PAGE = 100;
 // A runaway listing (a broken `Link`, a flood of comments) ends as «нема даних», never as a hang.
 const MAX_PAGES = 20;
 const KIND_FIELD: Record<PrKind, keyof AgentCounts> = { spec: 'specs', decision: 'decisions', pr: 'prs' };
+// The whole read, not each request: serial record lookups must not hold the morning report for long.
+const TOTAL_DEADLINE_MS = 120_000;
 
-export type AgentActivityConfig = GithubReadConfig;
+export interface AgentActivityConfig {
+  token: string;
+  repo: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  /** For tests: the whole read's deadline and its clock. */
+  deadlineMs?: number;
+  now?: () => number;
+}
 
 export async function readAgentActivity(
   cfg: AgentActivityConfig, from: string, to: string,
 ): Promise<Avail<Record<AgentId, AgentCounts>>> {
+  const fetchImpl = cfg.fetchImpl ?? fetch;
   const base = `https://api.github.com/repos/${cfg.repo}`;
   const owner = cfg.repo.split('/')[0];
   const fromMs = Date.parse(from);
   const toMs = Date.parse(to);
+  // Elapsed time, not wall time: a clock step during the read must not stretch or cut the budget.
+  const now = cfg.now ?? (() => performance.now());
+  const deadline = now() + (cfg.deadlineMs ?? TOTAL_DEADLINE_MS);
   // A timestamp that does not parse is unreadable data, never "inside the window" (NaN fails every
   // comparison, so a plain range check would let it through).
   const instant = (iso: string): number => {
@@ -35,7 +48,21 @@ export async function readAgentActivity(
     const t = instant(iso);
     return t >= fromMs && t < toMs;
   };
-  const get = createGithubGet(cfg);
+  const get = async <T>(url: string): Promise<T> => {
+    const left = deadline - now();
+    if (left <= 0) throw new Error(`GitHub: понад ${Math.round((cfg.deadlineMs ?? TOTAL_DEADLINE_MS) / 1000)} с`);
+    const res = await fetchImpl(url, {
+      headers: {
+        Authorization: `Bearer ${cfg.token}`, Accept: 'application/vnd.github+json',
+        'User-Agent': 'warsaw-beer-bot-status', 'X-GitHub-Api-Version': '2022-11-28',
+      },
+      // AbortSignal.timeout takes whole milliseconds only (a fraction throws ERR_OUT_OF_RANGE), and
+      // performance.now() is fractional.
+      signal: AbortSignal.timeout(Math.ceil(Math.min(cfg.timeoutMs ?? 30_000, left))),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<T>;
+  };
 
   try {
     const counts = zeroCounts();
