@@ -107,7 +107,7 @@ function fixture(opts: FixtureOpts = {}) {
     gate, codeRevision: REV, log: opts.logStream ? pino({ level: 'info' }, opts.logStream) : silent,
   });
   const registry = createSkillRegistry([skill]);
-  const dispatch = () => registry.dispatch({ skill: 'decide', decisionId: ID }, ctx);
+  const dispatch = (decisionId = ID) => registry.dispatch({ skill: 'decide', decisionId }, ctx);
   const read = <T>(fn: (db: DB) => T): T => { const db = openReadOnlyDb(path); try { return fn(db); } finally { db.close(); } };
   const failures = () => read((db) => db.prepare('SELECT * FROM enrich_failures ORDER BY beer_id').all() as Record<string, unknown>[]);
   const placeOf = (id: number) => read((db) => db.prepare(
@@ -393,5 +393,36 @@ describe('the consent', () => {
     const f = fixture({ decision: (ids, rows) => ({ ...fileOf(ids, rows), to: FROM }) });
     expect({ outcome: await f.dispatch(), calls: f.calls })
       .toEqual({ outcome: { kind: 'refused', reason: 'decision_invalid' }, calls: { readIssue: [], opened: 0 } });
+  });
+});
+
+describe('a remap out of nowhere (from 0)', () => {
+  const NOWHERE = `2026-12-28-remap-0-${TO}`;
+  const run = (issue: number | null, change: (db: Writer) => void = () => {}) => {
+    const f = fixture({
+      rows: [{ brewery: 'Old Nation', name: 'B-43', issue }],
+      decision: (ids, rows) => ({ ...fileOf(ids, rows), id: NOWHERE, from: 0 }),
+    });
+    f.write(change);
+    return { f, outcome: f.dispatch(NOWHERE) };
+  };
+
+  test('a row without an issue moves in, and its decision ends', async () => {
+    const { f, outcome } = run(null, (db) => { db.prepare("UPDATE enrich_failures SET decision_id = '2026-10-05-release-0'").run(); });
+    expect(await outcome).toEqual(completed({
+      decisionId: NOWHERE, kind: 'remap', result: 'applied', from: 0, to: TO, moved: f.ids, cleared: [],
+      pullRequest: PR, mergeCommit: MERGE_COMMIT, codeRevision: REV,
+    }));
+    expect(f.failures().map((r) => [r.issue_number, r.review_class, r.decision_id])).toEqual([
+      [TO, 'matcher_bug', null], [FROM, 'matcher_bug', '2026-10-05-release-0'],
+    ]);
+  });
+
+  test('a row that has an issue is stale', async () => {
+    expect(await run(FROM).outcome).toEqual(STALE);
+  });
+
+  test('a row whose class is no defect is stale', async () => {
+    expect(await run(null, (db) => { db.prepare("UPDATE enrich_failures SET review_class = 'not_on_untappd'").run(); }).outcome).toEqual(STALE);
   });
 });

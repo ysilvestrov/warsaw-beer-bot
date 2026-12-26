@@ -1,17 +1,19 @@
 /**
- * The agent's check of a remap decision file against a snapshot of the bot's database, by the
+ * The agent's check of a remap or release decision file against a snapshot of the bot's database, by the
  * service's own code (spec docs/superpowers/specs/2026-12/2026-12-08-agent-decisions-remap-design.md,
  * «Агент»): the same schema (`parseDecisionFile`), the same reading of each row (`examineRemap`), the
+ * same reading of a release's rows (`examineRelease`), the
  * same reading of the issue the rows move to (`readIssue`, from a saved `GET issues/<to>` answer) and
  * the same scope check (`targetScope`, `fitsScope`). What `decide` would refuse, this refuses first, so
  * the owner is never asked to approve a remap the service is sure to turn down.
  *
  * Usage: npm run -s decisions:check-remap -- --snapshot <db> --file <decisions file> [--issue <json>]
  *   --file   a file named `<id>.json`, the id checked against it as the service does;
- *   --issue  the body of `GET repos/ysilvestrov/warsaw-beer-bot/issues/<to>` saved to a file.
+ *   --issue  for a remap only: the body of `GET repos/ysilvestrov/warsaw-beer-bot/issues/<to>` saved to a file.
  * Prints one line: `check: ok` (exit 0), or `check: <what>` (exit 1) — the first thing that does not
  * hold: `file` (the schema, with the message), `rows.on_to` (a row already on `to`: nothing to propose),
- * a `RemapStaleField` of the service (`rows.*`, `to.*`), or `to.unavailable` (the saved answer is not
+ * `rows.done` (a release row that already has what the file asks for),
+ * a `RemapStaleField` or `ReleaseStaleField` of the service (`rows.*`, `to.*`), or `to.unavailable` (the saved answer is not
  * one the service could judge on, unreadable or not JSON). Exit 2 on bad arguments or a snapshot that
  * cannot be opened, with the reason on stderr.
  */
@@ -20,6 +22,7 @@ import { basename } from 'node:path';
 import Database from 'better-sqlite3';
 import { parseDecisionFile } from '../../src/domain/decision-file';
 import { readIssue } from '../../src/data-agent/github-issue';
+import { examineRelease } from '../../src/data-agent/skills/decide-release';
 import { examineRemap, fitsScope, targetScope } from '../../src/data-agent/skills/decide-remap';
 import type { DB } from '../../src/storage/db';
 
@@ -60,9 +63,15 @@ export async function check(args: CheckArgs): Promise<string> {
     // The schema's messages name fields only, never a value of the file.
     return `check: file — ${(e as Error).message}`;
   }
-  if (decision.kind !== 'remap') return 'check: file — not a remap decision';
+  if (decision.kind === 'pin') return 'check: file — not a remap or release decision';
+  if (decision.kind === 'release' && args.issue !== null) return 'check: file — a release moves rows to no issue';
   const db = new Database(args.snapshot, { readonly: true, fileMustExist: true }) as unknown as DB;
   try {
+    if (decision.kind === 'release') {
+      const released = examineRelease(db, decision);
+      if (released.kind === 'stale') return `check: ${released.field}`;
+      return released.release.length === decision.rows.length ? 'check: ok' : 'check: rows.done';
+    }
     const state = examineRemap(db, decision);
     if (state.kind === 'stale') return `check: ${state.field}`;
     // A proposal moves every row it names; a row already on `to` means the file is not what to propose.

@@ -44,6 +44,11 @@ const ROW_SQL = `
 
 const isReviewClass = (v: string | null): v is ReviewClass => (REVIEW_CLASSES as readonly (string | null)[]).includes(v);
 
+/** `from` of a decision file as the database stores it: 0 is a row without an issue. */
+export const issueOf = (from: number): number | null => (from === 0 ? null : from);
+
+export const isActionable = (v: string | null): boolean => v === 'matcher_bug' || v === 'parser_bug';
+
 /** Steps 4–5 on whichever handle is given (the read handle, then the writable one under the lock). Pure reads. */
 export function examineRemap(db: DB, d: RemapDecision): RemapState {
   const move: MoveRow[] = [];
@@ -59,7 +64,7 @@ export function examineRemap(db: DB, d: RemapDecision): RemapState {
       if (row.unrescued_issue !== null && row.unrescued_issue !== d.to) clear.push({ beerId: row.beer_id, issue: row.unrescued_issue });
       continue;
     }
-    if (row.issue_number !== d.from) return { kind: 'stale', field: 'rows.issue_number' };
+    if (row.issue_number !== issueOf(d.from)) return { kind: 'stale', field: 'rows.issue_number' };
     const marker = fileRow.unrescued;
     const sameMarker = marker === null
       ? row.unrescued_at === null && row.unrescued_issue === null
@@ -68,6 +73,8 @@ export function examineRemap(db: DB, d: RemapDecision): RemapState {
     // A current rescue proof under `from`: the row's fate is decided there.
     if (row.rescued_issue === d.from) return { kind: 'stale', field: 'rows.rescued' };
     if (!isReviewClass(row.review_class)) return { kind: 'stale', field: 'rows.review_class' };
+    // A row without an issue enters one only as a defect: any other class says there is nothing to fix.
+    if (d.from === 0 && !isActionable(row.review_class)) return { kind: 'stale', field: 'rows.review_class' };
     move.push({
       beerId: row.beer_id,
       reviewClass: row.review_class,
@@ -116,13 +123,13 @@ export function writeRemap(db: DB, d: RemapDecision, scope: Scope): { moved: num
   if (state.kind === 'stale') throw new RemapStale(state.field);
   if (!fitsScope(state.move, scope)) throw new RemapStale('to.scope');
   const move = db.prepare(
-    'UPDATE enrich_failures SET issue_number = ?, unrescued_at = NULL, unrescued_issue = NULL WHERE beer_id = ? AND issue_number = ?',
+    'UPDATE enrich_failures SET issue_number = ?, unrescued_at = NULL, unrescued_issue = NULL, decision_id = NULL WHERE beer_id = ? AND issue_number IS ?',
   );
   const clear = db.prepare(
     'UPDATE enrich_failures SET unrescued_at = NULL, unrescued_issue = NULL WHERE beer_id = ? AND issue_number = ? AND unrescued_issue = ?',
   );
   for (const row of state.move) {
-    if (move.run(d.to, row.beerId, d.from).changes !== 1) throw new Error('decide: a remap move changed no row or several');
+    if (move.run(d.to, row.beerId, issueOf(d.from)).changes !== 1) throw new Error('decide: a remap move changed no row or several');
   }
   for (const row of state.clear) {
     if (clear.run(row.beerId, d.to, row.issue).changes !== 1) throw new Error('decide: a remap clear changed no row or several');

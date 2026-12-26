@@ -6,7 +6,7 @@ import pino from 'pino';
 import { parseRefusal, REFUSAL_PREFIX } from '../../src/data-agent/skills/refusal';
 import { lookupBeer } from '../../src/domain/untappd-lookup';
 import {
-  countIssueRows, listIssueRowMarkers, probeIssueRows, tallyVerdicts, type Verdict,
+  countIssueRows, listIssueRowMarkers, probeRows, tallyVerdicts, type ProbeScope, type Verdict,
 } from '../../src/jobs/adjudicate-issue-rows';
 import { CANARY_QUERY } from '../../src/jobs/enrich-orphans';
 import type { BeerSearch } from '../../src/sources/untappd/search';
@@ -22,7 +22,8 @@ export interface IssueReplay {
   codeSchemaHead: number;
   /** The commit (and whether tracked files differ from it) of the tree whose lookup probed the rows. */
   codeRevision: CodeRevision;
-  issue: number;
+  /** Null for a run over named rows without an issue (`--beer-ids`). */
+  issue: number | null;
   probedAt: string;
   /** Only rows really probed, ascending by beer id; unreached rows are counted, never listed. */
   /** `bid`: the Untappd bid a rescued row was matched to; null for any other verdict. */
@@ -42,7 +43,8 @@ export interface IssueReplayDeps {
   snapshotPath: string;
   /** Where the scratch copy lives while the run lasts. */
   workDir: string;
-  issue: number;
+  /** The issue whose rows are probed, or the rows without an issue to probe. */
+  scope: ProbeScope;
   /** The remote search: the only way to Untappd. Its refusals arrive as `data-agent: search refused: <reason>`. */
   search: BeerSearch;
   /** The search budget last reported by the service; null while unknown (it does not stop the run). */
@@ -106,9 +108,9 @@ const removeIfPresent = (path: string): void => {
 };
 
 /**
- * Probes the rows of one issue with THIS checkout's lookup (`probeIssueRows` → `lookupBeer`), its
+ * Probes the rows of one issue (or the named rows without one) with THIS checkout's lookup (`probeRows` → `lookupBeer`), its
  * searches going through the remote service, on a scratch copy of a snapshot. The snapshot itself is
- * read as bytes and never opened. On the copy the issue's `unrescued` markers are cleared first, so
+ * read as bytes and never opened. On the copy these rows' `unrescued` markers are cleared first, so
  * the rows an earlier fix failed on are probed too, not skipped; `wasMarked` says which they were.
  *
  * A run that is cut short says so: before each row it stops unless a row and the closing canary
@@ -131,8 +133,10 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
   const snapshotSha256 = createHash('sha256').update(bytes).digest('hex');
   const head = codeSchemaHead();
   const maxRows = deps.maxRows ?? null;
+  const { scope } = deps;
+  const issue = typeof scope === 'number' ? scope : null;
 
-  const copyPath = join(deps.workDir, `issue-${deps.issue}-${randomUUID()}.db`);
+  const copyPath = join(deps.workDir, `issue-${issue ?? 'none'}-${randomUUID()}.db`);
   try {
     // From the bytes just hashed, so the hash describes exactly what is probed. `wx`: a name that
     // exists already is not ours to overwrite, nor to delete.
@@ -149,13 +153,21 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
     db.pragma('journal_mode = MEMORY');
     const snapshotSchemaVersion = (db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v;
     // Read before the markers are cleared; the probe's own row filter.
-    const marked = new Set(listIssueRowMarkers(db, deps.issue).filter((r) => r.marked).map((r) => r.beerId));
-    db.prepare('UPDATE enrich_failures SET unrescued_at = NULL, unrescued_issue = NULL WHERE issue_number = ?').run(deps.issue);
-    const rowsTotal = countIssueRows(db, deps.issue);
+    const selected = listIssueRowMarkers(db, scope);
+    const marked = new Set(selected.filter((r) => r.marked).map((r) => r.beerId));
+    if (typeof scope !== 'number') {
+      // A named row the filter leaves out would silently miss from the answer to "are these found?".
+      const taken = new Set(selected.map((r) => r.beerId));
+      const left = scope.beerIds.filter((id) => !taken.has(id));
+      if (left.length > 0) throw new Error(`replay: not a live orphan without an issue in the snapshot: ${left.join(', ')}`);
+    }
+    const unmark = db.prepare('UPDATE enrich_failures SET unrescued_at = NULL, unrescued_issue = NULL WHERE beer_id = ?');
+    for (const row of selected) unmark.run(row.beerId);
+    const rowsTotal = countIssueRows(db, scope);
     // Nothing to probe (a wrong issue number, say): no search is spent, not even on the canary.
     if (rowsTotal === 0) {
       return {
-        snapshotSha256, snapshotSchemaVersion, codeSchemaHead: head, codeRevision, issue: deps.issue,
+        snapshotSha256, snapshotSchemaVersion, codeSchemaHead: head, codeRevision, issue,
         probedAt: (deps.now ?? (() => new Date()))().toISOString(), rows: [],
         counts: { rowsTotal: 0, probed: 0, rescued: 0, unrescued: 0, inconclusive: 0, unreached: 0, marked: 0 },
         maxRows, stoppedBy: null,
@@ -202,7 +214,7 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
       ...(hydrate === undefined ? {} : { hydrateByBid: (bids: number[]) => guarded(() => hydrate(bids)) }),
     };
 
-    const out = await probeIssueRows({
+    const out = await probeRows({
       db, log: pino({ level: 'silent' }), canary,
       // The shared breaker lives on the production node; the service's refusals arrive from `search`.
       breaker: { canAttempt: () => true, onResult: () => {}, state: 'closed' },
@@ -224,14 +236,14 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
         return true;
       },
       now: deps.now, sleep: deps.sleep,
-    }, deps.issue);
+    }, scope);
 
     if (out.status === 'circuit_open') throw new Error('replay: the probe saw an open circuit, which this breaker never reports');
     if (out.status === 'canary_failed') {
       return canaryRefusal === null ? { canaryFailed: true } : { refused: canaryRefusal };
     }
 
-    const kept = keptBefore(out.file.verdicts, refusedAt);
+    const kept = keptBefore(out.verdicts, refusedAt);
     const rows = kept
       .map((v) => ({
         beerId: v.beer_id, verdict: issueVerdict(v), bid: v.verdict === 'rescued' ? v.bid : null, wasMarked: marked.has(v.beer_id),
@@ -240,7 +252,7 @@ export async function replayIssue(deps: IssueReplayDeps): Promise<IssueReplayOut
     const tally = tallyVerdicts(kept);
     return {
       snapshotSha256, snapshotSchemaVersion, codeSchemaHead: head, codeRevision,
-      issue: deps.issue, probedAt: out.file.probed_at, rows,
+      issue, probedAt: out.probedAt, rows,
       counts: {
         rowsTotal, probed: rows.length, rescued: tally.rescued, unrescued: tally.unrescued,
         inconclusive: tally.inconclusive, unreached: rowsTotal - rows.length, marked: marked.size,

@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { pickToken, REFUSAL_EXIT_CODES, writeFileAtomic as writeBytesAtomic } from '../data-agent-client/cli';
 import { remoteSearchFor, type RemoteSearchOptions } from '../data-agent-client/remote-search';
 import type { BeerSearch } from '../../src/sources/untappd/search';
+import type { ProbeScope } from '../../src/jobs/adjudicate-issue-rows';
 import { formatLinksReplay, replayLinks, type LinkAnswer, type LinksReplay } from './links';
 import { diffLinks, type ReplayFile } from './diff';
 import { formatIssueReplay, replayIssue, type IssueReplayDeps, type IssueReplayOutcome } from './issue';
@@ -14,7 +15,7 @@ const USAGE = [
   'usage:',
   '  npm run -s replay:links -- --snapshot <file> --out <file>',
   '  npm run -s replay:diff -- --before <file> --after <file>',
-  '  npm run -s replay:issue -- --snapshot <file> --issue <n> --out <file> [--calls-per-row <n>] [--max-rows <n>]',
+  '  npm run -s replay:issue -- --snapshot <file> (--issue <n> | --beer-ids <n,n,...>) --out <file> [--calls-per-row <n>] [--max-rows <n>]',
   '  npm run -s replay:issue-diff -- --before <file> --after <file>',
   'replay:issue reaches Untappd only through the data-agent: DATA_AGENT_URL (and DATA_AGENT_TOKEN on a host without the proxy)',
 ].join('\n');
@@ -24,7 +25,7 @@ const DEFAULT_CALLS_PER_ROW = 8;
 export type ReplayArgs =
   | { command: 'links'; snapshot: string; out: string }
   | { command: 'diff'; before: string; after: string }
-  | { command: 'issue'; snapshot: string; issue: number; out: string; callsPerRow: number; maxRows: number | null }
+  | { command: 'issue'; snapshot: string; scope: ProbeScope; out: string; callsPerRow: number; maxRows: number | null }
   | { command: 'issue-diff'; before: string; after: string }
   | { command: 'usage'; reason: string };
 
@@ -33,7 +34,7 @@ const REQUIRED = { required: true };
 const COMMANDS: Record<string, FlagSpec> = {
   links: { '--snapshot': REQUIRED, '--out': REQUIRED },
   diff: { '--before': REQUIRED, '--after': REQUIRED },
-  issue: { '--snapshot': REQUIRED, '--issue': REQUIRED, '--out': REQUIRED, '--calls-per-row': { required: false }, '--max-rows': { required: false } },
+  issue: { '--snapshot': REQUIRED, '--issue': { required: false }, '--beer-ids': { required: false }, '--out': REQUIRED, '--calls-per-row': { required: false }, '--max-rows': { required: false } },
   'issue-diff': { '--before': REQUIRED, '--after': REQUIRED },
 };
 
@@ -83,6 +84,16 @@ function positive(flag: string, text: string): number {
   return n;
 }
 
+/** Exactly one of `--issue <n>` and `--beer-ids <n,n,...>` (distinct ids, rows without an issue). */
+function scopeOf(flags: Map<string, string>): ProbeScope {
+  const [issue, ids] = [flags.get('--issue'), flags.get('--beer-ids')];
+  if ((issue === undefined) === (ids === undefined)) throw new UsageError('exactly one of --issue and --beer-ids is required');
+  if (issue !== undefined) return positive('--issue', issue);
+  const beerIds = ids!.split(',').map((id) => positive('--beer-ids', id));
+  if (new Set(beerIds).size !== beerIds.length) throw new UsageError('--beer-ids must not repeat an id');
+  return { beerIds };
+}
+
 function parseArgs(argv: string[]): Exclude<ReplayArgs, { command: 'usage' }> {
   const [command, ...rest] = argv;
   if (command === undefined) throw new UsageError('missing command');
@@ -96,7 +107,7 @@ function parseArgs(argv: string[]): Exclude<ReplayArgs, { command: 'usage' }> {
   if (command === 'links') return { command, snapshot, out };
   const callsPerRow = flags.has('--calls-per-row') ? positive('--calls-per-row', flag('--calls-per-row')) : DEFAULT_CALLS_PER_ROW;
   const maxRows = flags.has('--max-rows') ? positive('--max-rows', flag('--max-rows')) : null;
-  return { command: 'issue', snapshot, issue: positive('--issue', flag('--issue')), out, callsPerRow, maxRows };
+  return { command: 'issue', snapshot, scope: scopeOf(flags), out, callsPerRow, maxRows };
 }
 
 /** Parses argv; a usage violation comes back as its reason line followed by the usage text. */
@@ -138,7 +149,7 @@ function parseReplayFile(path: string, text: string): ReplayFile {
 }
 
 /** What the command line decides about one replay:issue run; the remote search is bound elsewhere. */
-export interface IssueRun { snapshotPath: string; workDir: string; issue: number; callsPerRow: number; maxRows: number | null }
+export interface IssueRun { snapshotPath: string; workDir: string; scope: ProbeScope; callsPerRow: number; maxRows: number | null }
 
 export interface CliDeps {
   replay: (snapshotPath: string) => Promise<LinksReplay>;
@@ -184,7 +195,7 @@ function revisionsOf(before: ReplayFile | IssueReplayFile, after: ReplayFile | I
 
 async function runIssue(args: Extract<ReplayArgs, { command: 'issue' }>, issueReplay: NonNullable<CliDeps['issueReplay']>, deps: CliDeps): Promise<CliOutcome> {
   const outcome = await issueReplay({
-    snapshotPath: args.snapshot, workDir: dirname(resolve(args.out)), issue: args.issue, callsPerRow: args.callsPerRow, maxRows: args.maxRows,
+    snapshotPath: args.snapshot, workDir: dirname(resolve(args.out)), scope: args.scope, callsPerRow: args.callsPerRow, maxRows: args.maxRows,
   });
   if ('refused' in outcome) {
     return { exitCode: REFUSAL_EXIT_CODES[outcome.refused], stdout: JSON.stringify({ refused: outcome.refused }), stderr: [] };

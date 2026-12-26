@@ -20,7 +20,7 @@ const example = () => ({
 const err = (...problems: string[]) => new Error(problems.map((p) => `decision file: ${p}`).join('; '));
 
 describe('DECISION_ID_RE and decisionPath', () => {
-  it.each([ID, '2026-01-31-pin-1', '2026-12-09-remap-511-1061'])('%s is a decision id with its path', (id) => {
+  it.each([ID, '2026-01-31-pin-1', '2026-12-09-remap-511-1061', '2026-12-28-remap-0-1061', '2026-12-28-release-831', '2026-12-28-release-0'])('%s is a decision id with its path', (id) => {
     expect(DECISION_ID_RE.test(id)).toBe(true);
     expect(decisionPath(id)).toBe(`decisions/${id}.json`);
   });
@@ -31,7 +31,9 @@ describe('DECISION_ID_RE and decisionPath', () => {
     ['a different kind', '2026-12-05-unpin-1'],
     ['a remap without its target', '2026-12-05-remap-1'],
     ['a remap with a third number', '2026-12-05-remap-1-2-3'],
-    ['a remap from issue 0', '2026-12-05-remap-0-1061'],
+    ['a remap to issue 0', '2026-12-05-remap-1061-0'],
+    ['a release whose from has a leading zero', '2026-12-05-release-0831'],
+    ['a release with a second number', '2026-12-05-release-831-0'],
     ['a remap whose from has a leading zero', '2026-12-05-remap-0511-1061'],
     ['a remap whose to has a leading zero', '2026-12-05-remap-511-01061'],
     ['no beer id', '2026-12-05-pin-'],
@@ -271,7 +273,8 @@ describe('parseDecisionFile: remap', () => {
   });
 
   it.each([
-    ['from is 0', (f: any) => { f.from = 0; }, 'from'],
+    ['from is negative', (f: any) => { f.from = -1; }, 'from'],
+    ['to is 0', (f: any) => { f.to = 0; }, 'to'],
     ['to is a string', (f: any) => { f.to = '1061'; }, 'to'],
     ['rows.0.beerId is fractional', (f: any) => { f.rows[0].beerId = 1.5; }, 'rows.0.beerId'],
     ['rows.0.brewery is empty', (f: any) => { f.rows[0].brewery = ''; }, 'rows.0.brewery'],
@@ -287,5 +290,62 @@ describe('parseDecisionFile: remap', () => {
     const file = remap();
     delete (file.rows[0].unrescued as any).at;
     expect(() => parseDecisionFile(file, REMAP_ID)).toThrow(err('rows.0.unrescued.at: missing'));
+  });
+});
+
+describe('parseDecisionFile: release', () => {
+  const RELEASE_ID = '2026-12-28-release-831';
+  // The example of the release spec («Файл `release`»), verbatim.
+  const release = (): any => ({
+    kind: 'release',
+    id: RELEASE_ID,
+    from: 831,
+    rows: [
+      {
+        beerId: 34574, brewery: 'Cydrownia Smykan', name: 'Renety 2025',
+        reviewClass: 'matcher_bug', unrescued: { issue: 831, at: '2026-12-24T05:05:26.215Z' },
+        to: 'not_on_untappd',
+      },
+    ],
+  });
+  const free = (change: object) => {
+    const file = release();
+    return { ...file, id: '2026-12-28-release-0', from: 0, rows: [{ ...file.rows[0], unrescued: null, ...change }] };
+  };
+
+  it('accepts the example of the spec', () => {
+    expect(parseDecisionFile(release(), RELEASE_ID)).toEqual(release());
+  });
+
+  it.each([
+    ['a retry', { to: 'retry', rearmCount: 0 }],
+    ['a keep', { to: 'keep' }],
+    ['a no', { to: 'not_on_untappd' }],
+  ])('%s of a row without an issue is accepted', (_name, change) => {
+    expect(parseDecisionFile(free(change), '2026-12-28-release-0')).toEqual(free(change));
+  });
+
+  it('a retry of a row that has an issue is refused', () => {
+    const file = release();
+    file.rows[0] = { ...file.rows[0], to: 'retry', rearmCount: 0 };
+    expect(() => parseDecisionFile(file, RELEASE_ID)).toThrow(err('rows.0.to: retry is only for rows without an issue'));
+  });
+
+  it('a retry without its rearmCount names the field', () => {
+    expect(() => parseDecisionFile(free({ to: 'retry' }), '2026-12-28-release-0')).toThrow(err('rows.0.rearmCount: missing'));
+  });
+
+  it.each([
+    ['rearmCount on a keep', (f: any) => { f.rows[0].to = 'keep'; f.rows[0].rearmCount = 1; }, 'rows.0.rearmCount: not allowed'],
+    ['another answer', (f: any) => { f.rows[0].to = 'unidentifiable'; }, 'rows.0.to: invalid'],
+    ['a class that is no defect', (f: any) => { f.rows[0].reviewClass = 'not_on_untappd'; }, 'rows.0.reviewClass: invalid'],
+    ['no rows', (f: any) => { f.rows = []; }, 'rows: invalid'],
+    ['twenty-one rows', (f: any) => { f.rows = Array.from({ length: 21 }, (_, i) => ({ ...f.rows[0], beerId: i + 1 })); }, 'rows: invalid'],
+    ['a row twice', (f: any) => { f.rows.push({ ...f.rows[0], to: 'keep' }); }, 'rows.1: duplicates an earlier row'],
+    ['another issue than the id', (f: any) => { f.from = 832; }, 'from: does not match the id'],
+  ])('%s is refused', (_name, spoil, problem) => {
+    const file = release();
+    spoil(file);
+    expect(() => parseDecisionFile(file, RELEASE_ID)).toThrow(err(problem));
   });
 });

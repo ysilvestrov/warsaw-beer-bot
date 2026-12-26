@@ -24,7 +24,7 @@ export const SNAPSHOT_ALLOWLIST: SnapshotAllowlist = {
     'reviewed_at', 'retired_at', 'issue_number', 'unlocked_at', 'unrescued_at', 'unrescued_issue',
     'rescued_issue', 'rescued_at', 'rescued_bid', 'rescued_brewery', 'rescued_name', 'rescued_abv',
     'rescued_lookup_count', 'rescued_lookup_at', 'rescued_rearm_count', 'rescued_probed_at',
-    'real_failure_count', 'rescued_real_failure_count'),
+    'real_failure_count', 'rescued_real_failure_count', 'decision_id'),
   match_links: copy('id', 'ontap_ref', 'brewery_ref', 'untappd_beer_id', 'confidence',
     'reviewed_by_user', 'merged_at'),
   taps: copy('id', 'snapshot_id', 'tap_number', 'beer_ref', 'brewery_ref', 'abv', 'ibu', 'style',

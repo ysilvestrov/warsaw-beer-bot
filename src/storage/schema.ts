@@ -1166,6 +1166,13 @@ export const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
       CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs (started_at);
     `,
   },
+  {
+    version: 54,
+    // The merged `release` decision that let this row go (spec 2026-12-26-weekly-decisions-design.md,
+    // «Колонка `enrich_failures.decision_id`»): while it is set, a new lookup does not clear the triage
+    // verdict the owner gave. Nullable, no backfill: an older release ignores it.
+    sql: `ALTER TABLE enrich_failures ADD COLUMN decision_id TEXT;`,
+  },
 ];
 
 export function migrate(db: DB): void {
