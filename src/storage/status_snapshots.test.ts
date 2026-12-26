@@ -22,6 +22,7 @@ const metrics = (orphansPending: number): SnapshotMetrics => ({
   sealNotABeer: 30, sealNotABeer7d: 1, sealRetiredFalsified: 2, lockedRows: 40, unlocked7d: 1,
   verdictsOutlived7d: 0, unrescuedRows: 3, unlockedUnadjudicated7d: 0,
   diskBytesAvailable: 34_750_201_856, inodesFree: 2_078_442,
+  onTapBeers: 994, onTapOrphans: 89, freshPubs: 114, rowsLinked24h: 4, rowsLinked7d: 21, openTriageIssues: null,
 });
 const colours: Evaluation[] = [{ subsystem: 'taps', colour: 'yellow', reasons: ['останній скрейп 15 год тому'] }];
 
@@ -69,6 +70,19 @@ test('list skips rows of another version, unreadable JSON or the wrong metrics s
   const nulled = JSON.stringify({ ...metrics(1), usersTotal: null });
   db.prepare(`INSERT INTO status_snapshots VALUES ('2026-10-11', ?, ?, '[]', '2026-10-11T07:00:00.000Z')`).run(STATUS_SNAPSHOT_VERSION, nulled);
   expect(listStatusSnapshots(db, '2026-10-01', '2026-10-12').map((s) => s.date)).toEqual(['2026-10-03']);
+});
+
+test('a snapshot written before the factory fields keeps its day, with nulls; a wrong type drops it', () => {
+  const db = emptyDb();
+  const { onTapBeers: _a, onTapOrphans: _b, freshPubs: _c, rowsLinked24h: _d, rowsLinked7d: _e, openTriageIssues: _f, ...old } = metrics(5);
+  const put = (date: string, m: object) =>
+    db.prepare("INSERT INTO status_snapshots VALUES (?, ?, ?, '[]', 'x')").run(date, STATUS_SNAPSHOT_VERSION, JSON.stringify(m));
+  put('2026-10-03', old);
+  put('2026-10-04', { ...metrics(5), onTapOrphans: '89' });
+  expect(listStatusSnapshots(db, '2026-10-01', '2026-10-12')).toEqual([{
+    date: '2026-10-03',
+    metrics: { ...old, onTapBeers: null, onTapOrphans: null, freshPubs: null, rowsLinked24h: null, rowsLinked7d: null, openTriageIssues: null },
+  }]);
 });
 
 test('prune deletes strictly older rows and reports how many', () => {

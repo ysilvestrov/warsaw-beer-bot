@@ -7,6 +7,7 @@ import { prepareCatalogChunked } from '../domain/catalog-cache';
 import { normalizeName } from '../domain/normalize';
 import { bumpCatalogVersion } from '../storage/catalog-version';
 import { inactiveLegacyOrphanPredicate } from '../storage/beers';
+import { dropExitsOf } from '../storage/orphan_exits';
 import { findActiveDispositionForBeer } from '../storage/legacy-orphan-dispositions';
 
 const POLLUTION_RE = /\d+(?:[.,]\d+)?\s*[°%]| — /;
@@ -79,6 +80,7 @@ export async function cleanupPollutedOntap(db: DB, log: pino.Logger): Promise<Cl
     'UPDATE checkins SET beer_id = ? WHERE beer_id = ?',
   );
   const deleteBeer = db.prepare('DELETE FROM beers WHERE id = ?');
+  const isLinked = db.prepare('SELECT 1 FROM beers WHERE id = ? AND untappd_id IS NOT NULL');
   const rewriteName = db.prepare(
     'UPDATE beers SET name = ?, normalized_name = ? WHERE id = ?',
   );
@@ -94,6 +96,8 @@ export async function cleanupPollutedOntap(db: DB, log: pino.Logger): Promise<Cl
         updateCheckins.run(plan.targetId, plan.pollutedId);
         mergeHadBeerReferences(db, plan.pollutedId, plan.targetId);
         deleteBeer.run(plan.pollutedId);
+        // One orphan merged into another left its issue without a link: not a result of the factory.
+        if (!isLinked.get(plan.targetId)) dropExitsOf(db, plan.pollutedId);
         merged++;
       } else {
         rewriteName.run(plan.cleaned, plan.cleanedNormalized, plan.pollutedId);

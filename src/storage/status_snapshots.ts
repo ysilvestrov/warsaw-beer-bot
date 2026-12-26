@@ -22,9 +22,14 @@ const NUMBER_KEYS = [
 const NULLABLE_NUMBER_KEYS = [
   'lastScrapeHoursAgo', 'dbSizeMb', 'diskBytesAvailable', 'inodesFree',
 ] as const satisfies readonly (keyof SnapshotMetrics)[];
+// Added after the first snapshots: a day without the field reads as null, so it keeps its place in the
+// history of every other rule. A field of a wrong type still drops the day.
+const OPTIONAL_KEYS = [
+  'onTapBeers', 'onTapOrphans', 'freshPubs', 'rowsLinked24h', 'rowsLinked7d', 'openTriageIssues',
+] as const satisfies readonly (keyof SnapshotMetrics)[];
 const BOOLEAN_KEYS = ['untappdSearchHealthy'] as const satisfies readonly (keyof SnapshotMetrics)[];
 
-type ListedKey = (typeof NUMBER_KEYS | typeof NULLABLE_NUMBER_KEYS | typeof BOOLEAN_KEYS)[number];
+type ListedKey = (typeof NUMBER_KEYS | typeof NULLABLE_NUMBER_KEYS | typeof OPTIONAL_KEYS | typeof BOOLEAN_KEYS)[number];
 type Unlisted = Exclude<keyof SnapshotMetrics, ListedKey>;
 // Fails to compile ("not assignable to never") if a SnapshotMetrics field is not listed above.
 const ALL_METRICS_LISTED: [Unlisted] extends [never] ? true : never = true;
@@ -32,10 +37,16 @@ void ALL_METRICS_LISTED;
 
 const isFiniteNumber = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v);
 
+/** The metrics of a stored day with the absent optional fields filled in, or null for another shape. */
+function readMetrics(stored: object): SnapshotMetrics | null {
+  const m = { ...Object.fromEntries(OPTIONAL_KEYS.map((k) => [k, null])), ...stored };
+  return hasMetricsShape(m) ? m : null;
+}
+
 function hasMetricsShape(m: object): m is SnapshotMetrics {
   const r = m as Record<string, unknown>;
   return NUMBER_KEYS.every((k) => isFiniteNumber(r[k]))
-    && NULLABLE_NUMBER_KEYS.every((k) => r[k] === null || isFiniteNumber(r[k]))
+    && [...NULLABLE_NUMBER_KEYS, ...OPTIONAL_KEYS].every((k) => r[k] === null || isFiniteNumber(r[k]))
     && BOOLEAN_KEYS.every((k) => typeof r[k] === 'boolean');
 }
 
@@ -62,9 +73,8 @@ export function listStatusSnapshots(db: DB, fromDate: string, beforeDate: string
   return rows.flatMap((r) => {
     try {
       const m: unknown = JSON.parse(r.metrics_json);
-      return typeof m === 'object' && m !== null && !Array.isArray(m) && hasMetricsShape(m)
-        ? [{ date: r.date, metrics: m }]
-        : [];
+      const metrics = typeof m === 'object' && m !== null && !Array.isArray(m) ? readMetrics(m) : null;
+      return metrics === null ? [] : [{ date: r.date, metrics }];
     } catch {
       return [];
     }
