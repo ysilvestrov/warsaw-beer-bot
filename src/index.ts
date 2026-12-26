@@ -408,8 +408,9 @@ async function main(): Promise<void> {
         .catch((e) => log.error({ err: e }, 'unlock-fixed-orphans cron'));
     }),
     // orphan-severity: Severity-3/4 of every open orphan issue by its live beer, once per Warsaw day
-    // after triage closed its day; the owner's labels stay. A failure leaves the day open.
-    cron.schedule('25 * * * *', () => {
+    // after triage closed its day; the owner's labels stay. A failure leaves the day open. Five minutes
+    // after each triage tick, so the 08:50 one is done before the 09:00 report.
+    cron.schedule('5,20,35,50 * * * *', () => {
       orphanSeverity({ db, log, github: triageGithub, owner: env.GITHUB_REPO.split('/')[0] })
         .catch((e) => log.error({ err: e }, 'orphan-severity cron'));
     }),

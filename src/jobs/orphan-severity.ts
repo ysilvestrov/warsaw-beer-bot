@@ -12,8 +12,8 @@ import { TRIAGE_LABEL, TRIAGE_LAST_RUN_KEY } from './orphan-triage';
 
 export const SEVERITY_LAST_RUN_KEY = 'orphan_severity_last_run';
 export const SEVERITY_LAST_RESULT_KEY = 'orphan_severity_last_result';
-/** From this Warsaw hour the triage window is over, so the day no longer waits for triage. */
-const TRIAGE_WINDOW_END_HOUR = 9;
+/** Minutes after Warsaw midnight, 08:50: triage's last tick (08:45) has begun, and the 09:00 report needs the result. */
+const WAIT_FOR_TRIAGE_UNTIL = 8 * 60 + 50;
 
 export interface OrphanSeverityDeps {
   db: DB;
@@ -67,9 +67,9 @@ const readResult = (db: DB, date: string): SeverityResult | null => {
 let running = false;
 
 /**
- * Once per Warsaw day, after triage closed its day (or its window passed): `Severity-3` for an issue
+ * Once per Warsaw day, after triage closed its day (or its last tick began): `Severity-3` for an issue
  * with live beer, `Severity-4` without, never over a label the owner put. A GitHub failure stops the
- * run and leaves the day open; what was done is done, and the next hourly tick goes on from there.
+ * run and leaves the day open; what was done is done, and the next tick goes on from there.
  */
 export async function orphanSeverity(deps: OrphanSeverityDeps): Promise<void> {
   const { db, log, github } = deps;
@@ -80,7 +80,7 @@ export async function orphanSeverity(deps: OrphanSeverityDeps): Promise<void> {
     const now = clock();
     const { date, hour } = warsawDateAndHour(now);
     if (getJobState(db, SEVERITY_LAST_RUN_KEY) === date) return;
-    if (getJobState(db, TRIAGE_LAST_RUN_KEY) !== date && hour < TRIAGE_WINDOW_END_HOUR) return;
+    if (getJobState(db, TRIAGE_LAST_RUN_KEY) !== date && hour * 60 + now.getUTCMinutes() < WAIT_FOR_TRIAGE_UNTIL) return;
 
     // An earlier tick of this day may have changed some issues before it failed.
     const result: SeverityResult = { date, changed: readResult(db, date)?.changed ?? 0, owners: 0, error: null };

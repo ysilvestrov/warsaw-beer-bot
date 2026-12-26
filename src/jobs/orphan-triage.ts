@@ -23,7 +23,7 @@ import { renderOpenIssues, type Analysis, type Verdict, type OpenIssue } from '.
 import { NEW_ISSUE_EFFORT, severityFor } from '../domain/orphan-severity';
 import { issueCoverage } from '../storage/issue_coverage';
 import { warsawDateAndHour } from '../domain/warsaw-time';
-import { rememberPending, settlePending } from '../storage/severity_memory';
+import { openSeverityMemory, rememberPending, settlePending } from '../storage/severity_memory';
 
 export const TRIAGE_LAST_RUN_KEY = 'orphan_triage_last_run';
 export const TRIAGE_LAST_RESULT_KEY = 'orphan_triage_last_result';
@@ -532,6 +532,16 @@ export async function orphanTriage(deps: OrphanTriageDeps): Promise<void> {
         log.warn({ err, issue }, 'orphan-triage: severity label not remembered');
       }
     };
+
+    // Before the first label: a label put after this moment by the owner is the owner's, also when the
+    // run dies between creating an issue and remembering its label.
+    if (plan.newIssues.length > 0) {
+      try {
+        openSeverityMemory(db, clock());
+      } catch (err) {
+        log.warn({ err }, 'orphan-triage: severity memory unreadable');
+      }
+    }
 
     for (const issue of plan.newIssues) {
       try {
