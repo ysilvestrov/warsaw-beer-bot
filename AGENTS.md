@@ -120,8 +120,9 @@ Orphan-Triage Issues
 
 Issues labelled `orphan-triage` are not ordinary tickets: each one owns a set of rows in the
 production database. `enrich_failures.issue_number` links every triaged orphan to the issue whose fix
-would rescue it, and closing that issue is read by the bot as "the fix shipped" — it re-arms those
-rows for one free retry (design: `docs/superpowers/specs/2026-08/2026-08-15-421-fix-keyed-lock-design.md`).
+would rescue it. A row is unlocked by its own proof — an applied `rescued` verdict under that issue —
+within the hour and whatever the issue's state; closing the issue unlocks nothing (design:
+`docs/superpowers/specs/2026-12/2026-12-26-per-row-unlock-design.md`).
 
 So when you split an `orphan-triage` issue into sub-issues, or supersede it with a narrower one,
 remap its rows in the same change:
@@ -137,8 +138,8 @@ longer stops the probe (#1087), and `apply` replaces it with the first verdict o
 
 Move only the rows the sub-issue actually covers, one row at a time in judgement — never a blanket
 `WHERE issue_number = <parent>` sweep onto a single child. A row whose sub-issue you cannot name
-stays on the parent and takes its retry; a wrong link is worse than no link, because it will unlock
-against an unrelated issue's close.
+stays on the parent; a wrong link is worse than no link, because the row will wait for an unrelated
+issue's fix.
 
 Leave `review_class` alone while remapping. The class says what kind of defect this is; the issue
 number says who fixes it. Changing both at once is how a verdict loses its evidence.
@@ -203,9 +204,11 @@ never exist.
 Each row ends in exactly one of three verdicts (a fourth, `already_marked`, survives only in
 older files):
 
-- the probe found the beer (`rescued`) — leave the row alone, the enrich cron will link it;
-- the probe found nothing (`unrescued`) — the row is marked `unrescued_at`, so closing the issue
-  no longer hands it a free backoff reset for lookups that cannot succeed;
+- the probe found the beer (`rescued`) — `--apply` records the proof, the bot unlocks the row within the
+  hour, and the enrich cron links it. Accepted only from a probe run in the deployed copy
+  (`/opt/warsaw-beer-bot`, as the bot user) at the deployed revision; `--force` does not waive this;
+- the probe found nothing (`unrescued`) — the row is marked `unrescued_at`, and it
+  gets no free retry for a lookup that cannot succeed;
 - the probe was transient or blocked (`inconclusive`) — write nothing. A network failure is not
   a verdict;
 - `already_marked` is no longer produced (#1087): a marked row is probed like any other, and its
