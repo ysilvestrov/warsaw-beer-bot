@@ -2494,7 +2494,7 @@ EOF
    3 доби (паб давно не оновлювався, тож чи зникло пиво — невідомо):
 
    ```bash
-   sqlite3 -readonly /tmp/wbb-agent/snapshot.db "WITH stale AS (SELECT pub_id, MAX(snapshot_at) AS s FROM tap_snapshots GROUP BY pub_id HAVING MAX(snapshot_at) < strftime('%Y-%m-%dT%H:%M:%fZ','now','-3 days')) SELECT COUNT(DISTINCT ts.pub_id) FROM taps t JOIN tap_snapshots ts ON ts.id = t.snapshot_id JOIN stale l ON l.pub_id = ts.pub_id AND l.s = ts.snapshot_at JOIN match_links ml ON ml.ontap_ref = t.beer_ref WHERE ml.untappd_beer_id = <id>"
+   sqlite3 -readonly /tmp/wbb-agent/snapshot.db "WITH stale AS (SELECT pub_id, MAX(snapshot_at) AS s FROM tap_snapshots GROUP BY pub_id HAVING MAX(snapshot_at) < strftime('%Y-%m-%dT%H:%M:%fZ','now','-3 days')) SELECT COUNT(DISTINCT ts.pub_id) FROM taps t JOIN tap_snapshots ts ON ts.id = t.snapshot_id JOIN stale l ON l.pub_id = ts.pub_id AND l.s = ts.snapshot_at JOIN match_links ml ON ml.ontap_ref = t.beer_ref AND ml.brewery_ref = coalesce(t.brewery_ref, '') WHERE ml.untappd_beer_id = <id>"
    ```
 
    | Група після кроку 1 | Дія |
