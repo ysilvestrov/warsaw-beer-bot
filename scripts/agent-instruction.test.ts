@@ -338,7 +338,7 @@ test.each([
   '`closeout` не викликаєш і issue знову не відкриваєш ніколи',
   // The "do not touch" rows of the main table never block what answers the owner's own act on a decision PR.
   // Amendment 3: the owner's pin request is answered on such an issue too (item 1б).
-  'Рядки 1–3 цієї таблиці («issue не брати й не чіпати») не зупиняють «Звірку рішень», пункт 1а, пункт 1б і розбір PR з рішенням у пункті 1: для такого issue агент робить лише це й більше нічого.',
+  'Рядки цієї таблиці з дією «issue не брати й не чіпати» не зупиняють «Звірку рішень», пункт 1а, пункт 1б і розбір PR з рішенням у пункті 1: для такого issue агент робить лише це й більше нічого.',
   'Зупинки цієї таблиці (рядки 1 і 2), як і зупинки звірки міток, прогону не закінчують',
   // A file missing on main is final only once the merge commit is known to be on main.
   'git -C /home/user/wbb-main merge-base --is-ancestor <merge_commit_sha> origin/main',
@@ -807,7 +807,8 @@ test.each([
   'вимір, а не вирок: маркер `unrescued` рядка не запечатує',
   'Рядки `inconclusive` не дістають нічого.',
   'Що не застосовано в цьому прогоні, не застосовує ніхто, і повтору немає',
-  'Вердиктів у декомпозиції не застосовуєш і людину про них не просиш',
+  'Порядок обов\'язковий: вердикти → **новий** зліпок → файли рішень.',
+  'Проба (розділ 4, крок 6) дала `counts.rescued` > 0 — виконай розділ 4, крок 10',
 ])('the instruction states the no-fix verdict rule: %s', (sentence) => {
   expect(flat).toContain(sentence);
 });
@@ -989,15 +990,15 @@ test('the reconciliation of a child issue in waiting has exactly the rows 0а–
   expect(rows).toEqual(['0а', '0б', '0в', '0г', '0д', '0е', '0є']);
 });
 
-test('closing an issue is allowed only in sections 11, 10а step 7, 4 step 7 and for an empty child issue in waiting', () => {
-  expect(flat).toContain('не закриваєш issue інакше, ніж за розділом 11 (`closeout` з `ready: true` і непорожнім `rows`), за розділом 10а, крок 7 (`closeout` з `ready: true` після рішень, за його умовами), за розділом 4, крок 7 (`closeout` з `ready: true` і непорожнім `rows` після вердиктів без фіксу, лише для issue пункту 4) і, останнє, порожнє дочірнє issue в очікуванні (Терміни) за розділом 10б, «Закрити порожнє дочірнє issue»;');
+test('closing an issue is allowed only in sections 11, 10а step 7, 4 step 7, for an empty issue and for an empty child issue in waiting', () => {
+  expect(flat).toContain('не закриваєш issue інакше, ніж за розділом 11 (`closeout` з `ready: true` і непорожнім `rows`), за розділом 10а, крок 7 (`closeout` з `ready: true` після рішень, за його умовами), за розділом 4, крок 7 (`closeout` з `ready: true` і непорожнім `rows` після вердиктів без фіксу, лише для issue пункту 4), за розділом 11, «Закрити порожнє issue» (`closeout` з `ready: true` і `rows: []`, за його умовами) і, останнє, порожнє дочірнє issue в очікуванні (Терміни) за розділом 10б, «Закрити порожнє дочірнє issue»;');
 });
 
 // #1078: an issue closed without the agent's own fix keeps the closing header the reopen rule reads,
 // and a reopened one is stopped on entry, since the label reconciliation may not read its comments.
 test('a closing without an own fix keeps the closing header, and a reopened issue stops in section 4', () => {
   expect([
-    flat.includes('**Коментар закриття, варіант «без власного фіксу»** (в issue; розділ 10а, крок 7, і розділ 4, крок 7): той самий заголовок `**triage-fixer: закриття**`'),
+    flat.includes('**Коментар закриття, варіант «без власного фіксу»** (в issue; розділ 10а, крок 7, і розділ 4, крок 7; за розділом 11, «Закрити порожнє issue», — цей самий варіант, зокрема й після власного фіксу): той самий заголовок `**triage-fixer: закриття**`'),
     flat.includes('**Перед кроком 1 — чи не закривав ти це issue.**'),
     flat.includes('- `reopened` — зупинка «issue відкрито знову після закриття агентом» (з `agent:needs-human`) і більше нічого'),
     flat.includes('- `reported` — про це вже доповідав: нічого не пишеш і міток не ставиш; issue не береш і переходиш до наступного кандидата пункту 4'),
@@ -1067,4 +1068,77 @@ test('AGY run_start reminder appears at the very top before section 1', () => {
   expect(reminder).toBeGreaterThan(-1);
   expect(reminder).toBeLessThan(section1);
   expect(instruction.slice(reminder, section1)).toContain('run_start');
+});
+
+// spec 2026-12-26-per-row-unlock: one rule closes an issue with no rows left; every place that finds one refers to it.
+test('the empty-issue rule is written once, with its five conditions', () => {
+  const heading = '### Закрити порожнє issue\n';
+  expect(instruction.split(heading)).toHaveLength(2);
+  const body = instruction.split(heading)[1].split('\n## ')[0];
+  expect([...body.matchAll(/^- \((.)\) /gm)].map((m) => m[1])).toEqual(['а', 'б', 'в', 'г', 'ґ']);
+});
+
+test.each([
+  ['the label reconciliation', 'зняти `agent:needs-human`, далі — розділ 11, «Закрити порожнє issue» |'],
+  ['section 4 step 2', '`ready: true` і `rows: []` — розділ 11, «Закрити порожнє issue»; непорожній `rows`'],
+  ['section 4 step 7', 'рядки тим часом злінкувались: розділ 11, «Закрити порожнє issue».'],
+  ['section 10а step 7', '- `ready: true` і `rows: []` — розділ 11, «Закрити порожнє issue». Цей PR там незавершеним не рахується.'],
+  ['section 11 step 4', '- `ready: true` і `rows: []` — «Закрити порожнє issue» (нижче).'],
+])('%s hands an issue with no rows to the one rule', (_where, sentence) => {
+  expect(flat).toContain(sentence);
+});
+
+test('the instruction no longer stops on an issue with no rows, nor promises a retry on closing', () => {
+  expect([
+    flat.includes('Зупинка «closeout без рядків»'),
+    flat.includes('усі рядки закриті рішеннями'),
+    flat.includes('для декомпозиції — ніколи'),
+    flat.includes('Вердиктів у декомпозиції не застосовуєш'),
+    flat.includes('обнулення бекофу, коли issue закриють'),
+    flat.includes('`agent:needs-human` агент не знімає ніколи'),
+  ]).toEqual([false, false, false, false, false, false]);
+});
+
+// The two rows that lift the label come before the row that leaves the issue alone: the first match acts.
+test('the rows that lift agent:needs-human stand before the row that leaves the issue alone', () => {
+  const rows = instruction.split('\n').filter((line) => line.startsWith('| `agent:needs-human` | ')).map((line) => line.split('|')[3].trim());
+  expect(rows.slice(0, 3).map((action) => action.split(/[.:,]/)[0])).toEqual([
+    'мердж і є рішенням власника', 'зняти `agent:needs-human`', 'issue не брати й не чіпати',
+  ]);
+});
+
+const lastStopJq = /jq -rcs --arg login "\$AGENT_LOGIN" --arg app "\$AGENT_APP" '(add \/\/ \[\] \| [^']+)'/.exec(instruction)![1];
+const note = (created_at: string, body: string, change = {}) => ({ ...own, created_at, body, ...change });
+const STOP = '**triage-fixer: зупинка**\n\n';
+
+test.each([
+  ['no comments', [[]], '"none"'],
+  ['a stop that names a PR (#1088)', [[note('2026-12-15T14:30:30Z', `${STOP}Чому зупинка: ліміт раундів рев'ю.\nPR: #1130\nГілка: x`)]],
+    '{"createdAt":"2026-12-15T14:30:30Z","pr":1130,"empty":false}'],
+  ['an empty-closeout stop with backticks (#953)', [[note('2026-12-13T06:05:07Z', `${STOP}Чому зупинка: \`closeout\` без рядків.\r\nPR: #1076\r\n`)]],
+    '{"createdAt":"2026-12-13T06:05:07Z","pr":1076,"empty":true}'],
+  ['a no-rows stop without a PR', [[note('2026-12-14T07:03:49Z', `${STOP}Чому зупинка: issue без живих рядків.\nPR: немає`)]],
+    '{"createdAt":"2026-12-14T07:03:49Z","pr":null,"empty":true}'],
+  ['the newest of two stops, across pages', [[note('2026-12-02T00:00:00Z', `${STOP}PR: #2`)], [note('2026-12-01T00:00:00Z', `${STOP}PR: #1`)]],
+    '{"createdAt":"2026-12-02T00:00:00Z","pr":2,"empty":false}'],
+  ['a decomposition after the stop', [[note('2026-12-01T00:00:00Z', `${STOP}PR: #1`), note('2026-12-02T00:00:00Z', '**triage-fixer: запропонований розподіл**')]], '"none"'],
+  ['a closing after the stop', [[note('2026-12-01T00:00:00Z', `${STOP}PR: #1`), note('2026-12-02T00:00:00Z', '**triage-fixer: закриття**')]], '"none"'],
+  ['the owner quoting a stop by hand', [[note('2026-12-01T00:00:00Z', `${STOP}PR: #1`, { performed_via_github_app: null })]], '"none"'],
+  ['a PR number only inside a sentence', [[note('2026-12-01T00:00:00Z', `${STOP}Що зроблено: див. PR: #7`)]], '{"createdAt":"2026-12-01T00:00:00Z","pr":null,"empty":false}'],
+])('the last-stop filter on %s', (_name, pages, out) => {
+  const r = spawnSync('jq', ['-rcs', '--arg', 'login', 'ysilvestrov', '--arg', 'app', 'claude', lastStopJq], { input: pages.map((p) => JSON.stringify(p)).join('\n'), encoding: 'utf8' });
+  expect([r.status, r.stdout.trim()]).toEqual([0, out.replace(/^"none"$/, 'none')]);
+});
+
+// The remap file checks the marker that `apply` changes, so a snapshot read before `apply` is not good enough.
+const snapshotWaitJq = /jq -e --arg t "\$T" '([^']+)' \/tmp\/wbb-agent\/snapshot\.json/.exec(instruction)![1];
+
+test.each([
+  ['read before the last apply', { builtAt: '2026-12-26T10:00:00.000Z' }, 1],
+  ['read in the same second, which proves nothing', { builtAt: '2026-12-26T10:05:00.500Z' }, 1],
+  ['read a second later', { builtAt: '2026-12-26T10:05:01.000Z' }, 0],
+  ['without builtAt', {}, 1],
+])('a snapshot %s ends the wait with code %j', (_name, report, code) => {
+  const r = spawnSync('jq', ['-e', '--arg', 't', '2026-12-26T10:05:00Z', snapshotWaitJq], { input: JSON.stringify(report), encoding: 'utf8' });
+  expect(r.status).toBe(code);
 });
