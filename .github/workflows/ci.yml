@@ -16,16 +16,16 @@ concurrency:
 
 jobs:
   # What this run has to prove. A pull request that changes nothing but decision files
-  # (decisions/<date>-pin-<id>.json — a human's consent to a curated pin, executed by the data-agent
-  # after the merge) touches no code: its tests, builds and image would exercise what the PR does
-  # not change, while the owner waits to merge a one-file approval. For such a PR only the
-  # decision-file lint runs. Everything else, and every push, is `full`.
+  # (decisions/<date>-pin-….json, -remap-….json — a human's consent, executed by the data-agent
+  # after the merge), design documents (docs/superpowers/**/*.md) and PLAN.md touches no code: its
+  # tests, builds and image would exercise what the PR does not change, while the owner waits to
+  # merge an approval. For such a `no-code` PR only the decision-file lint runs. Everything else, and every push, is `full`.
   # A saving, not a lock: the service itself proves "decisions only" from GitHub before executing.
   scope:
     name: scope
     runs-on: ubuntu-24.04
     outputs:
-      decisions_only: ${{ steps.scope.outputs.decisions_only }}
+      no_code: ${{ steps.scope.outputs.no_code }}
     steps:
       # Full history, as in `build`: the three-dot diff needs the merge base with the base branch.
       # Only on a pull request: a push is `full` without looking, and must not depend on one more fetch.
@@ -47,10 +47,10 @@ jobs:
             scope=$(git diff --no-renames --name-only "refs/remotes/origin/$BASE_REF...HEAD" | bash scripts/decisions/pr-scope.sh)
           fi
           echo "scope: $scope"
-          if [ "$scope" = decisions-only ]; then
-            echo "decisions_only=true" >> "$GITHUB_OUTPUT"
+          if [ "$scope" = no-code ]; then
+            echo "no_code=true" >> "$GITHUB_OUTPUT"
           else
-            echo "decisions_only=false" >> "$GITHUB_OUTPUT"
+            echo "no_code=false" >> "$GITHUB_OUTPUT"
           fi
 
   build:
@@ -86,9 +86,9 @@ jobs:
           cache: npm
           cache-dependency-path: ${{ matrix.dir }}/package-lock.json
 
-      # A decisions-only PR needs the root install for the lint below and nothing from the extension.
+      # A no-code PR needs the root install for the lint below and nothing from the extension.
       - name: Install
-        if: matrix.name == 'root' || needs.scope.outputs.decisions_only != 'true'
+        if: matrix.name == 'root' || needs.scope.outputs.no_code != 'true'
         run: npm ci
         working-directory: ${{ matrix.dir }}
 
@@ -111,12 +111,12 @@ jobs:
           fi
 
       - name: Typecheck
-        if: needs.scope.outputs.decisions_only != 'true'
+        if: needs.scope.outputs.no_code != 'true'
         run: npm run typecheck
         working-directory: ${{ matrix.dir }}
 
       - name: Test
-        if: needs.scope.outputs.decisions_only != 'true'
+        if: needs.scope.outputs.no_code != 'true'
         run: npm test
         working-directory: ${{ matrix.dir }}
 
@@ -132,9 +132,9 @@ jobs:
     name: image
     runs-on: ubuntu-24.04
     needs: [scope, build]
-    # Skipped only for a decisions-only PR (see `scope`): there is no code to build an image from
+    # Skipped only for a no-code PR (see `scope`): there is no code to build an image from
     # that main does not already have. On every other event it runs, and `ci` insists on it.
-    if: needs.scope.outputs.decisions_only != 'true'
+    if: needs.scope.outputs.no_code != 'true'
     timeout-minutes: 30
     # Job-level and the same on every event; the steps that use the write scopes run on a
     # main push only (each carries the main-push `if:`).
@@ -298,7 +298,7 @@ jobs:
   # failed matrix leg would leave the required check *pending* forever and
   # every PR would hang instead of going red.
   # `image` must succeed on every event (image spec §3.1): it builds and smokes the
-  # runtime on a PR too, so skipped is not accepted — with one exception: a decisions-only PR
+  # runtime on a PR too, so skipped is not accepted — with one exception: a no-code PR
   # (see `scope`), where `image` must be exactly skipped. A `scope` that did not succeed is red:
   # nothing may pass on an unknown scope.
   # `maintainer-edits` must succeed on a pull request (it passes PRs that are not from a fork
@@ -313,12 +313,12 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           SCOPE: ${{ needs.scope.result }}
-          DECISIONS_ONLY: ${{ needs.scope.outputs.decisions_only }}
+          NO_CODE: ${{ needs.scope.outputs.no_code }}
           BUILD: ${{ needs.build.result }}
           IMAGE: ${{ needs.image.result }}
           EDITS: ${{ needs.maintainer-edits.result }}
         run: |
-          echo "scope: $SCOPE (decisions only: $DECISIONS_ONLY); build: $BUILD; image: $IMAGE; maintainer-edits: $EDITS"
+          echo "scope: $SCOPE (no code: $NO_CODE); build: $BUILD; image: $IMAGE; maintainer-edits: $EDITS"
           if [ "$EVENT" = pull_request ]; then
             [ "$EDITS" = success ] || exit 1
           else
@@ -326,7 +326,7 @@ jobs:
           fi
           [ "$SCOPE" = success ] || exit 1
           [ "$BUILD" = success ] || exit 1
-          if [ "$DECISIONS_ONLY" = true ]; then
+          if [ "$NO_CODE" = true ]; then
             [ "$IMAGE" = skipped ]
           else
             [ "$IMAGE" = success ]

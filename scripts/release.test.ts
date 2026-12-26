@@ -89,9 +89,9 @@ describe('ci.yml image job', () => {
     expect(trimmed).toContain(line);
   });
 
-  // Skipped for one kind of run only: a pull request that changes nothing but decision files.
-  it('runs on every event except a decisions-only PR: exactly that job-level if', () => {
-    expect(image.filter((l) => /^ {4}if:/.test(l))).toEqual(["    if: needs.scope.outputs.decisions_only != 'true'"]);
+  // Skipped for one kind of run only: a pull request that changes no code (decision files, design documents, PLAN.md).
+  it('runs on every event except a no-code PR: exactly that job-level if', () => {
+    expect(image.filter((l) => /^ {4}if:/.test(l))).toEqual(["    if: needs.scope.outputs.no_code != 'true'"]);
   });
 
   // The audit is last: on a main push publication (push, attest, record) does not depend on
@@ -321,7 +321,7 @@ describe('ci.yml aggregator (image spec §3.1)', () => {
   });
 
   // The aggregator's own shell, run as Actions runs it (bash -e) for every outcome.
-  // On a full run `image` must succeed, so skipped is a failure; on a decisions-only PR it must be
+  // On a full run `image` must succeed, so skipped is a failure; on a no-code PR it must be
   // exactly skipped; a scope that did not succeed fails everything. `maintainer-edits` (spec
   // 2026-12-12) must succeed on a pull request and be exactly skipped on a push.
   it.each([
@@ -347,13 +347,13 @@ describe('ci.yml aggregator (image spec §3.1)', () => {
     ['push', 'skipped', 'success', 'false', 'success', 'success', 0],
     ['push', 'success', 'success', 'false', 'success', 'success', 1],
     ['push', 'failure', 'success', 'false', 'success', 'success', 1],
-  ])('event=%s maintainer-edits=%s scope=%s decisions_only=%j build=%s image=%s exits %i',
-    (event, edits, scope, decisionsOnly, build, imageResult, code) => {
+  ])('event=%s maintainer-edits=%s scope=%s no_code=%j build=%s image=%s exits %i',
+    (event, edits, scope, noCode, build, imageResult, code) => {
       const r = spawnSync('bash', ['-e', '-c', script], {
         encoding: 'utf8',
         env: {
           PATH: process.env.PATH, EVENT: event, EDITS: edits,
-          SCOPE: scope, DECISIONS_ONLY: decisionsOnly, BUILD: build, IMAGE: imageResult,
+          SCOPE: scope, NO_CODE: noCode, BUILD: build, IMAGE: imageResult,
         },
       });
       expect(r.status).toBe(code);
@@ -440,17 +440,32 @@ describe.skipIf(process.platform !== 'linux')('payload-probe.cjs migrate', () =>
   }, 60_000);
 });
 
-// A pull request that changes only decision files runs the decision lint and nothing else.
-describe('ci.yml scope: a decisions-only pull request', () => {
+// A pull request that changes no code runs the decision lint and nothing else.
+describe('ci.yml scope: a no-code pull request', () => {
   const scopeScript = resolve(root, 'scripts/decisions/pr-scope.sh');
   const classify = (paths: string) => spawnSync('bash', [scopeScript], { encoding: 'utf8', input: paths });
 
   it.each([
-    ['decisions/2026-12-06-pin-52137.json\n', 'decisions-only'],
-    ['decisions/2026-12-06-pin-52137.json\ndecisions/2026-12-06-pin-35025.json\n', 'decisions-only'],
-    ['decisions/2026-12-06-pin-52137.json', 'decisions-only'],
+    ['decisions/2026-12-06-pin-52137.json\n', 'no-code'],
+    ['decisions/2026-12-06-pin-52137.json\ndecisions/2026-12-06-pin-35025.json\n', 'no-code'],
+    ['decisions/2026-12-06-pin-52137.json', 'no-code'],
+    ['decisions/2026-12-08-remap-370-1136.json\n', 'no-code'],
+    ['docs/superpowers/specs/2026-12/2026-12-26-x-design.md\n', 'no-code'],
+    ['docs/superpowers/plans/2026-12/2026-12-26-x.md\nPLAN.md\n', 'no-code'],
+    ['docs/superpowers/specs/2026-12/2026-12-26-x-design.md\ndecisions/2026-12-06-pin-1.json\n', 'no-code'],
     ['', 'full'],
     ['\n', 'full'],
+    ['decisions/2026-12-08-remap-0-1136.json\n', 'full'],
+    ['decisions/2026-12-08-remap-370.json\n', 'full'],
+    ['docs/superpowers/specs/2026-12/2026-12-26-x-design.md\nspec.md\n', 'full'],
+    ['docs/superpowers/specs/2026-12/probe.ts\n', 'full'],
+    ['docs/superpowers/x.md.sh\n', 'full'],
+    ['xdocs/superpowers/x.md\n', 'full'],
+    ['"docs/superpowers/\\321\\201.md"\n', 'full'],
+    ['site/PLAN.md\n', 'full'],
+    ['PLAN.md.ts\n', 'full'],
+    ['CLAUDE.md\n', 'full'],
+    ['docs/extension-install-uk.md\n', 'full'],
     ['decisions/2026-12-06-pin-52137.json\nsrc/index.ts\n', 'full'],
     ['src/index.ts\ndecisions/2026-12-06-pin-52137.json\n', 'full'],
     ['decisions/README.md\n', 'full'],
@@ -481,10 +496,10 @@ describe('ci.yml scope: a decisions-only pull request', () => {
       '  scope=$(git diff --no-renames --name-only "refs/remotes/origin/$BASE_REF...HEAD" | bash scripts/decisions/pr-scope.sh)',
       'fi',
       'echo "scope: $scope"',
-      'if [ "$scope" = decisions-only ]; then',
-      '  echo "decisions_only=true" >> "$GITHUB_OUTPUT"',
+      'if [ "$scope" = no-code ]; then',
+      '  echo "no_code=true" >> "$GITHUB_OUTPUT"',
       'else',
-      '  echo "decisions_only=false" >> "$GITHUB_OUTPUT"',
+      '  echo "no_code=false" >> "$GITHUB_OUTPUT"',
       'fi',
     ].join('\n'));
   });
@@ -496,13 +511,13 @@ describe('ci.yml scope: a decisions-only pull request', () => {
     ]);
   });
 
-  it('build waits for scope; a decisions-only PR still runs the decision lint and skips typecheck and tests', () => {
+  it('build waits for scope; a no-code PR still runs the decision lint and skips typecheck and tests', () => {
     expect(build.map((l) => l.trim())).toContain('needs: [scope]');
     expect(steps(build).filter((s) => s.lines.some((l) => /name: (Install|Decision files|Typecheck|Test)$/.test(l))).map((s) => [s.head, s.if])).toEqual([
-      ['- name: Install', "matrix.name == 'root' || needs.scope.outputs.decisions_only != 'true'"],
+      ['- name: Install', "matrix.name == 'root' || needs.scope.outputs.no_code != 'true'"],
       ['- name: Decision files', "matrix.name == 'root'"],
-      ['- name: Typecheck', "needs.scope.outputs.decisions_only != 'true'"],
-      ['- name: Test', "needs.scope.outputs.decisions_only != 'true'"],
+      ['- name: Typecheck', "needs.scope.outputs.no_code != 'true'"],
+      ['- name: Test', "needs.scope.outputs.no_code != 'true'"],
     ]);
   });
 });
