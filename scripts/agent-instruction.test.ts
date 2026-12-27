@@ -12,6 +12,7 @@ import { DEPLOYED_EXIT_CODES, REFUSAL_EXIT_CODES, SETTLE_SECONDS } from './data-
 import { STALE_VERDICT_FILE_MS } from '../src/jobs/adjudicate-apply';
 import { isAllowedAgentBranch } from './agent-mcp/core';
 import { DECISION_ID_RE, parseDecisionFile } from '../src/domain/decision-file';
+import { agentBranch } from '../src/domain/agent-activity';
 import { recordEnrichFailure } from '../src/storage/enrich_failures';
 import { check as checkRemap } from './decisions/check-remap';
 
@@ -352,9 +353,9 @@ test.each([
 
 // Item 1а sits right after item 1 and before closing: owner comments first, then merged decisions;
 // the owner's pin requests (1б) come after merged decisions and before closing.
-test('the order of work lists items 1а and 1б between items 1 and 2', () => {
+test('the order of work lists items 1а, 1б and 1в between items 1 and 2', () => {
   const order = instruction.slice(instruction.indexOf('Порядок (спека §4.2)'), instruction.indexOf('Новий PR (пункти 3 і 4)'));
-  expect([...order.matchAll(/^ *([0-9]+[аб]?)\. /gm)].map((m) => m[1])).toEqual(['1', '1а', '1б', '2', '3', '4']);
+  expect([...order.matchAll(/^ *([0-9]+[абв]?)\. /gm)].map((m) => m[1])).toEqual(['1', '1а', '1б', '1в', '2', '3', '4']);
 });
 
 // The rejected-pair check needs only brewery, name and bid: it runs before `hydrate` spends a call.
@@ -1278,4 +1279,267 @@ test('the project rules carry the document line and the exception for the cloud 
     rules.includes('`Документ: [<шлях>](https://github.com/ysilvestrov/warsaw-beer-bot/blob/<гілка>/<шлях>)`'),
     rules.includes('його спеки читає старша модель Claude (`docs/agent/triage-fixer.md`, розділ 8), доки detent не вміє'),
   ]).toEqual([true, true]);
+});
+
+// Section 10в, the weekly pack of decisions. Everything that selects rows, reads the owner's lines or
+// builds a file is a query or a jq filter in the instruction; each is run here as written.
+const packSection = instruction.split('\n## 10в. ')[1].split('\n## ')[0];
+const jq = (args: string[], input: unknown) => {
+  const r = spawnSync('jq', args, { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8' });
+  expect([r.status, r.stderr]).toEqual([0, '']);
+  return r.stdout.split('\n').filter((line) => line !== '').map((line) => JSON.parse(line) as unknown);
+};
+const packBranchPattern = /\(\*\*гілка пакета\*\*\)/.test(instruction) ? /`(\^claude\/decisions-[^`]+\$)`/.exec(instruction)![1] : '';
+
+test.each([
+  ['claude/decisions-2026-12-28', true],
+  ['agy/decisions-2026-12-28', false],
+  ['claude/decisions-2026-12-28-2', false],
+  ['claude/issue-964-decision', false],
+])('the pack branch pattern and the daily status agree on %s: %s', (ref, isPack) => {
+  expect([new RegExp(packBranchPattern).test(ref), agentBranch(ref)?.issue === null]).toEqual([isPack, isPack]);
+});
+
+test('the pack list filters by the branch pattern of the Terms, and the status reads the same first line', () => {
+  expect([
+    instruction.includes(`(.head.ref | test("${packBranchPattern}"))`),
+    instruction.includes('--arg first "triage-fixer: тижневі рішення <дата>"'),
+    agentBranch('claude/decisions-2026-12-28')!.firstLine,
+  ]).toEqual([true, true, 'triage-fixer: тижневі рішення 2026-12-28']);
+});
+
+const packRecordJq = /--arg first "[^"]+" '(select\([^']+)'/.exec(instruction)![1];
+
+test.each([
+  ['the pack Claude opened', {}, [7]],
+  ['a CRLF first line', { body: 'triage-fixer: тижневі рішення 2026-12-28\r\n\r\nRefs' }, [7]],
+  ['another date', { body: 'triage-fixer: тижневі рішення 2026-12-21' }, []],
+  ['a PR the owner opened by hand', { performed_via_github_app: null }, []],
+  ['no body', { body: null }, []],
+])('the pack record filter on %s', (_name, change, out) => {
+  const pr = { ...own, number: 7, body: 'triage-fixer: тижневі рішення 2026-12-28\n\nRefs #831', ...change };
+  expect(jq(['--arg', 'first', 'triage-fixer: тижневі рішення 2026-12-28', packRecordJq], pr)).toEqual(out);
+});
+
+test('the daily limits of the pack stand in the one table of limits', () => {
+  const limits = instruction.split('\n').filter((line) => /^\| (інтервал між пакетами|рядки в одному пакеті|рядки джерела 1|раунди за коментарями в одному пакеті|виклики `decide` пакета|строк відмови)/.test(line)).map((line) => /[0-9]+/.exec(line.split('|')[2])![0]);
+  expect(limits).toEqual(['7', '20', '8', '5', '8', '60']);
+});
+
+function packWorld() {
+  const dir = makeTempDirectory('wbb-pack-sql-');
+  const snapshot = path.join(dir, 'snapshot.db');
+  const db = openDb(snapshot);
+  migrate(db);
+  const add = (name: string, issue: number | null, reviewClass = 'matcher_bug') => {
+    const id = seedBeer(db, { untappd_id: null, name, brewery: 'B', style: null, abv: 5, rating_global: null, normalized_name: name, normalized_brewery: 'b' });
+    recordEnrichFailure(db, { beer_id: id, brewery: 'B', name, search_url: '', source_url: '', outcome: 'not_found', candidates_count: 3, candidates_summary: '', at: '2026-12-01T00:00:00.000Z' });
+    db.prepare('UPDATE enrich_failures SET issue_number = ?, review_class = ? WHERE beer_id = ?').run(issue, reviewClass, id);
+    return id;
+  };
+  const pour = (pub: string, ageDays: number, names: string[]) => insertTaps(
+    db,
+    createSnapshot(db, upsertPub(db, { slug: pub, name: pub, address: null, lat: null, lon: null, city: 'warszawa' }), new Date(Date.now() - ageDays * 86_400_000).toISOString()),
+    names.map((beer_ref, i) => ({ tap_number: i + 1, beer_ref, brewery_ref: 'B', abv: null, ibu: null, style: null, u_rating: null })),
+  );
+  return { dir, snapshot, db, add, pour };
+}
+
+test('the live-beer query of the pack takes only actionable unowned rows on fresh taps, more pubs first', () => {
+  const sql = /"(WITH latest AS \([^"]+ORDER BY COUNT\(\*\) DESC, b\.id)"/.exec(packSection)![1];
+  const w = packWorld();
+  const ids = ['one', 'two', 'owned', 'refused', 'silent', 'gone', 'dead'].map((name) => {
+    const id = w.add(name, name === 'owned' ? 831 : null, name === 'refused' ? 'not_on_untappd' : 'parser_bug');
+    if (name !== 'dead') upsertMatch(w.db, 'B', name, id, 1);
+    return id;
+  });
+  w.pour('A', 2, ['gone']);
+  w.pour('A', 1, ['one', 'two', 'two', 'owned', 'refused']);
+  w.pour('C', 1, ['two']);
+  w.pour('Quiet', 5, ['silent']);
+  const rows = (w.db.prepare(sql).pluck().all() as string[]).map((row) => JSON.parse(row));
+  w.db.close();
+  expect(rows).toEqual([
+    { beerId: ids[1], brewery: 'B', name: 'two', abv: 5, reviewClass: 'parser_bug', pubs: 2, where: 'A, C' },
+    { beerId: ids[0], brewery: 'B', name: 'one', abv: 5, reviewClass: 'parser_bug', pubs: 1, where: 'A' },
+  ]);
+});
+
+const releaseSql = /"(WITH a\(id, answer\)[^"]+)" > \/tmp\/wbb-agent\/decision-new\/<дата>-release-<from>\.json/.exec(packSection)![1];
+const buildRelease = (w: ReturnType<typeof packWorld>, from: number, answers: [number, string][]) => {
+  const sql = releaseSql.replaceAll('<дата>', '2026-12-28').replaceAll('<from>', String(from))
+    .replace("(<beer_id>, '<відповідь>'), (<beer_id>, '<відповідь>')", answers.map(([id, to]) => `(${id}, '${to}')`).join(', '));
+  const built = JSON.parse(w.db.prepare(sql).pluck().get() as string);
+  const file = path.join(w.dir, `2026-12-28-release-${from}.json`);
+  writeFileSync(file, JSON.stringify(built));
+  return { built, file };
+};
+
+test('the release file of an issue passes the schema and the agent\'s check, marker and class kept', async () => {
+  const w = packWorld();
+  const [marked, plain, elsewhere] = [w.add('marked', 831), w.add('plain', 831, 'parser_bug'), w.add('elsewhere', 999)];
+  w.db.prepare('UPDATE enrich_failures SET unrescued_issue = 831, unrescued_at = ? WHERE beer_id = ?').run('2026-12-20T00:00:00.000Z', marked);
+  const { built, file } = buildRelease(w, 831, [[plain, 'keep'], [marked, 'not_on_untappd'], [elsewhere, 'keep']]);
+  w.db.close();
+  expect({ built, check: await checkRemap({ snapshot: w.snapshot, file, issue: null }) }).toEqual({
+    built: {
+      kind: 'release', id: '2026-12-28-release-831', from: 831,
+      rows: [
+        { beerId: marked, brewery: 'B', name: 'marked', reviewClass: 'matcher_bug', unrescued: { issue: 831, at: '2026-12-20T00:00:00.000Z' }, to: 'not_on_untappd' },
+        { beerId: plain, brewery: 'B', name: 'plain', reviewClass: 'parser_bug', unrescued: null, to: 'keep' },
+      ],
+    },
+    check: 'check: ok',
+  });
+});
+
+test('the release file of rows without an issue carries the re-arm count for a retry only', async () => {
+  const w = packWorld();
+  const [retry, refused] = [w.add('retry', null), w.add('refused', null)];
+  w.db.prepare('UPDATE beers SET rearm_count = 2 WHERE id = ?').run(retry);
+  const { built, file } = buildRelease(w, 0, [[retry, 'retry'], [refused, 'not_on_untappd']]);
+  w.db.close();
+  expect({ rows: built.rows, check: await checkRemap({ snapshot: w.snapshot, file, issue: null }) }).toEqual({
+    rows: [
+      { beerId: retry, brewery: 'B', name: 'retry', reviewClass: 'matcher_bug', unrescued: null, to: 'retry', rearmCount: 2 },
+      { beerId: refused, brewery: 'B', name: 'refused', reviewClass: 'matcher_bug', unrescued: null, to: 'not_on_untappd' },
+    ],
+    check: 'check: ok',
+  });
+});
+
+test('the remap SQL builds a file from rows without an issue', async () => {
+  const w = packWorld();
+  const [free, owned] = [w.add('free', null), w.add('owned', 831)];
+  const sql = remapSql.replace('<дата>', '2026-12-28').replaceAll('<N>', '0').replaceAll('<C>', '1061').replace('<ids>', `${free}, ${owned}`);
+  const built = JSON.parse(w.db.prepare(sql).pluck().get() as string);
+  w.db.close();
+  const file = path.join(w.dir, '2026-12-28-remap-0-1061.json');
+  writeFileSync(file, JSON.stringify(built));
+  expect({ built, check: await checkRemap({ snapshot: w.snapshot, file, issue: null }) }).toEqual({
+    built: { kind: 'remap', id: '2026-12-28-remap-0-1061', from: 0, to: 1061, rows: [{ beerId: free, brewery: 'B', name: 'free', unrescued: null }] },
+    check: 'check: ok',
+  });
+});
+
+test.each([['0', 0, 'check: ok'], ['831', 1, 'check: issue']])('the check script on a pin without an issue, asked about %s, exits %i', (issue, code, line) => {
+  const w = checkWorld();
+  const { issue: _dropped, ...decision } = pinFile(w);
+  const [script, file] = [path.join(w.dir, 'check-decision.cjs'), path.join(w.dir, `${decision.id}.json`)];
+  writeFileSync(script, checkScript);
+  writeFileSync(file, JSON.stringify(decision));
+  const out = spawnSync('node', [script, path.join(w.dir, 'snapshot.db'), file, issue], { cwd: root, encoding: 'utf8' });
+  expect([out.status, out.stdout, out.stderr]).toEqual([code, `${line}\n`, '']);
+});
+
+// Source 2: the last state comment of either agent decides; a stop of another kind is no source.
+const packStopJq = /jq -cs '(add \/\/ \[\] \| \[\.\[\] \| select\(\(\.user\.login[^']+)'/.exec(packSection)![1];
+const agy = { user: { login: 'wbb-triage-fixer[bot]' }, author_association: 'NONE', performed_via_github_app: { slug: 'wbb-triage-fixer' } };
+const state = (day: number, who: object, body: string) => ({ ...who, created_at: `2026-12-${day}T00:00:00Z`, html_url: `u${day}`, body });
+const noDefect = '**triage-fixer: зупинка**\n\nЧому зупинка: дефекту в коді не знайдено.';
+
+test.each([
+  ['a stop without a defect', [state(10, own, noDefect)], ['u10']],
+  ['the same stop of the other agent, in its own words', [state(10, agy, '**triage-fixer: зупинка**\r\n\r\nдефекту в поточному коді не лишилося')], ['u10']],
+  ['a distribution', [state(10, agy, '**triage-fixer: запропонований розподіл**\nx')], ['u10']],
+  ['a later stop of another kind', [state(10, own, noDefect), state(11, own, '**triage-fixer: зупинка**\n\nЧому зупинка: ліміт раундів')], []],
+  ['a later closing', [state(10, own, noDefect), state(11, agy, '**triage-fixer: закриття**')], []],
+  ['a comment of the owner after it', [state(10, own, noDefect), state(11, { ...own, performed_via_github_app: null }, noDefect)], ['u10']],
+  ['no comments', [], []],
+])('the source of stopped rows on %s', (_name, comments, urls) => {
+  expect(jq(['-cs', packStopJq], comments).map((c) => (c as { url: string }).url)).toEqual(urls);
+});
+
+// The owner's lines in the pack PR: whole lines only, the last one for a row wins.
+const directivesJq = /--argjson ids '\[<id коментарів>\]' '([^']+)'/.exec(packSection)![1];
+
+test('the directive filter reads whole lines of the named owner comments, the last word per row', () => {
+  const comments = [
+    ownerComment(101, 'ні 5\nПін 7 → 700\r\nлишити 9'),
+    ownerComment(102, 'Лишити 5\npin 8 -> 800\nя думаю, ні 7'),
+    agentComment(103, 'ні 8'),
+    ownerComment(104, 'ні 9'),
+  ];
+  expect(jq(['-cs', '--argjson', 'ids', '[101,102,103]', directivesJq], comments)).toEqual([
+    { beerId: 5, answer: 'leave', bid: null, comment: 102 },
+    { beerId: 7, answer: 'pin', bid: 700, comment: 101 },
+    { beerId: 8, answer: 'pin', bid: 800, comment: 102 },
+    { beerId: 9, answer: 'leave', bid: null, comment: 101 },
+  ]);
+});
+
+const rejectedLinesJq = /jq -c --arg login "\$AGENT_LOGIN" --arg app "\$AGENT_APP" '(\.\[\] \| [^']+)' >> \/tmp\/wbb-agent\/rejected-pack\.jsonl/.exec(packSection)![1];
+const rejectedCountJq = /--arg since "[^\n]+" '(\[\$r\[\] \| select\(\.brewery[^']+)'/.exec(packSection)![1];
+
+test.each([
+  ['the same pin, however old', 'pin', 700, 1],
+  ['another pin', 'pin', 701, 0],
+  ['the same «ні» within 60 days', 'not_on_untappd', null, 1],
+  ['a «відкласти» rejected 60 days ago', 'keep', null, 0],
+  ['a row nobody set aside', 'leave', null, 0],
+])('a rejected proposal keeps back %s: %s', (_name, answer, bid, count) => {
+  const row = { beerId: 7, brewery: 'B', name: 'x' };
+  const line = (o: object) => `Відхилено: ${JSON.stringify(o)}`;
+  const comments = [
+    { ...own, created_at: '2026-01-01T00:00:00Z', body: `**triage-fixer: пакет відхилено**\r\n${line({ ...row, bid: 700 })}\r\n${line({ release: 'keep', ...row })}` },
+    { ...own, created_at: '2026-12-20T00:00:00Z', body: `**triage-fixer: пакет відхилено**\n${line({ release: 'not_on_untappd', ...row })}\n${line({ leave: true, ...row, name: 'other' })}` },
+    { ...own, performed_via_github_app: null, created_at: '2026-12-21T00:00:00Z', body: `**triage-fixer: пакет відхилено**\n${line({ leave: true, ...row })}` },
+  ];
+  const dir = makeTempDirectory('wbb-rejected-pack-');
+  const [rejected, cand] = [path.join(dir, 'r.jsonl'), path.join(dir, 'c.json')];
+  writeFileSync(rejected, jq(['-c', '--arg', 'login', 'ysilvestrov', '--arg', 'app', 'claude', rejectedLinesJq], comments).map((r) => JSON.stringify(r)).join('\n'));
+  writeFileSync(cand, JSON.stringify(row));
+  expect(jq(['-n', '--slurpfile', 'r', rejected, '--slurpfile', 'c', cand, '--arg', 'answer', answer, '--argjson', 'bid', String(bid), '--arg', 'since', '2026-10-29T00:00:00Z', rejectedCountJq], '')).toEqual([count]);
+});
+
+test('a row set aside with «лишити» is out for every answer for 60 days', () => {
+  const dir = makeTempDirectory('wbb-left-pack-');
+  const [rejected, cand] = [path.join(dir, 'r.jsonl'), path.join(dir, 'c.json')];
+  writeFileSync(rejected, JSON.stringify({ leave: true, beerId: 7, brewery: 'B', name: 'x', at: '2026-12-20T00:00:00Z' }));
+  writeFileSync(cand, JSON.stringify({ beerId: 7, brewery: 'B', name: 'x' }));
+  const count = (answer: string, since: string) => jq(['-n', '--slurpfile', 'r', rejected, '--slurpfile', 'c', cand, '--arg', 'answer', answer, '--argjson', 'bid', '1', '--arg', 'since', since, rejectedCountJq], '')[0];
+  expect([count('pin', '2026-10-29T00:00:00Z'), count('keep', '2026-10-29T00:00:00Z'), count('pin', '2026-12-21T00:00:00Z')]).toEqual([1, 1, 0]);
+});
+
+test('a pack closed without a merge writes one rejection line per proposal', () => {
+  const filter = /jq -c '(if \.kind == "remap" then \{remap[^']+release[^']+)'/.exec(packSection)![1];
+  const release = { kind: 'release', id: 'x', from: 831, rows: [{ beerId: 1, brewery: 'B', name: 'x', reviewClass: 'matcher_bug', unrescued: null, to: 'keep' }, { beerId: 2, brewery: 'B', name: 'y', reviewClass: 'matcher_bug', unrescued: null, to: 'not_on_untappd' }] };
+  const pin = { kind: 'pin', beer: { id: 3, brewery: 'B', name: 'z', abv: 5 }, target: { bid: 700 } };
+  const remap = { kind: 'remap', from: 0, to: 1061, rows: [{ beerId: 4 }] };
+  expect([release, pin, remap].flatMap((file) => jq(['-c', filter], file))).toEqual([
+    { release: 'keep', beerId: 1, brewery: 'B', name: 'x' },
+    { release: 'not_on_untappd', beerId: 2, brewery: 'B', name: 'y' },
+    { beerId: 3, brewery: 'B', name: 'z', bid: 700 },
+    { remap: [0, 1061], beerIds: [4] },
+  ]);
+});
+
+test('the scan for older files of the same rows names only the files that hold one of them', () => {
+  const filter = /--argjson ids '\[<beer_id>, …\]' '([^']+)'/.exec(packSection)![1];
+  const scan = (file: object) => {
+    const r = spawnSync('jq', ['-r', '--arg', 'f', 'decisions/x.json', '--argjson', 'ids', '[7, 8]', filter], { input: JSON.stringify(file), encoding: 'utf8' });
+    return [r.status, r.stdout, r.stderr];
+  };
+  expect([scan({ beer: { id: 7 } }), scan({ rows: [{ beerId: 1 }, { beerId: 8 }] }), scan({ beer: { id: 9 } }), scan({ rows: [{ beerId: 1 }] })])
+    .toEqual([[0, 'decisions/x.json\n', ''], [0, 'decisions/x.json\n', ''], [0, '', ''], [0, '', '']]);
+});
+
+test('the files of an open decision PR name their issues and rows', () => {
+  const filter = /jq -c '(\{id, issues:[^']+)'/.exec(packSection)![1];
+  const files = [{ kind: 'pin', id: 'a', issue: 203, beer: { id: 1 } }, { kind: 'pin', id: 'b', beer: { id: 2 } }, { kind: 'release', id: 'c', from: 0, rows: [{ beerId: 3 }] }, { kind: 'remap', id: 'd', from: 511, to: 9, rows: [{ beerId: 4 }] }];
+  expect(files.flatMap((file) => jq(['-c', filter], file))).toEqual([
+    { id: 'a', issues: [203], beers: [1] }, { id: 'b', issues: [], beers: [2] }, { id: 'c', issues: [], beers: [3] }, { id: 'd', issues: [511], beers: [4] },
+  ]);
+});
+
+test.each([
+  'сесія AGY цього розділу не виконує, а лише зважає на пакет у «Звірці рішень»',
+  'Сумнів — це «ні», ніколи не пін',
+  'і жоден PR пакета, у будь-якому стані, цього issue не називає |',
+  'цю відповідь запропонує тижневий пакет рішень',
+  '**Незавершений пакет, який називає це issue чи рядок',
+  'і тоді, коли issue веде інший агент або на ньому `agent:needs-human`: рядки з нього прибрав цей пакет',
+  'обірваний прогін повторить усе спочатку',
+])('the instruction states the pack rule: %s', (sentence) => {
+  expect(flat).toContain(sentence.replace(/^\*\*/, ''));
 });

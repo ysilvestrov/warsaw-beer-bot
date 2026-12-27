@@ -186,6 +186,10 @@ stands (`enrich_failures.decision_id`) the daily triage does not reclassify the 
 `0` too. A release out of an issue counts as a move to `0` in the cycle check, so a remap that brings the
 row back deletes the release file.
 
+Once a week Claude proposes such answers in one PR, the **weekly pack** (branch `claude/decisions-<date>`, up to 20
+rows, `docs/agent/triage-fixer.md` section 10в); the owner's merge is consent to every row. Until the pack is
+executed, do not pin, remap or triage the rows and issues it names.
+
 By hand, `npm run pin-match` runs only as the bot's user from the deployed checkout
 (`sudo -n -u warsaw-beer-bot bash -lc "cd /opt/warsaw-beer-bot && npm run pin-match -- …"`): the
 operator cannot read `/etc/warsaw-beer-bot/.env`, so from one's own checkout the command dies in

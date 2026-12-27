@@ -16,7 +16,12 @@ test.each([
   ['agy/issue-953-anniversary-token-3', { agent: 'agy', issue: 953, kind: 'pr' }],
   ['claude/issue-964-specs-reader', { agent: 'claude', issue: 964, kind: 'pr' }],
 ])('%s is an agent branch %j', (ref, expected) => {
-  expect(agentBranch(ref)).toEqual(expected);
+  expect(agentBranch(ref)).toEqual({ ...expected, firstLine: `triage-fixer: PR агента для issue #${expected.issue}` });
+});
+
+test('the weekly pack is a decision branch of Claude without an issue', () => {
+  expect(agentBranch('claude/decisions-2026-12-28'))
+    .toEqual({ agent: 'claude', issue: null, kind: 'decision', firstLine: 'triage-fixer: тижневі рішення 2026-12-28' });
 });
 
 test.each([
@@ -34,6 +39,11 @@ test.each([
   'agy/agent-mcp-spec',
   'feature/issue-964-spec',
   'claude/issue-964-Fix-it',
+  'agy/decisions-2026-12-28',
+  'claude/decisions-2026-02-30',
+  'claude/decisions-2026-13-01',
+  'claude/decisions-2026-12-28-2',
+  'claude/decisions-YYYY-MM-DD',
 ])('%s is not an agent branch', (ref) => {
   expect(agentBranch(ref)).toBeNull();
 });
@@ -58,6 +68,12 @@ test('an AGY PR is decided by the pull alone', () => {
 test('a CRLF first line still counts', () => {
   expect(classifyPull(pull({ ref: 'claude/issue-964-decision', body: 'triage-fixer: PR агента для issue #964\r\nx' }), REPO))
     .toEqual({ agent: 'claude', kind: 'decision', needsRecordCheck: true });
+});
+
+test('a weekly pack counts as a decision when its first line names the date of its branch', () => {
+  const pack = (body: string) => classifyPull(pull({ ref: 'claude/decisions-2026-12-28', body }), REPO);
+  expect([pack('triage-fixer: тижневі рішення 2026-12-28\nx'), pack('triage-fixer: тижневі рішення 2026-12-21'), pack('triage-fixer: PR агента для issue #964')])
+    .toEqual([{ agent: 'claude', kind: 'decision', needsRecordCheck: true }, null, null]);
 });
 
 test.each([
