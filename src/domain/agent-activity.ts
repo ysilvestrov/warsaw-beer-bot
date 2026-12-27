@@ -23,17 +23,33 @@ export const CLOSING_HEADER = '**triage-fixer: закриття**';
 const BRANCH_RE = /^(claude|agy)\/issue-([1-9][0-9]{0,8})-(decision(?:-(?:[2-9]|[1-9][0-9]))?|(?:spec|[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*){1,3})(?:-[23])?)$/;
 const SPEC_RE = /^spec(?:-[23])?$/;
 const DECISION_RE = /^decision(?:-(?:[2-9]|[1-9][0-9]))?$/;
+// The weekly pack of decisions (docs/agent/triage-fixer.md, section 10в): Claude's only, named by its date, no issue.
+const PACK_RE = /^claude\/decisions-([0-9]{4}-[0-9]{2}-[0-9]{2})$/;
 const FORBIDDEN_FIRST_WORD_RE = /^(?:spec|decision)-/;
 
-/** An agent branch: whose, for which issue, and what kind of PR — by the whole part after `issue-<N>-`. */
-export function agentBranch(ref: string): { agent: AgentId; issue: number; kind: PrKind } | null {
+const isCalendarDate = (day: string): boolean => {
+  const t = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === day;
+};
+
+/**
+ * An agent branch: whose, for which issue (null for a weekly pack), what kind of PR — by the whole part
+ * after `issue-<N>-` — and the line its PR's body must start with.
+ */
+export function agentBranch(ref: string): { agent: AgentId; issue: number | null; kind: PrKind; firstLine: string } | null {
+  const pack = PACK_RE.exec(ref);
+  if (pack !== null) {
+    return isCalendarDate(pack[1])
+      ? { agent: 'claude', issue: null, kind: 'decision', firstLine: `triage-fixer: тижневі рішення ${pack[1]}` }
+      : null;
+  }
   const m = BRANCH_RE.exec(ref);
   if (m === null) return null;
   const rest = m[3];
   const kind: PrKind = SPEC_RE.test(rest) ? 'spec' : DECISION_RE.test(rest) ? 'decision' : 'pr';
   // A fix slug may not start with `spec` or `decision`: `spec-foo` is no agent branch at all.
   if (kind === 'pr' && FORBIDDEN_FIRST_WORD_RE.test(rest)) return null;
-  return { agent: m[1] as AgentId, issue: Number(m[2]), kind };
+  return { agent: m[1] as AgentId, issue: Number(m[2]), kind, firstLine: `triage-fixer: PR агента для issue #${m[2]}` };
 }
 
 export interface RawPull {
@@ -62,14 +78,14 @@ const same = (a: string | undefined, b: string): boolean => a !== undefined && a
 
 /**
  * A pull that is an agent PR as far as the pull object can tell: an agent branch in this repository,
- * the agent's first body line naming the branch's issue, and the author that agent writes as. For
+ * the agent's first body line naming the branch's issue or the pack's date, and the author that agent writes as. For
  * Claude the author is the owner, so the app marker still has to be read from `issues/<n>`
  * (`needsRecordCheck`); AGY's bot login cannot be taken by a person.
  */
 export function classifyPull(pr: RawPull, repo: string): { agent: AgentId; kind: PrKind; needsRecordCheck: boolean } | null {
   const branch = agentBranch(pr.head.ref);
   if (branch === null || !same(pr.head.repo?.full_name, repo)) return null;
-  if (firstLine(pr.body) !== `triage-fixer: PR агента для issue #${branch.issue}`) return null;
+  if (firstLine(pr.body) !== branch.firstLine) return null;
   const owner = repo.split('/')[0];
   if (branch.agent === 'agy') return pr.user?.login === AGY_LOGIN ? { agent: 'agy', kind: branch.kind, needsRecordCheck: false } : null;
   return same(pr.user?.login, owner) ? { agent: 'claude', kind: branch.kind, needsRecordCheck: true } : null;
