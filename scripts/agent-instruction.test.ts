@@ -1348,11 +1348,16 @@ function packWorld() {
 test('the live-beer query of the pack takes only actionable unowned rows on fresh taps, more pubs first', () => {
   const sql = /"(WITH latest AS \([^"]+ORDER BY COUNT\(\*\) DESC, b\.id)"/.exec(packSection)![1];
   const w = packWorld();
-  const ids = ['one', 'two', 'owned', 'refused', 'silent', 'gone', 'dead'].map((name) => {
-    const id = w.add(name, name === 'owned' ? 831 : null, name === 'refused' ? 'not_on_untappd' : 'parser_bug');
-    if (name !== 'dead') upsertMatch(w.db, 'B', name, id, 1);
+  const beers: [string, number | null, string][] = [
+    ['one', null, 'parser_bug'], ['two', null, 'parser_bug'], ['owned', 831, 'parser_bug'],
+    ['refused', null, 'not_on_untappd'], ['silent', null, 'parser_bug'], ['gone', null, 'parser_bug'],
+  ];
+  const ids = beers.map(([name, issue, reviewClass]) => {
+    const id = w.add(name, issue, reviewClass);
+    upsertMatch(w.db, 'B', name, id, 1);
     return id;
   });
+  w.add('dead', null, 'parser_bug');
   w.pour('A', 2, ['gone']);
   w.pour('A', 1, ['one', 'two', 'two', 'owned', 'refused']);
   w.pour('C', 1, ['two']);
@@ -1533,6 +1538,7 @@ test('the files of an open decision PR name their issues and rows', () => {
 });
 
 test.each([
+  'а коли пакетів ще не було — у змердженому PR спеки #1185: без нього кожен прогін витрачав би бюджет',
   'сесія AGY цього розділу не виконує, а лише зважає на пакет у «Звірці рішень»',
   'Сумнів — це «ні», ніколи не пін',
   'і жоден PR пакета, у будь-якому стані, цього issue не називає |',
