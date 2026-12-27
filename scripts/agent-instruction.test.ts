@@ -1434,16 +1434,16 @@ test.each([['0', 0, 'check: ok'], ['831', 1, 'check: issue']])('the check script
 
 // Source 2: the last state comment of either agent decides; a stop of another kind is no source.
 const packStopJq = /jq -cs '(add \/\/ \[\] \| \[\.\[\] \| select\(\(\.user\.login[^']+)'/.exec(packSection)![1];
-const agy = { user: { login: 'wbb-triage-fixer[bot]' }, author_association: 'NONE', performed_via_github_app: { slug: 'wbb-triage-fixer' } };
+const agyRecord = { user: { login: 'wbb-triage-fixer[bot]' }, author_association: 'NONE', performed_via_github_app: { slug: 'wbb-triage-fixer' } };
 const state = (day: number, who: object, body: string) => ({ ...who, created_at: `2026-12-${day}T00:00:00Z`, html_url: `u${day}`, body });
 const noDefect = '**triage-fixer: зупинка**\n\nЧому зупинка: дефекту в коді не знайдено.';
 
 test.each([
   ['a stop without a defect', [state(10, own, noDefect)], ['u10']],
-  ['the same stop of the other agent, in its own words', [state(10, agy, '**triage-fixer: зупинка**\r\n\r\nдефекту в поточному коді не лишилося')], ['u10']],
-  ['a distribution', [state(10, agy, '**triage-fixer: запропонований розподіл**\nx')], ['u10']],
+  ['the same stop of the other agent, in its own words', [state(10, agyRecord, '**triage-fixer: зупинка**\r\n\r\nдефекту в поточному коді не лишилося')], ['u10']],
+  ['a distribution', [state(10, agyRecord, '**triage-fixer: запропонований розподіл**\nx')], ['u10']],
   ['a later stop of another kind', [state(10, own, noDefect), state(11, own, '**triage-fixer: зупинка**\n\nЧому зупинка: ліміт раундів')], []],
-  ['a later closing', [state(10, own, noDefect), state(11, agy, '**triage-fixer: закриття**')], []],
+  ['a later closing', [state(10, own, noDefect), state(11, agyRecord, '**triage-fixer: закриття**')], []],
   ['a comment of the owner after it', [state(10, own, noDefect), state(11, { ...own, performed_via_github_app: null }, noDefect)], ['u10']],
   ['no comments', [], []],
 ])('the source of stopped rows on %s', (_name, comments, urls) => {
