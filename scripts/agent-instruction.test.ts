@@ -1530,6 +1530,13 @@ test('the scan for older files of the same rows names only the files that hold o
     .toEqual([[0, 'decisions/x.json\n', ''], [0, 'decisions/x.json\n', ''], [0, '', ''], [0, '', '']]);
 });
 
+test('an older file of the same row loses that row only: the others keep their standing consent', () => {
+  const filter = /'(\.rows \|= map[^']+)'/.exec(packSection)![1];
+  const file = { kind: 'release', id: '2026-12-21-release-0', from: 0, rows: [{ beerId: 7, to: 'keep' }, { beerId: 8, to: 'keep' }] };
+  const r = spawnSync('jq', ['-c', '--argjson', 'ids', '[7]', filter], { input: JSON.stringify(file), encoding: 'utf8' });
+  expect([r.status, JSON.parse(r.stdout)]).toEqual([0, { kind: 'release', id: '2026-12-21-release-0', from: 0, rows: [{ beerId: 8, to: 'keep' }] }]);
+});
+
 test('the files of an open decision PR name their issues and rows', () => {
   const filter = /jq -c '(\{id, issues:[^']+)'/.exec(packSection)![1];
   const files = [{ kind: 'pin', id: 'a', issue: 203, beer: { id: 1 } }, { kind: 'pin', id: 'b', beer: { id: 2 } }, { kind: 'release', id: 'c', from: 0, rows: [{ beerId: 3 }] }, { kind: 'remap', id: 'd', from: 511, to: 9, rows: [{ beerId: 4 }] }];
