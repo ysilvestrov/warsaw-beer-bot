@@ -1009,6 +1009,7 @@ test.each([
   ['another account', { user: { login: 'someone' } }, ''],
   ['a pull request', { pull_request: { url: 'x' } }, ''],
   ['a body that quotes the line after other text', { body: 'див. triage-fixer: створено з #511' }, ''],
+  ['a child of a weekly pack, from rows without an issue', { body: 'triage-fixer: створено з #0\n\nМеханізм' }, '0\n'],
   ['a parent number with a leading zero', { body: 'triage-fixer: створено з #0511' }, ''],
   ['no body', { body: null }, ''],
 ])('the child-issue filter on %s prints %j', (_name, change, out) => {
@@ -1285,11 +1286,11 @@ test('the project rules carry the document line and the exception for the cloud 
 // builds a file is a query or a jq filter in the instruction; each is run here as written.
 const packSection = instruction.split('\n## 10в. ')[1].split('\n## ')[0];
 const jq = (args: string[], input: unknown) => {
-  const r = spawnSync('jq', args, { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8' });
+  const r = spawnSync('jq', args, { input: JSON.stringify(input), encoding: 'utf8' });
   expect([r.status, r.stderr]).toEqual([0, '']);
   return r.stdout.split('\n').filter((line) => line !== '').map((line) => JSON.parse(line) as unknown);
 };
-const packBranchPattern = /\(\*\*гілка пакета\*\*\)/.test(instruction) ? /`(\^claude\/decisions-[^`]+\$)`/.exec(instruction)![1] : '';
+const packBranchPattern = /`(\^claude\/decisions-[^`]+\$)` \(\*\*гілка пакета\*\*\)/.exec(instruction)![1];
 
 test.each([
   ['claude/decisions-2026-12-28', true],
@@ -1538,6 +1539,7 @@ test('the files of an open decision PR name their issues and rows', () => {
 });
 
 test.each([
+  'жодної команди з `issues/0` не запускаєш',
   'а коли пакетів ще не було — у змердженому PR спеки #1185: без нього кожен прогін витрачав би бюджет',
   'сесія AGY цього розділу не виконує, а лише зважає на пакет у «Звірці рішень»',
   'Сумнів — це «ні», ніколи не пін',
