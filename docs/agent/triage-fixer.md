@@ -489,7 +489,7 @@ PR пакета (Терміни) — так само у два кроки, од�
 . /tmp/wbb-agent/env.sh && gh api --paginate "repos/ysilvestrov/warsaw-beer-bot/pulls?state=all&per_page=100" \
   | jq '.[] | select(.head.repo.full_name == "ysilvestrov/warsaw-beer-bot" and (.head.ref | test("^claude/decisions-[0-9]{4}-[0-9]{2}-[0-9]{2}$"))) | {number, state, merged_at, created_at, ref: .head.ref, sha: .head.sha}'
 gh api repos/ysilvestrov/warsaw-beer-bot/issues/<PR> \
-  | jq --arg first "triage-fixer: тижневі рішення <дата>" 'select(.user.login == "ysilvestrov" and .author_association == "OWNER" and .performed_via_github_app.slug == "claude" and ((.body // "") | split("\n")[0] | rtrimstr("\r")) == $first) | .number'
+  | jq --arg first "triage-fixer: тижневі рішення <дата>" 'select(.user.login == "ysilvestrov" and .author_association == "OWNER" and .performed_via_github_app.slug == "claude" and ((.body // "") | split("\n")[0] // "" | rtrimstr("\r")) == $first) | .number'
 . /tmp/wbb-agent/env.sh && cd /home/user/warsaw-beer-bot && git ls-remote origin 'refs/heads/claude/decisions-*'
 ```
 
@@ -2745,7 +2745,7 @@ PR пакета — теж згода мерджем, тож усе, що роз
    `agent:needs-human`; для кожного — останній коментар стану будь-кого з двох агентів:
 
    ```bash
-   gh api --paginate "repos/ysilvestrov/warsaw-beer-bot/issues/<N>/comments?per_page=100" | jq -cs 'add // [] | [.[] | select((.user.login == "ysilvestrov" and .author_association == "OWNER" and .performed_via_github_app.slug == "claude") or (.user.login == "wbb-triage-fixer[bot]" and .performed_via_github_app.slug == "wbb-triage-fixer")) | {at: .created_at, url: .html_url, body: (.body // "")} | .head = (.body | split("\n")[0] | rtrimstr("\r")) | select(.head == ("**triage-fixer: зупинка**", "**triage-fixer: запропонований розподіл**", "**triage-fixer: закриття**"))] | sort_by(.at) | last | select(. != null and (.head == "**triage-fixer: запропонований розподіл**" or (.head == "**triage-fixer: зупинка**" and (.body | test("дефекту в (поточному )?коді"))))) | {at, url, body}'
+   gh api --paginate "repos/ysilvestrov/warsaw-beer-bot/issues/<N>/comments?per_page=100" | jq -cs 'add // [] | [.[] | select((.user.login == "ysilvestrov" and .author_association == "OWNER" and .performed_via_github_app.slug == "claude") or (.user.login == "wbb-triage-fixer[bot]" and .performed_via_github_app.slug == "wbb-triage-fixer")) | {at: .created_at, url: .html_url, body: (.body // "")} | .head = (.body | split("\n")[0] // "" | rtrimstr("\r")) | select(.head == ("**triage-fixer: зупинка**", "**triage-fixer: запропонований розподіл**", "**triage-fixer: закриття**"))] | sort_by(.at) | last | select(. != null and (.head == "**triage-fixer: запропонований розподіл**" or (.head == "**triage-fixer: зупинка**" and (.body | test("дефекту в (поточному )?коді"))))) | {at, url, body}'
    ```
 
    Порожньо — issue не джерело. Зупинка дає всі рядки, які вона діагностує; розподіл — лише рядки груп
@@ -2843,6 +2843,10 @@ PR пакета — теж згода мерджем, тож усе, що роз
 
    Один рядок — одна вказівка; для того самого `beer_id` діє остання.
 
+   Гілка — «Продовження наявної гілки» розділу 5, з `git fetch origin '+refs/heads/<гілка>:refs/remotes/origin/<гілка>'`
+   замість шаблону за номером issue і з worktree `/home/user/wt-pack`; другу команду перевірки «один файл на рядок»
+   запускаєш для кожного `<from>`.
+
    | Вказівка | Що робиш |
    |---|---|
    | `ні <id>` | відповідь рядка стає «ні» |
@@ -2879,7 +2883,7 @@ PR пакета — теж згода мерджем, тож усе, що роз
    | `closeout` | Що робиш |
    |---|---|
    | остаточний код 1 чи 11 | рядка у звіт не пишеш: спробує наступний прогін |
-   | `ready: true`, `rows: []` | розділ 11, «Закрити порожнє issue» — і тоді, коли issue веде інший агент або на ньому `agent:needs-human`: рядки з нього прибрав цей пакет |
+   | `ready: true`, `rows: []` | розділ 11, «Закрити порожнє issue» — і тоді, коли issue веде інший агент або на ньому `agent:needs-human`: рядки з нього прибрав цей пакет. Закрити заважає (а), (в) чи (г) — зняти `agent:needs-human`, якщо він є: рядків немає, і issue закриє пункт 4 за тим самим правилом; заважає (б) — нічого |
    | `ready: true`, `rows` непорожній, виконано всі умови закриття розділу 10а, крок 7 | «Закрити» того самого кроку |
    | інше, на issue є `agent:needs-human`, і жодне рішення цього issue не скінчилося зупинкою | останній коментар стану (запит джерела 2, але без відбору за текстом зупинки): якщо **жоден** `beerId`, який він називає, за свіжим зліпком уже не рядок цього issue — зняти `agent:needs-human`; хоч один лишився — нічого |
    | будь-що інше | нічого |
