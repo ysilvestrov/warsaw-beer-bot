@@ -13,7 +13,7 @@ import { STALE_VERDICT_FILE_MS } from '../src/jobs/adjudicate-apply';
 import { isAllowedAgentBranch } from './agent-mcp/core';
 import { DECISION_ID_RE, parseDecisionFile } from '../src/domain/decision-file';
 import { agentBranch } from '../src/domain/agent-activity';
-import { recordEnrichFailure } from '../src/storage/enrich_failures';
+import { hasCurrentRescueProof, isRescueInFlight, recordEnrichFailure } from '../src/storage/enrich_failures';
 import { check as checkRemap } from './decisions/check-remap';
 
 // docs/agent/triage-fixer.md is the whole of what the cloud agent knows: it quotes exit codes,
@@ -1369,6 +1369,27 @@ test('the live-beer query of the pack takes only actionable unowned rows on fres
     { beerId: ids[1], brewery: 'B', name: 'two', abv: 5, reviewClass: 'parser_bug', pubs: 2, where: 'A, C' },
     { beerId: ids[0], brewery: 'B', name: 'one', abv: 5, reviewClass: 'parser_bug', pubs: 1, where: 'A' },
   ]);
+});
+
+// A row the deployed code already finds waits for the bot, whatever an older stop said about it. The query
+// is the two readings of the proof the bot itself uses: current, and in flight after the unlock.
+test.each([
+  ['a current proof', '', [true, false], 1, 0],
+  ['an unlocked row whose free lookup is not spent', ", unlocked_at = '2026-12-21T00:00:00Z'", [false, true], 1, 1],
+  ['a proof beaten by a newer negative probe', ", unrescued_at = '2026-12-22T00:00:00Z', unrescued_issue = 831", [false, false], 0, 0],
+  ['a proof for another strength', ', rescued_abv = 7', [false, false], 0, 0],
+  ['a proof under another issue', ', rescued_issue = 830', [false, false], 0, 0],
+])('the rescue-proof exclusion on %s', (_name, change, bot, count, rearm) => {
+  const sql = /"(SELECT ef\.beer_id FROM enrich_failures ef [^"]+rescued_issue[^"]+)"/.exec(packSection)![1];
+  const w = packWorld();
+  const [id, plain] = [w.add('proven', 831), w.add('plain', 831)];
+  w.db.exec(`UPDATE beers SET untappd_lookup_count = 0, untappd_lookup_at = NULL, rearm_count = ${rearm} WHERE id = ${id}`);
+  w.db.exec(`UPDATE enrich_failures SET rescued_issue = 831, rescued_at = '2026-12-20T00:00:00Z', rescued_probed_at = '2026-12-20T00:00:00Z', rescued_bid = 5,
+    rescued_brewery = 'B', rescued_name = 'proven', rescued_abv = 5, rescued_lookup_count = 0, rescued_lookup_at = NULL, rescued_rearm_count = 0${change} WHERE beer_id = ${id}`);
+  const rows = w.db.prepare(sql.replace('<ids>', `${id}, ${plain}`)).pluck().all();
+  const readings = [hasCurrentRescueProof(w.db, id, 831), isRescueInFlight(w.db, id, 831)];
+  w.db.close();
+  expect([readings, rows]).toEqual([bot, [id].slice(0, count)]);
 });
 
 const releaseSql = /"(WITH a\(id, answer\)[^"]+)" > \/tmp\/wbb-agent\/decision-new\/<дата>-release-<from>\.json/.exec(packSection)![1];

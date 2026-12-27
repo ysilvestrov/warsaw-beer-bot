@@ -2729,7 +2729,13 @@ PR пакета — теж згода мерджем, тож усе, що роз
      ```
    - з issue, для якого є відкритий PR свого чи іншого агента або гілка будь-кого з них, чий PR ще відкритий
      чи якої PR не було (крім проігнорованих), або мітка `agent:spec-review` чи `agent:decision-review`;
-   - з відповіддю `лишити`, молодшою за строк відмови (нижче), — ще до проби.
+   - з відповіддю `лишити`, молодшою за строк відмови (нижче), — ще до проби;
+   - з чинним доказом порятунку: код `main` це пиво вже знаходить, і замок зніме бот. Перед діагнозом і пробою
+     для всіх рядків з issue разом; надрукований `beer_id` у пакет не йде, навіть коли старий діагноз дійсний:
+
+     ```bash
+     sqlite3 -readonly /tmp/wbb-agent/snapshot.db "SELECT ef.beer_id FROM enrich_failures ef JOIN beers b ON b.id = ef.beer_id WHERE ef.beer_id IN (<ids>) AND ef.rescued_issue = ef.issue_number AND ef.rescued_bid > 0 AND ef.rescued_at IS NOT NULL AND ef.unrescued_at IS NULL AND b.untappd_id IS NULL AND b.brewery IS ef.rescued_brewery AND b.name IS ef.rescued_name AND b.abv IS ef.rescued_abv AND ((ef.unlocked_at IS NULL AND b.untappd_lookup_count = ef.rescued_lookup_count AND b.untappd_lookup_at IS ef.rescued_lookup_at AND b.rearm_count = ef.rescued_rearm_count) OR (ef.unlocked_at IS NOT NULL AND b.untappd_lookup_count = 0 AND b.rearm_count = ef.rescued_rearm_count + (ef.rescued_at <= ef.unlocked_at)))"
+     ```
 
    *Відхилене раніше.* Для кожного PR пакета в будь-якому стані і для issue рядка, якщо воно є (спершу
    `: > /tmp/wbb-agent/rejected-pack.jsonl`):
