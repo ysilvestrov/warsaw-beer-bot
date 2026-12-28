@@ -169,6 +169,9 @@ const ALIAS_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['x mark', 'united dutch breweries'],
   // #1097: Kapittel brand -> Leroy Breweries (Kapittel Herfstbock, bid 6399527, 7.8%).
   ['kapittel', 'leroy breweries'],
+  // #1206: shop drops the possessive — Tennent Caledonian Brewery / Tennent's IPA (29561) ->
+  // Tennent's Caledonian Brewery India Pale Ale (bid 1505908, 6.2% = 6.2%).
+  ['tennent caledonian', 'tennent s caledonian'],
 ];
 
 // normForm -> directly-paired forms. Built once at module load.

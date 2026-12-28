@@ -553,3 +553,15 @@ describe('Kapittel <-> Leroy Breweries brand alias (#1097)', () => {
     expect(normalizeBrewery('Leroy Breweries')).toBe('leroy breweries');
   });
 });
+
+describe("Tennent Caledonian <-> Tennent's Caledonian possessive alias (#1206)", () => {
+  test('resolves tennent caledonian <-> tennent s caledonian symmetrically and 1:1', () => {
+    expect(aliasNeighbors('tennent caledonian')).toEqual(['tennent s caledonian']);
+    expect(aliasNeighbors('tennent s caledonian')).toEqual(['tennent caledonian']);
+  });
+
+  test('normalizes raw labels to alias keys (#1206)', () => {
+    expect(normalizeBrewery('Tennent Caledonian Brewery')).toBe('tennent caledonian');
+    expect(normalizeBrewery("Tennent's Caledonian Brewery")).toBe('tennent s caledonian');
+  });
+});
