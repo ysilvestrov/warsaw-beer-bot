@@ -1501,10 +1501,10 @@ export async function lookupBeer(
 
       // #1128: alias_alt carries bare style words, brands and numbers, so a match
       // through it alone (no result of this bid matched by primary name) needs a
-      // multi-token name and two known compatible ABVs on every result of the bid.
+      // multi-token name and two known compatible ABVs (input and every result of the bid, all > 0).
       if (!exactCandidates.some(primaryNameMatches)) {
         if (nameTokens.length < 2) return null;
-        if (abv == null || !Number.isFinite(abv)) return null;
+        if (abv == null || !Number.isFinite(abv) || abv <= 0) return null;
         const sameBid = results.filter((result) => result.bid === candidate.bid);
         if (!sameBid.every((result) =>
           result.abv != null &&
