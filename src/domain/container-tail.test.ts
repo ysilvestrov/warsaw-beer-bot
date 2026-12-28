@@ -1,6 +1,7 @@
 import { containerTail, normalizeName, resolveContainerTwins, stripContainerTail } from './normalize';
 import { digitIdentity, readNameDigits } from './digit-identity';
 import { matchBeer } from './matcher';
+import { nameIdentity } from './name-identity';
 import { lookupBeer } from './untappd-lookup';
 import type { BeerSearch, SearchResult } from '../sources/untappd/search';
 
@@ -74,6 +75,13 @@ describe('containerTail', () => {
   });
 });
 
+test.each([
+  ['Porter 500ml', 'Porter'],
+  ['1664 - 500 ml can', '1664'],
+])('the unfiltered identity of %s is that of %s', (name, clean) => {
+  expect(nameIdentity(name, 'birbant')).toEqual(nameIdentity(clean, 'birbant'));
+});
+
 describe('lookupBeer with a container tail', () => {
   test.each([
     ['Nepo Brewing', 'Origo - 500 ml can', 'Origo'],
@@ -83,6 +91,7 @@ describe('lookupBeer with a container tail', () => {
     ['Birbant', 'Porter 500ml', 'Porter'],
     ['Birbant', 'Pils - keg 30l', 'Pils'],
     ['Kronenbourg', '1664 - 500 ml can', '1664'],
+    ['Birbant', 'Birbant - 500 ml can', 'Birbant'],
   ])('%s / %s → %s', async (brewery, name, untappdName) => {
     expect(await lookupBid(name, [result(7, untappdName, brewery)], brewery)).toBe(7);
   });
@@ -137,6 +146,19 @@ describe('Untappd entries that differ only by the container', () => {
     expect(await lookupBid(name, [found[1], found[0]])).toBe(id);
     expect(matchId(name, [small, large])).toBe(id);
     expect(matchId(name, [{ ...small, id: 20 }, { ...large, id: 10 }])).toBe({ 1: 20, 2: 10 }[id]);
+  });
+
+  test('a zero-hit retry still knows the volume of the original name', async () => {
+    const found = [result(2, large.name), result(1, small.name)];
+    const { search, queries } = recording((q) => (q === 'Goat Patch Bolke Lager' ? found : []));
+    const out = await lookupBeer({ brewery: BREWERY, name: 'Bolke Lager CAN - 330 ml', search });
+    expect(queries).toEqual(['Goat Patch Bolke Lager CAN', 'Goat Patch Bolke Lager']);
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 1 } });
+  });
+
+  test('a misspelled name still takes the entry of its own volume', () => {
+    expect(matchId('Bolke Lagger - 750 ml bottle', [small, large])).toBe(2);
+    expect(matchId('Bolke Lagger - 750 ml bottle', [{ ...large, id: 1 }, { ...small, id: 2 }])).toBe(1);
   });
 
   test('a third volume is neither of the two', async () => {
