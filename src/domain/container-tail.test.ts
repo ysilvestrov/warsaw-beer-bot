@@ -1,0 +1,156 @@
+import { containerTail, normalizeName, resolveContainerTwins, stripContainerTail } from './normalize';
+import { digitIdentity, readNameDigits } from './digit-identity';
+import { matchBeer } from './matcher';
+import { lookupBeer } from './untappd-lookup';
+import type { BeerSearch, SearchResult } from '../sources/untappd/search';
+
+// #1164/#1172: a shop writes the container into the beer's name (`Origo - 500 ml can`).
+
+const BREWERY = 'Goat Patch Brewing';
+
+function result(bid: number, beer_name: string, brewery_name = BREWERY, abv: number | null = null): SearchResult {
+  return { bid, beer_name, brewery_name, style: 'Other', abv, global_rating: 3.5 };
+}
+
+function recording(answer: (query: string) => SearchResult[]): { search: BeerSearch; queries: string[] } {
+  const queries: string[] = [];
+  return {
+    queries,
+    search: {
+      search: async (query) => {
+        queries.push(query);
+        return answer(query);
+      },
+    },
+  };
+}
+
+async function lookupBid(name: string, candidates: SearchResult[], brewery = BREWERY, abv: number | null = null) {
+  const out = await lookupBeer({ brewery, name, abv, search: recording(() => candidates).search });
+  return out.kind === 'matched' ? out.result.bid : out.kind;
+}
+
+function matchId(name: string, rows: { id: number; name: string; abv?: number }[]): number | null {
+  return matchBeer({ brewery: BREWERY, name }, rows.map((r) => ({ brewery: BREWERY, abv: null, ...r })))?.id ?? null;
+}
+
+describe('containerTail', () => {
+  test.each([
+    ['Origo - 500 ml can', 'Origo', 500],
+    ['Origo can 500 ml', 'Origo', 500],
+    ['Oak Porter - 500ml Bottle', 'Oak Porter', 500],
+    ['Hazy 0,5l', 'Hazy', 500],
+    ['Hazy 0.5 L', 'Hazy', 500],
+    ['Hazy 33 cl', 'Hazy', 330],
+    ['Biting the Wood - keg 30l', 'Biting the Wood', 30000],
+    ['Senor Lucas 2026 - 500 ml can', 'Senor Lucas 2026', 500],
+    ['1664 - 500 ml can', '1664', 500],
+    ['F.D.W. - 500 ml can', 'F.D.W.', 500],
+  ])('%s → %s', (name, base, ml) => {
+    expect(containerTail(name)).toEqual({ base, ml });
+    expect(stripContainerTail(name)).toBe(base);
+  });
+
+  test.each([
+    '330ml Do Nieba',
+    'Flanders Red Ale (750 Ml Bottle)',
+    'Mosaic Lager CAN',
+    '500 ml can',
+    '- 500 ml can',
+    'Origo 4x500 ml can',
+    'Origo 500',
+    '',
+  ])('leaves %j as it is', (name) => {
+    expect(containerTail(name)).toBeNull();
+    expect(stripContainerTail(name)).toBe(name);
+  });
+
+  test('the matching key and the digits ignore the tail', () => {
+    expect(normalizeName('Origo - 500 ml can')).toBe('origo');
+    expect(readNameDigits('Origo - 500 ml can').numbers).toEqual([]);
+    const card = readNameDigits('Juicy Trap #19 - 500 ml can');
+    expect(digitIdentity(card, readNameDigits('Juicy Trap #19'))).toBe('same');
+    expect(digitIdentity(card, readNameDigits('Juicy Trap #20'))).toBe('different');
+  });
+});
+
+describe('lookupBeer with a container tail', () => {
+  test.each([
+    ['Nepo Brewing', 'Origo - 500 ml can', 'Origo'],
+    ['Moon Lark', 'Moloch - 500 ml can', 'HRR: Moloch'],
+    ['Birbant', 'F.D.W. - 500 ml can', 'F.D.W.'],
+    ['Pinta', 'Senor Lucas 2026 - 500 ml can', 'Señor Lucas'],
+    ['Birbant', 'Porter 500ml', 'Porter'],
+    ['Birbant', 'Pils - keg 30l', 'Pils'],
+    ['Kronenbourg', '1664 - 500 ml can', '1664'],
+  ])('%s / %s → %s', async (brewery, name, untappdName) => {
+    expect(await lookupBid(name, [result(7, untappdName, brewery)], brewery)).toBe(7);
+  });
+
+  test.each([
+    ['Juicy Trap #19 - 500 ml can', 'Juicy Trap #20'],
+    ['Juicy Trap 500 - 500 ml can', 'Juicy Trap 330'],
+    ['Porter - 500 ml can', 'Pils'],
+  ])('%s is not %s', async (name, untappdName) => {
+    expect(await lookupBid(name, [result(7, untappdName)])).toBe('not_found');
+  });
+
+  test('#1172: the first query already goes without the tail', async () => {
+    const { search, queries } = recording((q) => (q === 'Lwówek Jankes' ? [result(9, 'Jankes', 'Browar Lwówek')] : []));
+    const out = await lookupBeer({ brewery: 'Lwówek', name: 'Jankes - 500 ml bottle', search });
+    expect(queries).toEqual(['Lwówek Jankes']);
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 9 } });
+  });
+});
+
+describe('Untappd entries that differ only by the container', () => {
+  const plain = { id: 1, name: 'Oak Porter', abv: 9 };
+  const bottle = { id: 2, name: 'Oak Porter - 500ml Bottle', abv: 10.9 };
+
+  test.each(['Oak Porter', 'Oak Porter - 500 ml bottle'])('%s takes the plain entry in either order', async (name) => {
+    const found = [result(1, plain.name, BREWERY, 9), result(2, bottle.name, BREWERY, 10.9)];
+    expect(await lookupBid(name, found)).toBe(1);
+    expect(await lookupBid(name, [found[1], found[0]])).toBe(1);
+    expect(matchId(name, [plain, bottle])).toBe(1);
+    expect(matchId(name, [{ ...plain, id: 2 }, { ...bottle, id: 1 }])).toBe(2);
+  });
+
+  test('the plain entry wins even when the bottle has the closer ABV', async () => {
+    const found = [result(2, bottle.name, BREWERY, 10.9), result(1, plain.name, BREWERY, 9)];
+    expect(await lookupBid('Oak Porter', found, BREWERY, 10.9)).toBe(1);
+  });
+
+  test('a tailed entry is taken when there is no plain one', async () => {
+    expect(await lookupBid('Oak Porter', [result(2, bottle.name)])).toBe(2);
+    expect(matchId('Oak Porter', [bottle])).toBe(2);
+  });
+
+  const small = { id: 1, name: 'Bolke Lager - 330 Ml' };
+  const large = { id: 2, name: 'Bolke Lager - 750 Ml' };
+
+  test.each([
+    ['Bolke Lager - 0,33l', 1],
+    ['Bolke Lager - 750 ml bottle', 2],
+  ])('%s takes the entry of its own volume in either order', async (name, id) => {
+    const found = [result(1, small.name), result(2, large.name)];
+    expect(await lookupBid(name, found)).toBe(id);
+    expect(await lookupBid(name, [found[1], found[0]])).toBe(id);
+    expect(matchId(name, [small, large])).toBe(id);
+    expect(matchId(name, [{ ...small, id: 20 }, { ...large, id: 10 }])).toBe({ 1: 20, 2: 10 }[id]);
+  });
+
+  test('a third volume is neither of the two', async () => {
+    expect(await lookupBid('Bolke Lager - 500 ml can', [result(1, small.name), result(2, large.name)])).toBe('not_found');
+    expect(matchId('Bolke Lager - 500 ml can', [small, large])).toBeNull();
+  });
+
+  test('only the same brewery and the same rest of the name make twins', () => {
+    const rows = [
+      { name: 'Oak Porter - 500 ml can', brewery: 'Goat Patch Brewing' },
+      { name: 'Oak Porter', brewery: 'Other Side Brewing' },
+      { name: 'Oak Porter 2024', brewery: 'Goat Patch Brewing' },
+    ];
+    expect(resolveContainerTwins(rows, 500, (r) => r.name, (r) => r.brewery)).toEqual(rows);
+    expect(resolveContainerTwins([], 500, () => '', () => '')).toEqual([]);
+  });
+});

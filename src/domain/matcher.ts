@@ -1,5 +1,5 @@
 import { Searcher, fuzzy } from 'fast-fuzzy';
-import { normalizeName, normalizeBrewery, baseNormalize, BREWERY_COLLAB_SEP, COLLAB_SEP, NAME_COLLAB_SEP, BREWERY_NOISE, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR, HASH_MARKER_BEFORE } from './normalize';
+import { normalizeName, normalizeBrewery, baseNormalize, containerTail, resolveContainerTwins, BREWERY_COLLAB_SEP, COLLAB_SEP, NAME_COLLAB_SEP, BREWERY_NOISE, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR, HASH_MARKER_BEFORE } from './normalize';
 import { aliasNeighbors, aliasKeys } from './brewery-aliases';
 import { czechGradesContradict, digitIdentity, readNameDigits, type DigitIdentityContext } from './digit-identity';
 import { styleNameIdentity, stripBreweryFromName } from './style-identity';
@@ -424,7 +424,10 @@ export function matchPrepared(
     }
   }
 
+  // #1164: a row listed plain and with a container tail, or with several volumes, must not tie on the shared key.
+  const inputMl = containerTail(input.name)?.ml ?? null;
   if (exacts.length) {
+    exacts = resolveContainerTwins(exacts, inputMl, (c) => c.name, (c) => c.brewery);
     // #636: the normalized key carries no digits, so an exact hit may be another number or vintage of
     // the same series (`Juicy Trap #19` / `#20`). A row whose digits are `different` is never this beer.
     // exacts is id DESC, so each group below keeps "most recent first".
@@ -507,7 +510,12 @@ export function matchPrepared(
   // Complete the veto pass before requiring positive evidence, even if the rejected
   // result comes after the shortest-key sibling in fuzzy score order.
   const graded = gradeVetoed ? eligible.filter((result) => confirmsGrade(result.item)) : eligible;
-  const results = graded.filter((result) => confirmsStyleIfVetoed(result.item));
+  const results = resolveContainerTwins(
+    graded.filter((result) => confirmsStyleIfVetoed(result.item)),
+    inputMl,
+    (result) => result.item.name,
+    (result) => result.item.brewery,
+  );
   if (!results.length) return null;
   // #636: the fuzzy key has no digits either — rows of one series (same digit-free key) tie at the top score, and
   // the searcher returns them in catalog order. Among THOSE rows, `same`/`year-fallback` beats `number-fallback`;

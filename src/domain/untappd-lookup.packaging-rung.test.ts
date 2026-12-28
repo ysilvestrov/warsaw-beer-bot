@@ -122,18 +122,18 @@ describe('#862 packaging-only rung before the full #353 cut', () => {
 
     const out = await lookupBeer({ brewery: 'Basqueland', name: 'Pie Eating Contest - keg K 20l', search });
 
-    expect(queries).toEqual(['Basqueland Pie Eating Contest keg 20l', 'Basqueland Pie Eating Contest']);
+    expect(queries).toEqual(['Basqueland Pie Eating Contest keg', 'Basqueland Pie Eating Contest']);
     expect(out.kind).toBe('matched');
     assert(out.kind === 'matched');
     expect(out.result.bid).toBe(5599633);
   });
 
-  test('rung A equal to rung B is skipped: Mind Haze 473ml asks the same queries as before', async () => {
+  test('rung A equal to rung B is skipped: Mind Haze CAN asks two queries, not three', async () => {
     const { search, queries } = recordingSearch({});
 
-    const out = await lookupBeer({ brewery: 'Firestone Walker', name: 'Mind Haze 473ml', search });
+    const out = await lookupBeer({ brewery: 'Firestone Walker', name: 'Mind Haze CAN', search });
 
-    expect(queries).toEqual(['Firestone Walker Mind Haze 473ml', 'Firestone Walker Mind Haze']);
+    expect(queries).toEqual(['Firestone Walker Mind Haze CAN', 'Firestone Walker Mind Haze']);
     expect(out.kind).toBe('not_found');
   });
 

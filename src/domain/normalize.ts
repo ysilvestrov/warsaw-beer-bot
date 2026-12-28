@@ -221,6 +221,60 @@ export function stripUnmarkedRomanCalendarYears(raw: string): string {
   });
 }
 
+const CONTAINER_WORD = '(?:cans?|bottles?|keg)';
+const CONTAINER_TAIL = new RegExp(
+  `(?<=[\\p{L}\\p{N}\\p{P}])(?:\\s*[-–—,:]\\s*|\\s+)(?:${CONTAINER_WORD}\\s+)?(\\d+(?:[.,]\\d+)?)\\s*(ml|cl|l)(?:\\s+${CONTAINER_WORD})?\\s*$`,
+  'iu',
+);
+const ML_PER_UNIT: Record<string, number> = { ml: 1, cl: 10, l: 1000 };
+
+// #1164: a shop writes the container into the name (`Origo - 500 ml can`). Read as part of the name, the volume is
+// a hard number like `#7`, and the right beer is refused as another one. Only the very end counts: a leading volume
+// can be the name itself (`330ml Do Nieba`), and a bracketed one marks a separate Untappd entry (`(750 Ml Bottle)`).
+export function containerTail(name: string): { base: string; ml: number } | null {
+  const match = CONTAINER_TAIL.exec(name);
+  if (!match) return null;
+  const base = name.slice(0, match.index).trim();
+  if (!/[\p{L}\p{N}]/u.test(base)) return null;
+  return { base, ml: Math.round(Number(match[1].replace(',', '.')) * ML_PER_UNIT[match[2].toLowerCase()]) };
+}
+
+export function stripContainerTail(name: string): string {
+  return containerTail(name)?.base ?? name;
+}
+
+// Untappd sometimes lists the same name both plain and with a container tail, as separate beers. With the tail
+// ignored they would tie, so the plain entry wins. Without a plain one, entries of several volumes are told apart by
+// the input's own volume: none of them equal → none is this beer.
+export function resolveContainerTwins<T>(
+  rows: readonly T[],
+  inputMl: number | null,
+  nameOf: (row: T) => string,
+  breweryOf: (row: T) => string,
+): T[] {
+  const read = rows.map((row) => {
+    const tail = containerTail(nameOf(row));
+    return {
+      row,
+      ml: tail?.ml ?? null,
+      key: `${normalizeBrewery(breweryOf(row))}|${baseNormalize(tail?.base ?? nameOf(row))}`,
+    };
+  });
+  if (read.every((r) => r.ml === null)) return [...rows];
+  const plain = new Set(read.filter((r) => r.ml === null).map((r) => r.key));
+  const volumes = new Map<string, Set<number>>();
+  for (const { key, ml } of read) {
+    if (ml !== null) volumes.set(key, (volumes.get(key) ?? new Set()).add(ml));
+  }
+  return read
+    .filter(({ key, ml }) => {
+      if (ml === null) return true;
+      if (plain.has(key)) return false;
+      return inputMl === null || volumes.get(key)!.size === 1 || ml === inputMl;
+    })
+    .map(({ row }) => row);
+}
+
 export function normalizeName(s: string): string {
   const tokens = baseNormalize(expandAnniversaryYearAbbrev(preserveDecimalIdentifiers(stripSearchNoise(s))))
     .split(' ')
@@ -341,7 +395,7 @@ function foldToken(tok: string): string {
 // The helper is shared by query and match normalization, so structural noise removed
 // from the search query cannot be reintroduced by downstream name matching.
 export function stripSearchNoise(s: string): string {
-  return s
+  return stripContainerTail(s)
     // Drop a leading "<label> Series:" collection prefix that otherwise ANDs the
     // Algolia query to zero hits (#303). Anchored on the word "series" + a
     // separator, so names without a labelled series ("Time Series IPA") are kept.

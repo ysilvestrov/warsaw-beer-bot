@@ -1,4 +1,4 @@
-import { baseNormalize, normalizeBrewery, normalizeName, stripUnmarkedRomanCalendarYears } from './normalize';
+import { baseNormalize, normalizeBrewery, normalizeName, stripContainerTail, stripUnmarkedRomanCalendarYears } from './normalize';
 import { ABV_TOLERANCE, stripBreweryFromName } from './matcher';
 import { extractGrade } from './czech-grade';
 
@@ -12,7 +12,7 @@ import { extractGrade } from './czech-grade';
  * A name in that state cannot discriminate, and the matcher then decides on some
  * other property — which is how a 0.5% ABV typo picked a different product (#487).
  *
- * The fallback below reads from `baseNormalize(rawName)`, deliberately BYPASSING
+ * The fallback below reads from the raw name (minus its container tail), deliberately BYPASSING
  * `stripSearchNoise` (unlike `normalizeName`, which is `baseNormalize(preserveDecimalIdentifiers
  * (stripSearchNoise(s)))` plus the token filter). Routing the fallback through
  * `stripSearchNoise` too would strip the "0,0%" out of "Żywiec 0,0%" before restoration
@@ -55,7 +55,8 @@ export function nameIdentity(rawName: string, breweryNorm: string): NameIdentity
   if (hasIdentity(filtered, breweryNorm)) {
     return { value: stripBreweryFromName(filtered, breweryNorm), restored: false };
   }
-  const unfiltered = baseNormalize(rawName);
+  // #1164: the container is not identity in either reading; every other token stays.
+  const unfiltered = baseNormalize(stripContainerTail(rawName));
   if (hasIdentity(unfiltered, breweryNorm)) {
     return { value: stripBreweryFromName(unfiltered, breweryNorm), restored: true };
   }

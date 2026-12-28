@@ -8,7 +8,7 @@
 // The rules below are measured, not guessed (spec 2026-09-16-636-digit-identity-design.md, prototype over
 // 1 658 known-different pairs, 55 known-same pairs and 1 494 live tap links).
 
-import { baseNormalize, stripLegalForm, canonicalizeBreweryBrand, expandAnniversaryYearAbbrev, extractAnniversaryYears, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR, HASH_MARKER_BEFORE, BREWERY_NOISE, BREWERY_COLLAB_SEP } from './normalize';
+import { baseNormalize, stripContainerTail, stripLegalForm, canonicalizeBreweryBrand, expandAnniversaryYearAbbrev, extractAnniversaryYears, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR, HASH_MARKER_BEFORE, BREWERY_NOISE, BREWERY_COLLAB_SEP } from './normalize';
 import { isAleStyle } from './czech-grade';
 
 export interface DigitIdentityContext {
@@ -407,11 +407,12 @@ function findSeriesCodeSpans(name: string, context?: DigitIdentityContext): Code
 }
 
 function readProfileWithPolishAnchors(
-  name: string,
+  rawName: string,
   context?: DigitIdentityContext,
   side?: Side,
   peerConfirmedPolish?: PeerPolish,
 ): { digits: NameDigits; polishAnchors: Map<string, string[]> } {
+  const name = stripContainerTail(rawName);
   const branded = maskSpans(name, findBrandNumberSpans(name, context));
   const hopSpans = findHopSpans(branded, context, side, peerConfirmedPolish, name);
   // Anchors matter only to a paired comparison; a standalone read skips the tokenization.

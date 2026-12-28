@@ -628,7 +628,8 @@ describe('stripDescriptorAndPackaging (#353)', () => {
   test('strips trailing packaging, container, and volume tokens (#388)', () => {
     expect(stripDescriptorAndPackaging('Extra CAN')).toBe('Extra');
     expect(stripDescriptorAndPackaging('Oranjeboom Lager CAN')).toBe('Oranjeboom');
-    expect(stripDescriptorAndPackaging('Mind Haze 473ml')).toBe('Mind Haze');
+    // #1164: a volume tail is not part of the name, so there is nothing left here for the retry to cut.
+    expect(stripDescriptorAndPackaging('Mind Haze 473ml')).toBeNull();
     expect(stripDescriptorAndPackaging('O.J. Strong CAN')).toBe('O.J. Strong');
     expect(stripDescriptorAndPackaging('O.J. Blanche CAN')).toBe('O.J. Blanche');
     expect(stripDescriptorAndPackaging('IPA 4-pack')).toBe('IPA');
@@ -655,7 +656,7 @@ describe('#862 packaging tokens tuba and keg <letter>', () => {
     expect(stripTrailingPackaging('AGNUS TRIPEL TUBA')).toBe('AGNUS TRIPEL');
     expect(stripTrailingPackaging('Pie Eating Contest - keg K 20l')).toBe('Pie Eating Contest');
     expect(stripTrailingPackaging('Mosaic keg K')).toBe('Mosaic');
-    expect(stripTrailingPackaging('Mosaic keg 20l')).toBe('Mosaic');
+    expect(stripTrailingPackaging('Mosaic keg 20l')).toBeNull();
     expect(stripTrailingPackaging('Oranjeboom Lager CAN')).toBe('Oranjeboom Lager');
   });
 
@@ -670,7 +671,7 @@ describe('#862 packaging tokens tuba and keg <letter>', () => {
     expect(stripDescriptorAndPackaging('AGNUS TRIPEL TUBA')).toBe('AGNUS');
     expect(stripDescriptorAndPackaging('Pie Eating Contest - keg K 20l')).toBe('Pie Eating Contest');
     expect(stripDescriptorAndPackaging('Mosaic keg K')).toBe('Mosaic');
-    expect(stripDescriptorAndPackaging('Mosaic keg 20l')).toBe('Mosaic');
+    expect(stripDescriptorAndPackaging('Mosaic keg 20l')).toBeNull();
     expect(stripDescriptorAndPackaging('Tuba')).toBeNull();
     // Side effect named in the spec: the second packaging pass now cuts a whole name word.
     expect(stripDescriptorAndPackaging('Smoked Tuba Stout')).toBe('Smoked');
