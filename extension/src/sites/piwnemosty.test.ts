@@ -308,6 +308,45 @@ describe('piwnemosty adapter', () => {
     ]);
   });
 
+  it.each([
+    ['Piwo kraftowe', 'Nepo Brewing: Clara - 500 ml can', 'Clara'],
+    ['Piwo kraftowe', 'Nepo Brewing: Clara - 330 ml bottle', 'Clara'],
+    ['temporary category', 'Nepo Brewing: Clara - 500 ml can', 'Clara'],
+  ])('parses an English listing in %s: %s (#1164)', (category, title, name) => {
+    const source = productHtml({ id: '12470', title, brand: 'Nepo Brewing' })
+      .replace('"item_category": "Piwo"', `"item_category": "${category}"`);
+    const doc = new DOMParser().parseFromString(source, 'text/html');
+
+    expect(piwnemosty.parseCards(doc)).toEqual([
+      { el: doc.querySelector('.product'), brewery: 'Nepo Brewing', name },
+    ]);
+  });
+
+  it('strips the English packaging from the visible title without metadata', () => {
+    const doc = new DOMParser().parseFromString(
+      '<div id="search"><div class="product" data-product_id="1"><a class="product__name">Nepo Brewing: Clara - 500 ml can</a></div></div>',
+      'text/html',
+    );
+    expect(piwnemosty.parseCards(doc)).toEqual([
+      { el: doc.querySelector('.product'), brewery: 'Nepo Brewing', name: 'Clara' },
+    ]);
+  });
+
+  it('skips a snack in the English temporary category without calling it beer', () => {
+    const source = productHtml({ id: '12471', title: 'Salysol: Salted peanuts - 150g can', brand: 'Salysol' })
+      .replace('"item_category": "Piwo"', '"item_category": "temporary category"');
+    expect(piwnemosty.parseCards(new DOMParser().parseFromString(source, 'text/html'))).toEqual([]);
+  });
+
+  it.each([
+    ['https://piwnemosty.pl/eng_m_FOOD-SNACKS-160.html', true],
+    ['https://piwnemosty.pl/eng_m_FOOD-SNACKS_Chips-161.html', true],
+    ['https://piwnemosty.pl/eng_m_MERCHANDISE-167.html', true],
+    ['https://piwnemosty.pl/eng_m_CRAFT-BEER-100.html', false],
+  ])('English section %s is a non-beer page: %s', (url, expected) => {
+    expect(piwnemosty.isNonBeerPage?.(new URL(url))).toBe(expected);
+  });
+
   it('returns confirmed non-beer products from the non-beer fixture', () => {
     const doc = new DOMParser().parseFromString(nonBeerHtml, 'text/html');
     const cards = piwnemosty.parseCards(doc);

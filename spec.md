@@ -1544,6 +1544,13 @@ Chyliczki`, `Hoppy Hog Family Brewery`) лишаються незматчени�
 градуси з числом, тож рядки однієї серії (`Juicy Trap #19`/`#20`, `Trappistes Rochefort 6`/`10`,
 `Stary Sad 2023`/`2025`) мають рівний нормалізований ключ. Цифри порівнює одна функція
 `digitIdentity(input, candidate, context?)` (`src/domain/digit-identity.ts`) над `readNameDigits` сирої назви:
+- **тара в кінці назви (#1164):** `stripContainerTail` (`src/domain/normalize.ts`) зрізає кінцеве «число + `ml`/`cl`/`l`»
+  без дужок разом із сусіднім `can`/`cans`/`bottle`/`bottles`/`keg` (`Origo - 500 ml can` → `Origo`) — у спільному
+  читанні цифр, `stripSearchNoise`, запасному читанні `nameIdentity` і на вході `lookupBeer`. Не зрізаються: об'єм на
+  початку (`330ml Do Nieba`) чи в дужках, цілі літри окремо без слова тари (`Vol. 3 L`), хвіст, після якого не лишається
+  літери чи цифри. Об'єм лишається в `NameDigits.containerMl`: різні об'єми з обох боків → `different`; тара лише в
+  кандидата → не сильніше за `number-fallback`. Серед кандидатів пошуку й матчера запис із тарою відпадає, якщо є запис
+  тієї самої броварні з тією самою назвою без тари (`dropContainerTwins`). `beers.name` і наявні ключі не переписуються;
 - **читання:** ABV у будь-якому записі (`4'8%`, `5.3 abv`) і обʼєм, приклеєний до одиниці (`0,5l`), не дають
   чисел; градус `N°`/`N*` — окремо (`grades`); рік `19xx/20xx` скрізь, зокрема в дужках і діапазонах, `'26`/`26'`
   → `2026`, а також автономні римські календарні роки `MMX`–`MMXXIX` (`2010`–`2029`, марковані `#`, `no.`, `nr.` читаються як жорсткі числа в `numbers`, а не як рік; #961); `N.0` — версія; ціле 8–14 без маркера (`#`, `no.`, `vol.`, `batch`, порядковий суфікс `st`/`nd`/`rd`/`th`, провідний нуль, `v`) — м'яке;
@@ -2187,7 +2194,8 @@ unicode-згортка (`\p{L}\p{N}`), тож кириличний токен в
 для входу без явного номерного маркера виконує послідовні одноразові fallback-ретраї з очищеною назвою:
 1. Спочатку перевіряється `#271` head-retry (`headBeforeTail` відрізає комовий хвіст,
    ігноруючи десяткові коми на кшталт `12,5°`).
-2. Якщо пошук все одно дав 0 кандидатів, спрацьовує `stripDescriptorAndPackaging(name)`:
+2. Якщо пошук все одно дав 0 кандидатів, спрацьовує `stripDescriptorAndPackaging(name)`
+   (кінцевий об'єм на цей час уже зрізано до першого запиту, #1164):
    зрізає кінцеві токени тари й об'єму (`can`, `bottle`, `pack`, `4-pack`, `keg`, `473ml`,
    `500ml`, `0.5l`, подарункова `tuba` і `keg` з однією латинською літерою типу кега, як
    `keg K 20l` (#862)) та кінцеві стильові/фільтраційні дескриптори (`West Coast IPA`,
@@ -4483,8 +4491,10 @@ test-БД, §3.2 «no `await` ⇒ no race», §3.3 визначення «extern
   вище, `POST /enrich/candidates` / `POST /enrich/result`)), домен `flasker.com.ua`), `piwnemosty`
   (Piwne Mosty IdoSell SSR — `.product`, brewery/title з GA
   `view_item_list` metadata keyed by `data-product_id`, fallback на visible title
-  `"{brewery}: {name} - puszka/butelka N ml"`; категорії `/pol_m_PRZEKASKI*` і
-  `/pol_m_SZKLO-I-MERCH*` є whole-page non-beer gate). Неповні GA metadata без
+  `"{brewery}: {name} - puszka/butelka N ml"`, англійською `"… - N ml can/bottle"`; категорії
+  `/pol_m_PRZEKASKI*`, `/pol_m_SZKLO-I-MERCH*`, `/eng_m_FOOD-SNACKS*` і `/eng_m_MERCHANDISE*` є whole-page
+  non-beer gate; у `kategoria tymczasowa` / `temporary category` пивом є лише картка з хвостом тари, решта —
+  тихий пропуск). Неповні GA metadata без
   позитивного per-card сигналу лишають картку тихим unknown-пропуском, а не non-beer.
   Домен `piwnemosty.pl`),
   `funkyshop` (Funkyshop PrestaShop SSR — `article.product-miniature`, назва з

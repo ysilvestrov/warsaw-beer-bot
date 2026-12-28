@@ -25,6 +25,7 @@
 
 ## [Unreleased]
 
+- On the English version of Piwne Mosty, many beers had no rating or check-in badge, and some new arrivals were marked as “Not beer” (the grey ✕). They now show the same badges as on the Polish version, and the shop's snack and merchandise sections are left alone.
 - On WineTime, imported beers whose listing put the beer name in the brewery field and left only generic words such as “світле” as the beer name (such as Pilsner Urquell, Corona Extra, Tripel Karmeliet, or Blanche de Bruxelles) could miss their rating badge. Those listings now use the beer name for matching so their check-in and rating badge appears.
 - Added La Mundial (`lamundial.es`) support: its beer catalog, brewery, style and country pages, the home page, and the related beers under a product now show your Untappd check-ins and ratings, while packs and gift cards are marked as not beer.
 
