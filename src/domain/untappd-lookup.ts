@@ -1519,7 +1519,8 @@ export async function lookupBeer(
       if (!exactCandidates.some(primaryNameMatches)) {
         if (nameTokens.length < 2) return null;
         if (abv == null || !Number.isFinite(abv) || abv <= 0) return null;
-        const sameBid = results.filter((result) => result.bid === candidate.bid);
+        // `admitted`, not `results`: the candidate may be a container twin that `results` leaves out (#1164).
+        const sameBid = admitted.filter((result) => result.bid === candidate.bid);
         if (!sameBid.every((result) =>
           result.abv != null &&
           Number.isFinite(result.abv) &&
