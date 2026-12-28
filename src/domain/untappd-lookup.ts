@@ -1462,8 +1462,15 @@ export async function lookupBeer(
       const exactTarget = baseNormalize(name);
       if (!exactTarget) return null;
 
+      // #1128: the input name may equal the candidate's primary name or one of its
+      // Untappd alternative names (alias_alt). Both feed one candidate set, so a
+      // primary-name bid and a different alias_alt bid stay ambiguous.
+      const primaryNameMatches = (result: SearchResult): boolean =>
+        baseNormalize(result.beer_name) === exactTarget;
       const exactCandidates = results.filter(
-        (result) => baseNormalize(result.beer_name) === exactTarget,
+        (result) =>
+          primaryNameMatches(result) ||
+          (result.alias_alt ?? []).some((alias) => baseNormalize(alias) === exactTarget),
       );
       if (new Set(exactCandidates.map((result) => result.bid)).size !== 1) return null;
 
@@ -1491,6 +1498,21 @@ export async function lookupBeer(
         GENERIC_TYPO_RESCUE_NAMES.has(nameTokens[0]) &&
         (abv == null || exactCandidates.some((result) => result.abv == null || result.abv <= 0))
       ) return null;
+
+      // #1128: alias_alt carries bare style words, brands and numbers, so a match
+      // through it alone (no result of this bid matched by primary name) needs a
+      // multi-token name and two known compatible ABVs on every result of the bid.
+      if (!exactCandidates.some(primaryNameMatches)) {
+        if (nameTokens.length < 2) return null;
+        if (abv == null || !Number.isFinite(abv)) return null;
+        const sameBid = results.filter((result) => result.bid === candidate.bid);
+        if (!sameBid.every((result) =>
+          result.abv != null &&
+          Number.isFinite(result.abv) &&
+          result.abv > 0 &&
+          Math.abs(result.abv - abv) <= ABV_TOLERANCE,
+        )) return null;
+      }
 
       return { kind: 'matched', result: candidate };
     };
