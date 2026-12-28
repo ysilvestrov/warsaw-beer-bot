@@ -6975,3 +6975,64 @@ describe('#985 same > year-fallback within the same series in lookupBeer', () =>
     expect(out).toMatchObject({ kind: 'matched', result: { bid: 9400001 } });
   });
 });
+
+describe('#1206 Tennent Caledonian -> Tennent\'s Caledonian brewery alias rescue', () => {
+  const tennentsAlias = ['tennants', 'tennent caedonian breweries uk ltd', 'well park', 'wellpark', 'Wellpark Brewery'];
+  const indiaPaleAle = {
+    bid: 1505908,
+    beer_name: 'India Pale Ale',
+    brewery_name: "Tennent's Caledonian Brewery",
+    style: 'IPA - English',
+    abv: 6.2,
+    global_rating: 3.31,
+    brewery_alias: tennentsAlias,
+    alias_alt: ['ipa', 'tennents india pale ale'],
+    rating_count: 13347,
+  };
+  const outpostIpa = {
+    bid: 2005308,
+    beer_name: 'Outpost IPA',
+    brewery_name: "Tennent's Caledonian Brewery",
+    style: 'IPA - English',
+    abv: 5.0,
+    global_rating: 3.3,
+    brewery_alias: tennentsAlias,
+    alias_alt: [],
+    rating_count: 900,
+  };
+  const caledoniaIpa = {
+    bid: 1818309,
+    beer_name: 'Caledonia IPA',
+    brewery_name: "Tennent's Caledonian Brewery",
+    style: 'IPA - Other',
+    abv: 5.0,
+    global_rating: 3.3,
+    brewery_alias: tennentsAlias,
+    alias_alt: [],
+    rating_count: 700,
+  };
+
+  test('matches Tennent Caledonian Brewery / Tennent\'s IPA (6.2%) to Tennent\'s Caledonian Brewery India Pale Ale (bid 1505908)', async () => {
+    const search = fakeSearch(() => [indiaPaleAle, outpostIpa, caledoniaIpa]);
+    const out = await lookupBeer({
+      brewery: 'Tennent Caledonian Brewery',
+      name: "Tennent's IPA",
+      style: 'Scottish IPA',
+      abv: 6.2,
+      search,
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 1505908 } });
+  });
+
+  test('does not match Tennent\'s IPA (6.2%) to a Tennent\'s Caledonian IPA outside the ABV tolerance', async () => {
+    const search = fakeSearch(() => [outpostIpa, caledoniaIpa]);
+    const out = await lookupBeer({
+      brewery: 'Tennent Caledonian Brewery',
+      name: "Tennent's IPA",
+      style: 'Scottish IPA',
+      abv: 6.2,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+});
