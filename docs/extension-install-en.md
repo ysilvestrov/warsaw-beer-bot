@@ -7,7 +7,7 @@ shop pages. The supported shops, grouped by where they ship from, are:
 - **Ukraine:** [BeerFreak](https://beerfreak.org/),
   [WineTime](https://winetime.com.ua/), [Flasker](https://flasker.com.ua/)
 - **Poland:** [OneMoreBeer](https://onemorebeer.pl/),
-  [Piwne Mosty](https://piwnemosty.pl/), [Funkyshop](https://funkyshop.pl/)
+  [Piwne Mosty](https://piwnemosty.pl/) (Polish and English versions), [Funkyshop](https://funkyshop.pl/)
 - **The Netherlands:** [Beer Republic](https://beerrepublic.eu/),
   [Bierloods22](https://bierloods22.nl/en/), [Hoptimaal](https://hoptimaal.com/en/)
 - **Czechia:** [Beershop](https://beershop.eu/) — one shop with language storefronts
