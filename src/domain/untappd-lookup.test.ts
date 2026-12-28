@@ -6995,10 +6995,10 @@ describe('#1206 Tennent Caledonian -> Tennent\'s Caledonian brewery alias rescue
     brewery_name: "Tennent's Caledonian Brewery",
     style: 'IPA - English',
     abv: 5.0,
-    global_rating: 3.3,
+    global_rating: 3.19,
     brewery_alias: tennentsAlias,
     alias_alt: [],
-    rating_count: 900,
+    rating_count: 1208,
   };
   const caledoniaIpa = {
     bid: 1818309,
@@ -7006,10 +7006,10 @@ describe('#1206 Tennent Caledonian -> Tennent\'s Caledonian brewery alias rescue
     brewery_name: "Tennent's Caledonian Brewery",
     style: 'IPA - Other',
     abv: 5.0,
-    global_rating: 3.3,
+    global_rating: 3.11,
     brewery_alias: tennentsAlias,
     alias_alt: [],
-    rating_count: 700,
+    rating_count: 132,
   };
 
   test('matches Tennent Caledonian Brewery / Tennent\'s IPA (6.2%) to Tennent\'s Caledonian Brewery India Pale Ale (bid 1505908)', async () => {
@@ -7024,7 +7024,9 @@ describe('#1206 Tennent Caledonian -> Tennent\'s Caledonian brewery alias rescue
     expect(out).toMatchObject({ kind: 'matched', result: { bid: 1505908 } });
   });
 
-  test('does not match Tennent\'s IPA (6.2%) to a Tennent\'s Caledonian IPA outside the ABV tolerance', async () => {
+  // Without India Pale Ale the flagship stage (#487) still finds a rating-dominant candidate — Outpost IPA,
+  // 1208 ratings, 9x the runner-up — so only the ABV veto (5.0% vs 6.2%) keeps this not_found.
+  test('does not match Tennent\'s IPA (6.2%) to the rating-dominant Outpost IPA outside the ABV tolerance', async () => {
     const search = fakeSearch(() => [outpostIpa, caledoniaIpa]);
     const out = await lookupBeer({
       brewery: 'Tennent Caledonian Brewery',
