@@ -113,6 +113,7 @@ describe('rows of one key with different containers', () => {
   test.each([
     ['Oak Origo - 750 ml bottle', ['Oak Origo - 330 Ml', 'Oak Origo - 750 Ml']],
     ['Oak Origo', ['Oak Origo - 500ml Bottle', 'Oak Origo']],
+    ['Oak Origo - 500 ml can', ['Oak Origo - 500ml Bottle', 'Oak Origo']],
   ])('dedupe merges %s into its own entry, not the lowest id', (orphan, canonicals) => {
     const db = freshDb();
     checkin(db, 1, canonicals[0]);

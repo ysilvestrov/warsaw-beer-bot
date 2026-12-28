@@ -4,6 +4,7 @@ import type { DB } from '../storage/db';
 import { breweryAliases } from '../domain/matcher';
 import { digitIdentity, readNameDigits } from '../domain/digit-identity';
 import { styleFamiliesContradict } from '../domain/style-veto';
+import { dropContainerTwins } from '../domain/normalize';
 import { bumpCatalogVersion } from '../storage/catalog-version';
 import { inactiveLegacyOrphanPredicate } from '../storage/beers';
 import { findActiveDispositionForBeer } from '../storage/legacy-orphan-dispositions';
@@ -63,7 +64,7 @@ export function dedupeBreweryAliases(db: DB, log: pino.Logger): DedupeResult {
   // and breweryAliases(orphan) share at least one element. This filters out
   // false-positives where the SQL pre-filter caught a pair that happens to
   // share normalized_name but whose breweries are unrelated.
-  const pairsByOrphan = new Map<number, PairCandidate>();
+  const eligibleByOrphan = new Map<number, PairCandidate[]>();
   for (const c of candidates) {
     const canonicalAliases = new Set(breweryAliases(c.canonical_brewery));
     const orphanAliases = breweryAliases(c.orphan_brewery);
@@ -80,7 +81,12 @@ export function dedupeBreweryAliases(db: DB, log: pino.Logger): DedupeResult {
     if (identity !== 'same' && identity !== 'year-fallback') continue;
     // #1064: the shared normalized_name drops style words; an orphan `<brand> Pils` is not `<brand> Baltic Porter`.
     if (styleFamiliesContradict(c.orphan_name, c.orphan_brewery, c.canonical_name, c.canonical_brewery)) continue;
-    if (!pairsByOrphan.has(c.orphan_id)) pairsByOrphan.set(c.orphan_id, c);
+    eligibleByOrphan.set(c.orphan_id, [...(eligibleByOrphan.get(c.orphan_id) ?? []), c]);
+  }
+  // #1164: a plain canonical row beats its twin with a container tail; otherwise the lowest id, as the SQL orders them.
+  const pairsByOrphan = new Map<number, PairCandidate>();
+  for (const [orphanId, eligible] of eligibleByOrphan) {
+    pairsByOrphan.set(orphanId, dropContainerTwins(eligible, (c) => c.canonical_name, (c) => c.canonical_brewery)[0]);
   }
 
   if (pairsByOrphan.size === 0) {
