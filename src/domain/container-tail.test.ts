@@ -265,6 +265,45 @@ describe('Untappd entries that differ only by the container', () => {
     expect(await lookupBid('Smoky Badger - 500 ml bottle', [plain, twin, twinOtherAbv], 'Browar Trzebnicki', 5)).toBe('not_found');
   });
 
+  test('an unrelated beer of the card brewery does not hide the identity alias of a container twin', async () => {
+    const plainMosaic = result(1, 'Mosaic', 'Other Side Brewing', 5);
+    const canMosaic = { ...result(2, 'Mosaic - 500 ml can', 'Other Side Brewing', 5), alias_alt: ['Northstar Mosaic'] };
+    const unrelated = result(3, 'Winter Porridge', 'Northstar', 5);
+    expect(await lookupBid('Mosaic - 500 ml can', [plainMosaic, canMosaic, unrelated], 'Northstar', 5)).toBe(2);
+  });
+
+  test('an identity alias written with a container counts for the same volume only', async () => {
+    const collab = { ...result(7, 'Collab X', 'Other Side Brewing', 5), alias_alt: ['Northstar Mosaic - 500 ml can'] };
+    expect(await lookupBid('Mosaic - 0,5l', [collab], 'Northstar', 5)).toBe(7);
+    expect(await lookupBid('Mosaic - 330 ml can', [collab], 'Northstar', 5)).toBe('not_found');
+    const typo = { ...result(6, 'Midnight Mole', 'Browar Trzebnicky', 5), alias_alt: ['Smoky Badger - 500 ml bottle'] };
+    expect(await lookupBid('Smoky Badger - 500 ml can', [typo], 'Browar Trzebnicki', 5)).toBe(6);
+    expect(await lookupBid('Smoky Badger - 330 ml can', [typo], 'Browar Trzebnicki', 5)).toBe('not_found');
+  });
+
+  test('the brewery-typo rescue prefers a twin with a confirmed ABV to a plain entry without one', async () => {
+    const found = [
+      result(1, 'IPA', 'Browar Trzebnicky', null),
+      result(2, 'IPA - 500 ml can', 'Browar Trzebnicky', 5),
+    ];
+    expect(await lookupBid('IPA - 500 ml can', found, 'Browar Trzebnicki', 5)).toBe(2);
+  });
+
+  test('the brewery-typo rescue stays ambiguous when another brewery has the same name', async () => {
+    const found = [
+      result(1, 'Smoky Badger', 'Browar Trzebnicky', 8),
+      result(2, 'Smoky Badger - 500 ml bottle', 'Browar Trzebnicky', 5),
+      result(3, 'Smoky Badger', 'Browar Trzebnicka', 7),
+    ];
+    expect(await lookupBid('Smoky Badger - 500 ml bottle', found, 'Browar Trzebnicki', 5)).toBe('not_found');
+  });
+
+  test('an alternative name is refused when its bid also comes back alcohol-free (#1128)', async () => {
+    const row = { ...result(6, 'Midnight Mole', 'Browar Trzebnicky', 5), alias_alt: ['Smoky Badger'] };
+    const found = [row, { ...row, abv: 0.5 }];
+    expect(await lookupBid('Smoky Badger - 500 ml bottle', found, 'Browar Trzebnicki', 5)).toBe('not_found');
+  });
+
   test('a third volume is neither of the two', async () => {
     expect(await lookupBid('Bolke Lager - 500 ml can', [result(1, small.name), result(2, large.name)])).toBe('not_found');
     expect(matchId('Bolke Lager - 500 ml can', [small, large])).toBeNull();
@@ -278,5 +317,10 @@ describe('Untappd entries that differ only by the container', () => {
     ];
     expect(dropContainerTwins(rows, (r) => r.name, (r) => r.brewery)).toEqual(rows);
     expect(dropContainerTwins([], () => '', () => '')).toEqual([]);
+    const numbered = [
+      { name: 'Oak Porter', brewery: 'Northstar 42' },
+      { name: 'Oak Porter - 500 ml can', brewery: 'Northstar 43' },
+    ];
+    expect(dropContainerTwins(numbered, (r) => r.name, (r) => r.brewery)).toEqual(numbered);
   });
 });

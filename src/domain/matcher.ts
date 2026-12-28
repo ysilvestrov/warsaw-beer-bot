@@ -519,7 +519,7 @@ export function matchPrepared(
     if (identity !== 'different') tied.push({ r, rank: identity === 'number-fallback' ? 1 : 0 });
   }
   // #1164: within one rank, a plain row beats its twin with a container tail.
-  const bestRank = Math.min(...tied.map((t) => t.rank));
+  const bestRank = tied.some((t) => t.rank === 0) ? 0 : 1;
   const top = tied.filter((t) => t.rank === bestRank);
   const best = dropContainerTwins(top, (t) => t.r.item.name, (t) => t.r.item.brewery)[0]?.r ?? null;
   if (!best) return null;
