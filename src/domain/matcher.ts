@@ -1,7 +1,7 @@
 import { Searcher, fuzzy } from 'fast-fuzzy';
 import { normalizeName, normalizeBrewery, baseNormalize, dropContainerTwins, stripContainerTail, BREWERY_COLLAB_SEP, COLLAB_SEP, NAME_COLLAB_SEP, BREWERY_NOISE, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR, HASH_MARKER_BEFORE } from './normalize';
 import { aliasNeighbors, aliasKeys } from './brewery-aliases';
-import { czechGradesContradict, digitIdentity, readNameDigits, type DigitIdentityContext } from './digit-identity';
+import { czechGradesContradict, digitIdentity, type DigitIdentity, readNameDigits, type DigitIdentityContext } from './digit-identity';
 import { styleNameIdentity, stripBreweryFromName } from './style-identity';
 import { styleGateFor } from './style-veto';
 
@@ -431,18 +431,13 @@ export function matchPrepared(
     const wantAbv = input.abv ?? null;
     const abvFits = (c: PreparedBeer) =>
       wantAbv !== null && c.abv !== null && Math.abs(c.abv - wantAbv) <= ABV_TOLERANCE;
-    const same: PreparedBeer[] = [];
-    const yearFallback: PreparedBeer[] = [];
-    const numberFallback: PreparedBeer[] = [];
-    const judged = exacts
-      .map((c) => ({ c, identity: digitIdentity(inputDigits, readNameDigits(c.name), contextFor(c)) }))
-      .filter((j) => j.identity !== 'different');
-    // #1164: a plain row beats its twin with a container tail.
-    for (const { c, identity } of dropContainerTwins(judged, (j) => j.c.name, (j) => j.c.brewery)) {
-      if (identity === 'same') same.push(c);
-      else if (identity === 'year-fallback') yearFallback.push(c);
-      else numberFallback.push(c);
-    }
+    const judged = exacts.map((c) => ({ c, identity: digitIdentity(inputDigits, readNameDigits(c.name), contextFor(c)) }));
+    // #1164: within one tier, a plain row beats its twin with a container tail.
+    const tier = (identity: DigitIdentity): PreparedBeer[] =>
+      dropContainerTwins(judged.filter((j) => j.identity === identity).map((j) => j.c), (c) => c.name, (c) => c.brewery);
+    const same = tier('same');
+    const yearFallback = tier('year-fallback');
+    const numberFallback = tier('number-fallback');
 
     if (inputDigits.years.length === 0) {
       // No year in the input: ABV first, else the most recent row of any vintage.
@@ -523,9 +518,10 @@ export function matchPrepared(
     const identity = digitIdentity(inputDigits, readNameDigits(r.item.name), contextFor(r.item));
     if (identity !== 'different') tied.push({ r, rank: identity === 'number-fallback' ? 1 : 0 });
   }
-  // #1164: a plain row beats its twin with a container tail.
-  const ranked = dropContainerTwins(tied, (t) => t.r.item.name, (t) => t.r.item.brewery);
-  const best = (ranked.find((t) => t.rank === 0) ?? ranked[0])?.r ?? null;
+  // #1164: within one rank, a plain row beats its twin with a container tail.
+  const bestRank = Math.min(...tied.map((t) => t.rank));
+  const top = tied.filter((t) => t.rank === bestRank);
+  const best = dropContainerTwins(top, (t) => t.r.item.name, (t) => t.r.item.brewery)[0]?.r ?? null;
   if (!best) return null;
   // Reject a fuzzy candidate that diverges from the input on content tokens — a different
   // flavour variant of the same base beer, which must not inherit drunk/rating data.
