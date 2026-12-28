@@ -13,7 +13,7 @@ import {
   stripBreweryFromName,
   leadingRun,
 } from './matcher';
-import { baseNormalize, dropContainerTwins, stripContainerTail, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripLeadingCategoryDescriptor, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
+import { baseNormalize, containerTail, containerTwinKey, dropContainerTwins, stripContainerTail, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripLeadingCategoryDescriptor, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
 import { styleNameIdentity, survivingRawNameTokens, qualifiedNameIdentity, styleTranslationGroup } from './style-identity';
 import { extractGrade, isAleStyle, isDark, extraDescriptorCount } from './czech-grade';
 import {
@@ -1366,6 +1366,12 @@ export async function lookupBeer(
       );
     };
 
+    // #1164: an alternative name may carry a container too; it is cut only when it is the card's own volume.
+    const aliasNames = (result: SearchResult): string[] =>
+      (result.alias_alt ?? []).map((alias) => {
+        const tail = containerTail(alias);
+        return tail !== null && tail.ml === inputDigits.containerMl ? tail.base : alias;
+      });
     const isIdentityHit = (result: SearchResult): boolean => {
       if (inputBreweryAliases.length === 0) {
         if (nameSides.length <= 1) return false;
@@ -1384,7 +1390,7 @@ export async function lookupBeer(
           }
         }
         const candBrewerySet = new Set(candBrewery);
-        return (result.alias_alt ?? []).some((alias) => {
+        return aliasNames(result).some((alias) => {
           const norm = baseNormalize(alias);
           if (candBrewerySet.has(norm)) return false;
           return (
@@ -1393,7 +1399,7 @@ export async function lookupBeer(
           );
         });
       }
-      return (result.alias_alt ?? []).some((alias) =>
+      return aliasNames(result).some((alias) =>
         inputIdentityAliases.has(baseNormalize(alias)) ||
         inputIdentityAliases.has(normalizeIdentityAlias(alias)),
       );
@@ -1456,9 +1462,17 @@ export async function lookupBeer(
       const brand = !strict && !relaxed && brandName;
       return { r, strict, relaxed, native, brand, brandName };
     });
-    // #1164: a complete identity alias may sit on the container twin alone; use it when nothing else ties a row to the input.
-    if (identityHits.length === 0 && !tagged.some((t) => t.strict || t.relaxed || t.native || t.brandName)) {
-      identityHits = withoutTwins(admitted.filter(isIdentityHit));
+    // #1164: a complete identity alias may sit on the container twin alone; use it unless the plain row that
+    // displaced the twin is itself tied to the input's brewery.
+    if (identityHits.length === 0) {
+      const tiedKeys = new Set(
+        tagged
+          .filter((t) => t.strict || t.relaxed || t.native || t.brandName)
+          .map((t) => containerTwinKey(t.r.beer_name, t.r.brewery_name)),
+      );
+      identityHits = withoutTwins(
+        admitted.filter((r) => isIdentityHit(r) && !tiedKeys.has(containerTwinKey(r.beer_name, r.brewery_name))),
+      );
     }
     const strictPool = tagged.filter((t) => t.strict).map((t) => t.r);
     lastStrictPool = strictPool;
@@ -1477,19 +1491,26 @@ export async function lookupBeer(
       // #1128: the input name may equal the candidate's primary name or one of its
       // Untappd alternative names (alias_alt). Both feed one candidate set, so a
       // primary-name bid and a different alias_alt bid stay ambiguous.
-      // #1164: only the primary name is read without its container: the digit gate has compared that volume, not an alias's.
+      // #1164: both are read without the card's own container.
       const primaryNameMatches = (result: SearchResult): boolean =>
         baseNormalize(stripContainerTail(result.beer_name)) === exactTarget;
       const exactNamed = admitted.filter(
         (result) =>
           primaryNameMatches(result) ||
-          (result.alias_alt ?? []).some((alias) => baseNormalize(alias) === exactTarget),
+          aliasNames(result).some((alias) => baseNormalize(alias) === exactTarget),
       );
-      // #1164: ABV is this rescue's evidence, so a plain row it refuses must not displace the twin it accepts.
-      const preferred = withoutTwins(exactNamed);
-      const exactCandidates = preferred.every(abvContradicts)
-        ? exactNamed.filter((result) => !abvContradicts(result))
-        : preferred;
+      // #1164: ABV is this rescue's evidence, so a plain row displaces its container twin only if its own ABV fits
+      // or the twin's does not. Rows of other names and breweries stay, and keep the bid ambiguous.
+      const twinKey = (result: SearchResult): string => containerTwinKey(result.beer_name, result.brewery_name);
+      const isTailed = (result: SearchResult): boolean => containerTail(result.beer_name) !== null;
+      const plainFits = new Set(exactNamed.filter((r) => !isTailed(r) && abvFits(r)).map(twinKey));
+      const tailedFits = new Set(exactNamed.filter((r) => isTailed(r) && abvFits(r)).map(twinKey));
+      const exactCandidates = withoutTwins(
+        exactNamed.filter((r) => {
+          const key = twinKey(r);
+          return !tailedFits.has(key) || plainFits.has(key) || (isTailed(r) && abvFits(r));
+        }),
+      );
       if (new Set(exactCandidates.map((result) => result.bid)).size !== 1) return null;
 
       const [candidate] = exactCandidates;
@@ -1519,8 +1540,8 @@ export async function lookupBeer(
       if (!exactCandidates.some(primaryNameMatches)) {
         if (nameTokens.length < 2) return null;
         if (abv == null || !Number.isFinite(abv) || abv <= 0) return null;
-        // `admitted`, not `results`: the candidate may be a container twin that `results` leaves out (#1164).
-        const sameBid = admitted.filter((result) => result.bid === candidate.bid);
+        // The whole response: a row of this bid that a filter above dropped still speaks about its ABV.
+        const sameBid = unfiltered.filter((result) => result.bid === candidate.bid);
         if (!sameBid.every((result) =>
           result.abv != null &&
           Number.isFinite(result.abv) &&

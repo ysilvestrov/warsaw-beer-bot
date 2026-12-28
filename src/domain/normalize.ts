@@ -249,6 +249,13 @@ export function stripContainerTail(name: string): string {
   return containerTail(name)?.base ?? name;
 }
 
+// Same brewery, same name once the container is cut. normalizeBrewery drops numbers, but `Northstar 42` and
+// `Northstar 43` are two breweries, so the brewery's digits stay in the key.
+export function containerTwinKey(name: string, brewery: string): string {
+  const breweryDigits = (brewery.match(/\d+/g) ?? []).join(' ');
+  return `${normalizeBrewery(brewery)}|${breweryDigits}|${baseNormalize(stripContainerTail(name))}`;
+}
+
 // Untappd sometimes lists the same name both plain and with a container tail, as separate beers. A card with a tail
 // reads as `same` against either, so without this they would tie; the plain entry wins. Pass only rows of
 // one digit-identity tier: the key drops markers (`#2024` / `2024`), and a weaker plain row must not displace a better one.
@@ -257,10 +264,11 @@ export function dropContainerTwins<T>(
   nameOf: (row: T) => string,
   breweryOf: (row: T) => string,
 ): T[] {
-  const read = rows.map((row) => {
-    const tail = containerTail(nameOf(row));
-    return { row, tailed: tail !== null, key: `${normalizeBrewery(breweryOf(row))}|${baseNormalize(tail?.base ?? nameOf(row))}` };
-  });
+  const read = rows.map((row) => ({
+    row,
+    tailed: containerTail(nameOf(row)) !== null,
+    key: containerTwinKey(nameOf(row), breweryOf(row)),
+  }));
   if (!read.some((r) => r.tailed)) return [...rows];
   const plain = new Set(read.filter((r) => !r.tailed).map((r) => r.key));
   return read.filter((r) => !r.tailed || !plain.has(r.key)).map((r) => r.row);
