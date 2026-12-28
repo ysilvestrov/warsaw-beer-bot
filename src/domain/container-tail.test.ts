@@ -52,6 +52,8 @@ describe('containerTail', () => {
     ['Senor Lucas 2026 - 500 ml can', 'Senor Lucas 2026', 500],
     ['1664 - 500 ml can', '1664', 500],
     ['F.D.W. - 500 ml can', 'F.D.W.', 500],
+    ['Origo - 500 ml can.', 'Origo', 500],
+    ['Origo - 500 ml, ', 'Origo', 500],
   ])('%s → %s', (name, base, ml) => {
     expect(containerTail(name)).toEqual({ base, ml });
     expect(stripContainerTail(name)).toBe(base);
@@ -216,6 +218,38 @@ describe('Untappd entries that differ only by the container', () => {
     expect(await lookupBid('Mocne 500ml', kultowe, 'Kultowe')).toBe(3);
     const badger = [result(4, 'Smoky Badger - 500 ml bottle', 'Browar Trzebnicky')];
     expect(await lookupBid('Smoky Badger - 500 ml bottle', badger, 'Browar Trzebnicki')).toBe(4);
+  });
+
+  test('a plain row of other digits does not displace the row with a container', () => {
+    const rows = [{ id: 1, name: 'Oak Porter 2024 - 500 ml can' }, { id: 2, name: 'Oak Porter #2024' }];
+    expect(matchId('Oak Porter 2024', rows)).toBe(1);
+    const garden = [
+      { id: 1, name: 'Forgoten Tropical Garden 2024 - 500 ml can' },
+      { id: 2, name: 'Forgoten Tropical Garden #2024' },
+    ];
+    expect(matchId('Forgotten Tropical Garden 2024', garden)).toBe(1);
+  });
+
+  test('a bare brand with a container does not reach the fuzzy stage', () => {
+    const holba = [{ id: 1, brewery: 'Holba', name: 'Holba Šerák', abv: null }];
+    expect(matchBeer({ brewery: 'Holba', name: 'Holba' }, holba)).toBeNull();
+    expect(matchBeer({ brewery: 'Holba', name: 'Holba - 500 ml can' }, holba)).toBeNull();
+  });
+
+  test('an identity alias on the container twin alone still links it', async () => {
+    const plainMosaic = result(1, 'Mosaic', 'Other Side Brewing', 5);
+    const canMosaic = { ...result(2, 'Mosaic - 500 ml can', 'Other Side Brewing', 5), alias_alt: ['Northstar Mosaic'] };
+    expect(await lookupBid('Mosaic - 500 ml can', [plainMosaic, canMosaic], 'Northstar', 5)).toBe(2);
+    expect(await lookupBid('Mosaic - 500 ml can', [plainMosaic, canMosaic], 'Other Side Brewing', 5)).toBe(1);
+  });
+
+  test('the brewery-typo rescue takes the twin whose ABV fits', async () => {
+    const twins = (plainAbv: number) => [
+      result(1, 'Smoky Badger', 'Browar Trzebnicky', plainAbv),
+      result(2, 'Smoky Badger - 500 ml bottle', 'Browar Trzebnicky', 5),
+    ];
+    expect(await lookupBid('Smoky Badger - 500 ml bottle', twins(8), 'Browar Trzebnicki', 5)).toBe(2);
+    expect(await lookupBid('Smoky Badger - 500 ml bottle', twins(5), 'Browar Trzebnicki', 5)).toBe(1);
   });
 
   test('a third volume is neither of the two', async () => {

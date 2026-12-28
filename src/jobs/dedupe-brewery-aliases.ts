@@ -81,7 +81,9 @@ export function dedupeBreweryAliases(db: DB, log: pino.Logger): DedupeResult {
     if (identity !== 'same' && identity !== 'year-fallback') continue;
     // #1064: the shared normalized_name drops style words; an orphan `<brand> Pils` is not `<brand> Baltic Porter`.
     if (styleFamiliesContradict(c.orphan_name, c.orphan_brewery, c.canonical_name, c.canonical_brewery)) continue;
-    eligibleByOrphan.set(c.orphan_id, [...(eligibleByOrphan.get(c.orphan_id) ?? []), c]);
+    const eligible = eligibleByOrphan.get(c.orphan_id);
+    if (eligible) eligible.push(c);
+    else eligibleByOrphan.set(c.orphan_id, [c]);
   }
   // #1164: a plain canonical row beats its twin with a container tail; otherwise the lowest id, as the SQL orders them.
   const pairsByOrphan = new Map<number, PairCandidate>();

@@ -225,7 +225,7 @@ const CONTAINER_WORD = '(?:cans?|bottles?|keg)';
 // `19,500 ml` is `19` and 500 ml, never 19.5: a decimal has one or two digits, three only after a zero (`0,473 l`).
 const VOLUME_NUMBER = '0[.,]\\d{1,3}|[1-9]\\d*(?:[.,]\\d{1,2})?';
 const CONTAINER_TAIL = new RegExp(
-  `(?<=[\\p{L}\\p{N}\\p{P}])(?:\\s*[-–—,:]\\s*|\\s+)(${CONTAINER_WORD}\\s+)?(${VOLUME_NUMBER})(\\s*)(ml|cl|l)(\\s+${CONTAINER_WORD})?\\s*$`,
+  `(?<=[\\p{L}\\p{N}\\p{P}])(?:\\s*[-–—,:]\\s*|\\s+)(${CONTAINER_WORD}\\s+)?(${VOLUME_NUMBER})(\\s*)(ml|cl|l)(\\s+${CONTAINER_WORD})?[\\s.!?,;:]*$`,
   'iu',
 );
 const ML_PER_UNIT: Record<string, number> = { ml: 1, cl: 10, l: 1000 };
@@ -250,7 +250,8 @@ export function stripContainerTail(name: string): string {
 }
 
 // Untappd sometimes lists the same name both plain and with a container tail, as separate beers. A card with a tail
-// reads as `same` against either, so without this they would tie; the plain entry wins.
+// reads as `same` against either, so without this they would tie; the plain entry wins. Pass only rows that already
+// passed the digit gate: the key drops markers (`#2024` / `2024`), and a refused plain row must not displace anything.
 export function dropContainerTwins<T>(
   rows: readonly T[],
   nameOf: (row: T) => string,
