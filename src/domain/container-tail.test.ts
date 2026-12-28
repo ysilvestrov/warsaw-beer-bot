@@ -104,6 +104,12 @@ describe('lookupBeer with a container tail', () => {
     expect(await lookupBid(name, [result(7, untappdName)])).toBe('not_found');
   });
 
+  test('stages that read the raw name see it without the tail', async () => {
+    const collab = { ...result(7, 'Collab X', 'Other Side Brewing', 5), alias_alt: ['Northstar Mosaic'] };
+    expect(await lookupBid('Mosaic - 500 ml can', [collab], 'Northstar', 5)).toBe(7);
+    expect(await lookupBid('IPA - 500 ml can', [result(8, 'India Pale Ale', 'Birbant', 5)], 'Birbant', 5)).toBe(8);
+  });
+
   test('#1172: the first query already goes without the tail', async () => {
     const { search, queries } = recording((q) => (q === 'Lwówek Jankes' ? [result(9, 'Jankes', 'Browar Lwówek')] : []));
     const out = await lookupBeer({ brewery: 'Lwówek', name: 'Jankes - 500 ml bottle', search });
@@ -157,8 +163,11 @@ describe('Untappd entries that differ only by the container', () => {
   });
 
   test('a misspelled name still takes the entry of its own volume', () => {
-    expect(matchId('Bolke Lagger - 750 ml bottle', [small, large])).toBe(2);
-    expect(matchId('Bolke Lagger - 750 ml bottle', [{ ...large, id: 1 }, { ...small, id: 2 }])).toBe(1);
+    const garden330 = 'Forgotten Tropical Garden - 330 Ml';
+    const garden750 = 'Forgotten Tropical Garden - 750 Ml';
+    const card = 'Forgoten Tropical Garden - 750 ml bottle';
+    expect(matchId(card, [{ id: 1, name: garden330 }, { id: 2, name: garden750 }])).toBe(2);
+    expect(matchId(card, [{ id: 1, name: garden750 }, { id: 2, name: garden330 }])).toBe(1);
   });
 
   test('a third volume is neither of the two', async () => {
