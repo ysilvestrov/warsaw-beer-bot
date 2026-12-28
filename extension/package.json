@@ -25,10 +25,10 @@
     "domutils": "file:../deploy/vendor/domutils-4.1.2.tgz",
     "fake-indexeddb": "^6.2.9",
     "jsdom": "^31.3.0",
-    "playwright": "^1.66.0",
+    "playwright": "^1.66.1",
     "tsx": "^4.23.16",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
     "vitest": "^5.1.2"
   },
   "overrides": {
