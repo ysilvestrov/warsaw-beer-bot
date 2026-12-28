@@ -252,6 +252,19 @@ describe('Untappd entries that differ only by the container', () => {
     expect(await lookupBid('Smoky Badger - 500 ml bottle', twins(5), 'Browar Trzebnicki', 5)).toBe(1);
   });
 
+  test('the brewery-typo rescue finds an alternative name for a card with a container (#1128)', async () => {
+    const found = [{ ...result(6, 'Midnight Mole', 'Browar Trzebnicky', 5), alias_alt: ['Smoky Badger'] }];
+    expect(await lookupBid('Smoky Badger - 500 ml bottle', found, 'Browar Trzebnicki', 5)).toBe(6);
+  });
+
+  test('an alternative name on a displaced container twin still needs every ABV of its bid (#1128)', async () => {
+    const twin = { ...result(2, 'Midnight Mole - 500 ml bottle', 'Browar Trzebnicky', 5), alias_alt: ['Smoky Badger'] };
+    const plain = { ...result(1, 'Midnight Mole', 'Browar Trzebnicky', 8), alias_alt: ['Smoky Badger'] };
+    expect(await lookupBid('Smoky Badger - 500 ml bottle', [plain, twin], 'Browar Trzebnicki', 5)).toBe(2);
+    const twinOtherAbv = { ...result(2, 'Midnight Mole - 500 ml bottle', 'Browar Trzebnicky', 8) };
+    expect(await lookupBid('Smoky Badger - 500 ml bottle', [plain, twin, twinOtherAbv], 'Browar Trzebnicki', 5)).toBe('not_found');
+  });
+
   test('a third volume is neither of the two', async () => {
     expect(await lookupBid('Bolke Lager - 500 ml can', [result(1, small.name), result(2, large.name)])).toBe('not_found');
     expect(matchId('Bolke Lager - 500 ml can', [small, large])).toBeNull();
