@@ -13,10 +13,12 @@ interface ItemMeta {
 }
 
 const CARD_SELECTOR = '.product[data-product_id]';
-const NON_BEER_PAGE_RE = /\/pol_m_(?:PRZEKASKI|SZKLO-I-MERCH)(?:[-_/]|$)/i;
+const NON_BEER_PAGE_RE = /\/(?:pol_m_(?:PRZEKASKI|SZKLO-I-MERCH)|eng_m_(?:FOOD-SNACKS|MERCHANDISE))(?:[-_/]|$)/i;
 const NON_BEER_TITLE_RE = /\b(?:bon podarunkowy|chipsy|orzeszki|paluchy|plecak|shaker|szkło|t-shirt|torba)\b/i;
 const NON_BEER_CATEGORY_RE = /\bakcesoria\b/i;
-const PACKAGING_SUFFIX_RE = /\s+-\s+(?:butelka|puszka)\s+\d+\s*ml\s*$/i;
+const PACKAGING_SUFFIX_RE = /\s+-\s+(?:(?:butelka|puszka)\s+\d+\s*ml|\d+\s*ml\s+(?:bottle|can))\s*$/i;
+// The English pages keep the Polish beer categories but translate this one.
+const TEMPORARY_CATEGORY_RE = /\b(?:kategoria tymczasowa|temporary category)\b/;
 const BROWAR_PREFIX_RE = /^browar\s+/i;
 const OUT_OF_STOCK_MARKER_RE = /\bchwilowy\s+brak\s*:?\s*\(?|\bwypite\b/gi;
 const PLACEHOLDER_BREWERY_RE = /^-$/;
@@ -107,7 +109,7 @@ function classifyCard(title: string, meta: ItemMeta | undefined): 'beer' | 'nonB
   if (categories.length === 0) return 'unknown';
   if (categories.some((c) => NON_BEER_CATEGORY_RE.test(c))) return 'nonBeer';
   if (categories.some((c) => c.includes('piwo') || c.includes('napoje'))) return 'beer';
-  if (categories.some((c) => c.includes('kategoria tymczasowa'))) {
+  if (categories.some((c) => TEMPORARY_CATEGORY_RE.test(c))) {
     return PACKAGING_SUFFIX_RE.test(title) ? 'beer' : 'unknown';
   }
   return 'nonBeer';

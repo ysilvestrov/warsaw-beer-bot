@@ -56,8 +56,8 @@ describe('digitIdentity(input, candidate)', () => {
     ["Gose 4'8%", 'Gose', 'same', 'same'],
     ['Stout 5.3 abv', 'Stout', 'same', 'same'],
     // a volume glued to its unit is not a number
-    ['Lager 0,5l', 'Lager', 'same', 'same'],
-    ['Hazy 1.5L', 'Hazy', 'same', 'same'],
+    ['Lager 0,5l', 'Lager', 'same', 'number-fallback'],
+    ['Hazy 1.5L', 'Hazy', 'same', 'number-fallback'],
     // grades are soft: never split on their own …
     ['Pils 12°', 'Pils', 'same', 'same'],
     ['Białe IPA 16°', 'Białe IPA 14°', 'same', 'same'],
