@@ -1,8 +1,9 @@
-import { containerTail, normalizeName, resolveContainerTwins, stripContainerTail } from './normalize';
+import { containerTail, dropContainerTwins, normalizeName, stripContainerTail } from './normalize';
 import { digitIdentity, readNameDigits } from './digit-identity';
 import { matchBeer } from './matcher';
 import { nameIdentity } from './name-identity';
 import { lookupBeer } from './untappd-lookup';
+import { evaluateCandidate } from './web-fallback';
 import type { BeerSearch, SearchResult } from '../sources/untappd/search';
 
 // #1164/#1172: a shop writes the container into the beer's name (`Origo - 500 ml can`).
@@ -43,6 +44,10 @@ describe('containerTail', () => {
     ['Hazy 0,5l', 'Hazy', 500],
     ['Hazy 0.5 L', 'Hazy', 500],
     ['Hazy 33 cl', 'Hazy', 330],
+    ['Hazy 0,473 l', 'Hazy', 473],
+    ['Hazy 1.5 l', 'Hazy', 1500],
+    ['Hazy keg 30 l', 'Hazy', 30000],
+    ['Juicy Trap 19,500 ml can', 'Juicy Trap 19', 500],
     ['Biting the Wood - keg 30l', 'Biting the Wood', 30000],
     ['Senor Lucas 2026 - 500 ml can', 'Senor Lucas 2026', 500],
     ['1664 - 500 ml can', '1664', 500],
@@ -60,6 +65,9 @@ describe('containerTail', () => {
     '- 500 ml can',
     'Origo 4x500 ml can',
     'Origo 500',
+    'Hazy 1,000 ml',
+    'Vol. 3 L',
+    'Motor Oil 2 L',
     '',
   ])('leaves %j as it is', (name) => {
     expect(containerTail(name)).toBeNull();
@@ -80,6 +88,29 @@ test.each([
   ['1664 - 500 ml can', '1664'],
 ])('the unfiltered identity of %s is that of %s', (name, clean) => {
   expect(nameIdentity(name, 'birbant')).toEqual(nameIdentity(clean, 'birbant'));
+});
+
+test.each([
+  ['Oak Porter - 500 ml can', 'Oak Porter', 'same'],
+  ['Oak Porter - 500 ml can', 'Oak Porter - 0,5l', 'same'],
+  ['Oak Porter - 500 ml can', 'Oak Porter - 330 ml can', 'different'],
+  ['Oak Porter', 'Oak Porter - 500 ml can', 'number-fallback'],
+  ['Oak Porter 2024', 'Oak Porter - 500 ml can', 'number-fallback'],
+  ['Oak Porter #7', 'Oak Porter - 500 ml can', 'different'],
+])('digitIdentity: %s against %s is %s', (input, candidate, expected) => {
+  expect(digitIdentity(readNameDigits(input), readNameDigits(candidate))).toBe(expected);
+  expect(
+    digitIdentity(readNameDigits(input), readNameDigits(candidate), {
+      input: { name: input, brewery: BREWERY },
+      candidate: { name: candidate, brewery: BREWERY },
+    }),
+  ).toBe(expected);
+});
+
+test('the web fallback refuses an entry of another volume', () => {
+  const candidate = { bid: 1, beer_name: 'Bolke Lager - 330 Ml', brewery_name: BREWERY, abv: 5, style: 'Lager' };
+  expect(evaluateCandidate({ brewery: BREWERY, name: 'Bolke Lager - 500 ml can', abv: 5 }, candidate)).toBe('reject:digits');
+  expect(evaluateCandidate({ brewery: BREWERY, name: 'Bolke Lager - 330 ml can', abv: 5 }, candidate)).toBe('accept');
 });
 
 describe('lookupBeer with a container tail', () => {
@@ -170,6 +201,18 @@ describe('Untappd entries that differ only by the container', () => {
     expect(matchId(card, [{ id: 1, name: garden750 }, { id: 2, name: garden330 }])).toBe(1);
   });
 
+  test('a lone entry of another volume is refused', async () => {
+    expect(await lookupBid('Bolke Lager - 500 ml can', [result(1, small.name)])).toBe('not_found');
+    expect(matchId('Bolke Lager - 500 ml can', [small])).toBeNull();
+  });
+
+  test('exact-name stages read the candidate without its tail too', async () => {
+    const kultowe = [result(3, 'Kultowe Mocne 500ml', 'Browar Jan')];
+    expect(await lookupBid('Mocne 500ml', kultowe, 'Kultowe')).toBe(3);
+    const badger = [result(4, 'Smoky Badger - 500 ml bottle', 'Browar Trzebnicky')];
+    expect(await lookupBid('Smoky Badger - 500 ml bottle', badger, 'Browar Trzebnicki')).toBe(4);
+  });
+
   test('a third volume is neither of the two', async () => {
     expect(await lookupBid('Bolke Lager - 500 ml can', [result(1, small.name), result(2, large.name)])).toBe('not_found');
     expect(matchId('Bolke Lager - 500 ml can', [small, large])).toBeNull();
@@ -181,7 +224,7 @@ describe('Untappd entries that differ only by the container', () => {
       { name: 'Oak Porter', brewery: 'Other Side Brewing' },
       { name: 'Oak Porter 2024', brewery: 'Goat Patch Brewing' },
     ];
-    expect(resolveContainerTwins(rows, 500, (r) => r.name, (r) => r.brewery)).toEqual(rows);
-    expect(resolveContainerTwins([], 500, () => '', () => '')).toEqual([]);
+    expect(dropContainerTwins(rows, (r) => r.name, (r) => r.brewery)).toEqual(rows);
+    expect(dropContainerTwins([], () => '', () => '')).toEqual([]);
   });
 });

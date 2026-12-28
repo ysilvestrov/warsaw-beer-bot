@@ -8,7 +8,7 @@
 // The rules below are measured, not guessed (spec 2026-09-16-636-digit-identity-design.md, prototype over
 // 1 658 known-different pairs, 55 known-same pairs and 1 494 live tap links).
 
-import { baseNormalize, stripContainerTail, stripLegalForm, canonicalizeBreweryBrand, expandAnniversaryYearAbbrev, extractAnniversaryYears, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR, HASH_MARKER_BEFORE, BREWERY_NOISE, BREWERY_COLLAB_SEP } from './normalize';
+import { baseNormalize, containerTail, stripContainerTail, stripLegalForm, canonicalizeBreweryBrand, expandAnniversaryYearAbbrev, extractAnniversaryYears, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR, HASH_MARKER_BEFORE, BREWERY_NOISE, BREWERY_COLLAB_SEP } from './normalize';
 import { isAleStyle } from './czech-grade';
 
 export interface DigitIdentityContext {
@@ -37,6 +37,8 @@ export interface NameDigits {
   romans?: string[];
   /** #953: Anniversary year count (`10Y` / `10 Years` -> `10`), omitted when empty. */
   anniversaryYears?: string[];
+  /** #1164: volume of the container cut from the end of the name, in ml; omitted when there is none. */
+  containerMl?: number;
 }
 
 // `same` > `year-fallback` > `number-fallback` > `different`. The two fallbacks are "acceptable when nothing better
@@ -454,7 +456,9 @@ function readProfile(
 }
 
 export function readNameDigits(name: string): NameDigits {
-  return readProfile(name);
+  const digits = readProfile(name);
+  const tail = containerTail(name);
+  return tail ? { ...digits, containerMl: tail.ml } : digits;
 }
 
 function differentNonEmptySets(a: readonly string[], b: readonly string[]): boolean {
@@ -545,6 +549,21 @@ export function digitIdentity(
   candidate: NameDigits,
   context?: DigitIdentityContext,
 ): DigitIdentity {
+  // #1164: the container never makes a card another beer than its plain name. Two different containers are two entries,
+  // though, and one only the candidate carries is something the input does not claim: the weakest fallback, like a number.
+  const inputMl = input.containerMl;
+  const candidateMl = candidate.containerMl;
+  if (inputMl !== undefined && candidateMl !== undefined && inputMl !== candidateMl) return 'different';
+  const identity = nameDigitIdentity(input, candidate, context);
+  const candidateOnlyContainer = inputMl === undefined && candidateMl !== undefined;
+  return candidateOnlyContainer && identity !== 'different' ? 'number-fallback' : identity;
+}
+
+function nameDigitIdentity(
+  input: NameDigits,
+  candidate: NameDigits,
+  context?: DigitIdentityContext,
+): DigitIdentity {
   if (context) {
     const firstInput = readProfileWithPolishAnchors(context.input.name, context, 'input');
     const firstCandidate = readProfileWithPolishAnchors(context.candidate.name, context, 'candidate');
@@ -615,7 +634,8 @@ export function digitIdentity(
  * Two texts of the same kind — a tap name against an existing orphan's tap name (`ensureOrphan`, #617). Neither is
  * Untappd's, so there are no roles: they are one orphan only if neither direction is `different`. A
  * `number-fallback` one way is always `different` the other way (its candidate-only number is the reverse
- * direction's uncovered input number), so no separate check is needed.
+ * direction's uncovered input number), so no separate check is needed. The exception is a container on one side
+ * only (#1164): a card with it and a card without it are one orphan.
  */
 export function digitsCompatibleAsPeers(a: string, b: string, context?: DigitIdentityContext): boolean {
   const digitsA = readNameDigits(a);

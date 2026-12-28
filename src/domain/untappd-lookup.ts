@@ -13,7 +13,7 @@ import {
   stripBreweryFromName,
   leadingRun,
 } from './matcher';
-import { baseNormalize, containerTail, resolveContainerTwins, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripLeadingCategoryDescriptor, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
+import { baseNormalize, dropContainerTwins, stripContainerTail, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripLeadingCategoryDescriptor, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
 import { styleNameIdentity, survivingRawNameTokens, qualifiedNameIdentity, styleTranslationGroup } from './style-identity';
 import { extractGrade, isAleStyle, isDark, extraDescriptorCount } from './czech-grade';
 import {
@@ -68,8 +68,6 @@ export interface LookupArgs {
   style?: string | null;
   abv?: number | null;
   search: BeerSearch;
-  // #1164: volume of the container cut from the original name; set by lookupBeer itself for its retries.
-  containerMl?: number | null;
 }
 
 // Split a brewery name into individual parts for search queries.
@@ -331,6 +329,7 @@ function hasExactBrandRemainder(
 ): boolean {
   const target = baseNormalize(inputName);
   if (target.length === 0) return false;
+  candidateName = stripContainerTail(candidateName);
   const numericTokens = (value: string) =>
     baseNormalize(value).split(' ').filter((token) => /\p{N}/u.test(token));
   if (numericTokens(candidateName).join(' ') !== numericTokens(inputName).join(' ')) return false;
@@ -794,9 +793,7 @@ export async function lookupBeer(
   leadingDescriptorRetried = false,
 ): Promise<LookupOutcome> {
   // #1164: cut the container once, before any stage reads the raw name; the retries below inherit the clean name.
-  const tail = containerTail(rawArgs.name);
-  const containerMl = rawArgs.containerMl ?? tail?.ml ?? null;
-  const args: LookupArgs = { ...rawArgs, name: tail?.base ?? rawArgs.name, containerMl };
+  const args: LookupArgs = { ...rawArgs, name: stripContainerTail(rawArgs.name) };
   const { brewery, name, abv = null } = args;
   const inputBreweryAliases = breweryAliases(brewery);
   const normalizedInputName = baseNormalize(name);
@@ -830,7 +827,7 @@ export async function lookupBeer(
     }
   }
   const targetNames = fuzzyTargets(name, brewery);
-  const inputDigits = originalDigits ?? readNameDigits(name);
+  const inputDigits = originalDigits ?? readNameDigits(rawArgs.name);
   const identityName = originalName ?? name;
   const inputContext = { name: identityName, style: args.style, brewery: args.brewery };
   const hasExplicitSeriesMarker = HAS_SERIES_MARKER.test(identityName);
@@ -1028,7 +1025,7 @@ export async function lookupBeer(
       if (isAlcoholClassMismatch(abv, reconstructedRaw, result)) continue;
       if (styleFamiliesContradict(reconstructedRaw, result.brewery_name, result.beer_name, result.brewery_name)) continue;
       if (
-        digitIdentity(readNameDigits(reconstructedRaw), readNameDigits(result.beer_name), {
+        digitIdentity({ ...readNameDigits(reconstructedRaw), containerMl: inputDigits.containerMl }, readNameDigits(result.beer_name), {
           input: { name: reconstructedRaw, style: args.style, brewery: result.brewery_name },
           candidate: { name: result.beer_name, style: result.style, brewery: result.brewery_name },
         }) === 'different'
@@ -1344,7 +1341,7 @@ export async function lookupBeer(
           !isDescriptorAbvMismatch(abv, b.result.abv) &&
           (!abvFits(r) || abvFits(b.result)),
       );
-    const results = resolveContainerTwins(judged
+    const results = dropContainerTwins(judged
       .filter(
         (j) =>
           j.identity !== 'different' &&
@@ -1358,7 +1355,7 @@ export async function lookupBeer(
           j.styleOk,
       )
       .filter((j) => !styleGate.vetoed || styleGate.confirms(j.result.beer_name, j.result.brewery_name))
-      .map((j) => j.result), containerMl, (r) => r.beer_name, (r) => r.brewery_name);
+      .map((j) => j.result), (r) => r.beer_name, (r) => r.brewery_name);
     const isCollabSideBrewery = (side: string, candBrewery: string[]): boolean => {
       const sideNorm = normalizeBrewery(side);
       return (
@@ -1472,7 +1469,7 @@ export async function lookupBeer(
       // Untappd alternative names (alias_alt). Both feed one candidate set, so a
       // primary-name bid and a different alias_alt bid stay ambiguous.
       const primaryNameMatches = (result: SearchResult): boolean =>
-        baseNormalize(result.beer_name) === exactTarget;
+        baseNormalize(stripContainerTail(result.beer_name)) === exactTarget;
       const exactCandidates = results.filter(
         (result) =>
           primaryNameMatches(result) ||

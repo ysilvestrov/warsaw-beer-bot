@@ -222,8 +222,10 @@ export function stripUnmarkedRomanCalendarYears(raw: string): string {
 }
 
 const CONTAINER_WORD = '(?:cans?|bottles?|keg)';
+// `19,500 ml` is `19` and 500 ml, never 19.5: a decimal has one or two digits, three only after a zero (`0,473 l`).
+const VOLUME_NUMBER = '0[.,]\\d{1,3}|[1-9]\\d*(?:[.,]\\d{1,2})?';
 const CONTAINER_TAIL = new RegExp(
-  `(?<=[\\p{L}\\p{N}\\p{P}])(?:\\s*[-–—,:]\\s*|\\s+)(?:${CONTAINER_WORD}\\s+)?(\\d+(?:[.,]\\d+)?)\\s*(ml|cl|l)(?:\\s+${CONTAINER_WORD})?\\s*$`,
+  `(?<=[\\p{L}\\p{N}\\p{P}])(?:\\s*[-–—,:]\\s*|\\s+)(${CONTAINER_WORD}\\s+)?(${VOLUME_NUMBER})(\\s*)(ml|cl|l)(\\s+${CONTAINER_WORD})?\\s*$`,
   'iu',
 );
 const ML_PER_UNIT: Record<string, number> = { ml: 1, cl: 10, l: 1000 };
@@ -234,45 +236,33 @@ const ML_PER_UNIT: Record<string, number> = { ml: 1, cl: 10, l: 1000 };
 export function containerTail(name: string): { base: string; ml: number } | null {
   const match = CONTAINER_TAIL.exec(name);
   if (!match) return null;
+  const [, wordBefore, amount, gap, rawUnit, wordAfter] = match;
+  const unit = rawUnit.toLowerCase();
+  // `Vol. 3 L` may be a number and an initial; whole litres written apart need a container word.
+  if (unit === 'l' && gap !== '' && /^\d+$/.test(amount) && !wordBefore && !wordAfter) return null;
   const base = name.slice(0, match.index).trim();
   if (!/[\p{L}\p{N}]/u.test(base)) return null;
-  return { base, ml: Math.round(Number(match[1].replace(',', '.')) * ML_PER_UNIT[match[2].toLowerCase()]) };
+  return { base, ml: Math.round(Number(amount.replace(',', '.')) * ML_PER_UNIT[unit]) };
 }
 
 export function stripContainerTail(name: string): string {
   return containerTail(name)?.base ?? name;
 }
 
-// Untappd sometimes lists the same name both plain and with a container tail, as separate beers. With the tail
-// ignored they would tie, so the plain entry wins. Without a plain one, entries of several volumes are told apart by
-// the input's own volume: none of them equal → none is this beer.
-export function resolveContainerTwins<T>(
+// Untappd sometimes lists the same name both plain and with a container tail, as separate beers. A card with a tail
+// reads as `same` against either, so without this they would tie; the plain entry wins.
+export function dropContainerTwins<T>(
   rows: readonly T[],
-  inputMl: number | null,
   nameOf: (row: T) => string,
   breweryOf: (row: T) => string,
 ): T[] {
   const read = rows.map((row) => {
     const tail = containerTail(nameOf(row));
-    return {
-      row,
-      ml: tail?.ml ?? null,
-      key: `${normalizeBrewery(breweryOf(row))}|${baseNormalize(tail?.base ?? nameOf(row))}`,
-    };
+    return { row, tailed: tail !== null, key: `${normalizeBrewery(breweryOf(row))}|${baseNormalize(tail?.base ?? nameOf(row))}` };
   });
-  if (read.every((r) => r.ml === null)) return [...rows];
-  const plain = new Set(read.filter((r) => r.ml === null).map((r) => r.key));
-  const volumes = new Map<string, Set<number>>();
-  for (const { key, ml } of read) {
-    if (ml !== null) volumes.set(key, (volumes.get(key) ?? new Set()).add(ml));
-  }
-  return read
-    .filter(({ key, ml }) => {
-      if (ml === null) return true;
-      if (plain.has(key)) return false;
-      return inputMl === null || volumes.get(key)!.size === 1 || ml === inputMl;
-    })
-    .map(({ row }) => row);
+  if (!read.some((r) => r.tailed)) return [...rows];
+  const plain = new Set(read.filter((r) => !r.tailed).map((r) => r.key));
+  return read.filter((r) => !r.tailed || !plain.has(r.key)).map((r) => r.row);
 }
 
 export function normalizeName(s: string): string {
