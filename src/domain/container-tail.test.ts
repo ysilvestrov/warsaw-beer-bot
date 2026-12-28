@@ -84,10 +84,10 @@ describe('containerTail', () => {
 });
 
 test.each([
-  ['Porter 500ml', 'Porter'],
+  ['Porter 500ml', 'porter'],
   ['1664 - 500 ml can', '1664'],
-])('the unfiltered identity of %s is that of %s', (name, clean) => {
-  expect(nameIdentity(name, 'birbant')).toEqual(nameIdentity(clean, 'birbant'));
+])('the unfiltered identity of %s is %s', (name, value) => {
+  expect(nameIdentity(name, 'birbant')).toEqual({ value, restored: true });
 });
 
 test.each([
@@ -204,6 +204,11 @@ describe('Untappd entries that differ only by the container', () => {
   test('a lone entry of another volume is refused', async () => {
     expect(await lookupBid('Bolke Lager - 500 ml can', [result(1, small.name)])).toBe('not_found');
     expect(matchId('Bolke Lager - 500 ml can', [small])).toBeNull();
+  });
+
+  test('a translated style name matches an entry with a container tail', async () => {
+    const weissbier = [result(5, 'Weissbier - 500 ml bottle', 'Birbant', 5)];
+    expect(await lookupBid('Hefeweizen', weissbier, 'Birbant', 5)).toBe(5);
   });
 
   test('exact-name stages read the candidate without its tail too', async () => {

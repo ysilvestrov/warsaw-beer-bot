@@ -17,7 +17,7 @@ import {
 } from '../../storage/beers';
 import { isNotABeer, reviewClassOf } from '../../storage/enrich_failures';
 import { findActiveDispositionForBeer, findActiveDispositionForCard } from '../../storage/legacy-orphan-dispositions';
-import { normalizeBrewery, normalizeName, searchQueryLadder } from '../../domain/normalize';
+import { dropContainerTwins, normalizeBrewery, normalizeName, searchQueryLadder } from '../../domain/normalize';
 import { digitIdentity, readNameDigits } from '../../domain/digit-identity';
 import { styleNameIdentity } from '../../domain/style-identity';
 import { styleCompatibleRows } from '../../domain/style-veto';
@@ -147,7 +147,10 @@ const ROW_TIERS = ['same', 'year-fallback'] as const;
 
 function pickRowByDigits(cardName: string, rows: BeerRow[], cardStyle?: string | null, cardBrewery?: string): BeerRow | null {
   const card = readNameDigits(cardName);
-  const judged = rows.map((row) => ({ row, identity: digitIdentity(card, readNameDigits(row.name), {
+  // #1164: of two linked rows, the plain one beats its twin with a container tail. Orphans do not take part: an unlinked
+  // plain row must not hide the card's own linked one.
+  const linked = new Set(dropContainerTwins(rows.filter((r) => r.untappd_id !== null), (r) => r.name, (r) => r.brewery));
+  const judged = rows.filter((r) => r.untappd_id === null || linked.has(r)).map((row) => ({ row, identity: digitIdentity(card, readNameDigits(row.name), {
     input: { name: cardName, style: cardStyle, brewery: cardBrewery },
     candidate: { name: row.name, style: row.style, brewery: row.brewery },
   }) }));

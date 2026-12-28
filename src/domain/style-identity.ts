@@ -1,4 +1,4 @@
-import { stripSearchNoise, baseNormalize, BREWERY_NOISE } from './normalize';
+import { stripContainerTail, stripSearchNoise, baseNormalize, BREWERY_NOISE } from './normalize';
 
 /**
  * Strip a brewery duplicated into a normalized name (e.g. title "PRIMÁTOR Free Mother
@@ -84,12 +84,12 @@ export function survivingRawNameTokens(rawName: string, breweryNorm: string): st
 /**
  * Keep non-numeric parentheticals, bracketed adjuncts, and series prefixes that
  * `stripSearchNoise` drops, so an edition qualifier on either side vetoes rescue;
- * only specs, quotes, and trailing punctuation are removed.
+ * only specs, quotes, trailing punctuation and a container tail (#1164) are removed.
  */
 export function qualifiedNameIdentity(rawName: string, breweryNorm: string): string {
   return stripBreweryFromName(
     baseNormalize(
-      rawName
+      stripContainerTail(rawName)
         .replace(/\d+(?:[.,]\d+)?\s*°(?:\s*[·•∙]\s*[<>]?\s*\d+(?:[.,]\d+)?\s*%?)?/gu, ' ')
         .replace(/[<>]?\s*\d+(?:[.,]\d+)?\s*%/g, ' ')
         .replace(/\b(?:alc|abv|ibu)\b/gi, ' ')

@@ -1555,6 +1555,40 @@ describe('#663 ensureBeerRow isolates style-only cards by styleNameIdentity', ()
 });
 
 
+describe('#1164 linked rows that differ only by the container', () => {
+  const BREWERY = 'Nepo Brewing';
+  const row = (db: ReturnType<typeof setup>['db'], untappd_id: number | null, name: string) =>
+    db.prepare(
+      `INSERT INTO beers (untappd_id, name, brewery, rating_global, normalized_name, normalized_brewery)
+       VALUES (?, ?, ?, 3.9, ?, ?)`,
+    ).run(untappd_id, name, BREWERY, normalizeName(name), normalizeBrewery(BREWERY));
+  const answer = async (app: Hono<ApiEnv>, name: string) =>
+    (await post(app, '/enrich/result', {
+      brewery: BREWERY, name, algolia: { hits: [] }, pageUrl: 'https://piwnemosty.pl/',
+    })).json();
+
+  it.each(['Oak Origo', 'Oak Origo - 500 ml can'])('%s takes the plain row, not the older one', async (name) => {
+    const { db, app } = setup();
+    row(db, 1, 'Oak Origo - 500ml Bottle');
+    row(db, 2, 'Oak Origo');
+    expect(await answer(app, name)).toEqual({ status: 'matched', untappd_id: 2, rating_global: 3.9 });
+  });
+
+  it('a card takes the row of its own volume, not the older one', async () => {
+    const { db, app } = setup();
+    row(db, 1, 'Oak Origo - 330 Ml');
+    row(db, 2, 'Oak Origo - 750 Ml');
+    expect(await answer(app, 'Oak Origo - 750 ml bottle')).toEqual({ status: 'matched', untappd_id: 2, rating_global: 3.9 });
+  });
+
+  it('an unlinked plain row does not hide the linked row of the card', async () => {
+    const { db, app } = setup();
+    row(db, 1, 'Oak Origo - 500 ml can');
+    row(db, null, 'Oak Origo');
+    expect(await answer(app, 'Oak Origo - 500 ml can')).toEqual({ status: 'matched', untappd_id: 1, rating_global: 3.9 });
+  });
+});
+
 describe('#665 card row identity with Czech grades', () => {
   test.each([['Czech Lager', undefined], [null, 'Czech Lager']])(
     'candidates create a ten orphan rather than reuse twelve, styles %s / %s', async (rowStyle, cardStyle) => {
