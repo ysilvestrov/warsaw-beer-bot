@@ -32,21 +32,22 @@
 `stripContainerTail(name): string`. Виклики: `stripSearchNoise`; `readProfileWithPolishAnchors`
 (`digit-identity.ts`); запасне читання `nameIdentity`; вхід `lookupBeer`.
 
-- [ ] Таблиця §2 як `test.each`; П4 і П5 як тести `lookupBeer`/`matchBeer`; червоні → зелені
-- [ ] П'ять тестів #353/#862 за §4; пропуск рівних щаблів — на `Mind Haze CAN`
+- [x] Таблиця §2 як `test.each`; П4 і П5 як тести `lookupBeer`/`matchBeer`; червоні → зелені
+- [x] П'ять тестів #353/#862 за §4; пропуск рівних щаблів — на `Mind Haze CAN`
 
 ### Задача 2: близнюки
 
-`resolveContainerTwins(rows, inputMl: number | null, nameOf, breweryOf)` у `normalize.ts`;
-`LookupArgs.containerMl?: number | null` несе об'єм крізь ретраї.
+`NameDigits.containerMl?: number`; `digitIdentity` за таблицею §2; `dropContainerTwins(rows, nameOf, breweryOf)`
+у `normalize.ts`, виклики в `lookupBeer` і матчері.
 
-- [ ] П6 і П7: пошук і матчер, обидва порядки
+- [x] П6 і П7: пошук і матчер, обидва порядки
 
 ### Задача 3: сховище
 
 `src/storage/container-tail.test.ts`, без змін коду.
 
-- [ ] (а) стара сирота → `matched`; (б) дублікат → `merged`, один рядок з bid; (в) ключі `origo` і
+- [x] (а) стара сирота → `matched`; (б) дублікат → `merged`, один рядок з bid; (в) ключі `origo` і
   `origo ml can` співіснують
+- [x] Чекін, `ensureOrphan` і злиття дублікатів розрізняють об'єми (знахідки наскрізного рев'ю)
 
 Наприкінці: гейт і наскрізне рев'ю ядра.
