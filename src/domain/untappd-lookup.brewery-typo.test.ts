@@ -219,12 +219,16 @@ describe('#1128 typo rescue reads the candidate alias_alt names', () => {
     expect(out.kind).toBe('not_found');
   });
 
-  test.each([false, true])('keeps a primary-name bid and a different alias_alt bid ambiguous regardless of order (reversed=%s)', async (reversed) => {
-    const candidates: SearchResult[] = [
-      { bid: 81, beer_name: 'Sourtime Agrest', brewery_name: 'Maryensztadt', style: 'Sour - Fruited', abv: 3.5, global_rating: 3.5 },
-      { ...sourtime, bid: 82 },
-    ];
-    const search = fakeSearch(() => reversed ? [...candidates].reverse() : candidates);
+  const primaryBid: SearchResult = {
+    bid: 81, beer_name: 'Sourtime Agrest', brewery_name: 'Maryensztadt', style: 'Sour - Fruited', abv: 3.5, global_rating: 3.5,
+  };
+  const aliasBid: SearchResult = { ...sourtime, bid: 82 };
+
+  test.each([
+    ['primary first', [primaryBid, aliasBid]],
+    ['alias_alt first', [aliasBid, primaryBid]],
+  ])('keeps a primary-name bid and a different alias_alt bid ambiguous (%s)', async (_order, candidates) => {
+    const search = fakeSearch(() => candidates);
 
     const out = await lookupBeer({ brewery: 'Marynensztadt Brewery', name: 'SOURTIME AGREST', abv: 3.5, search });
 
@@ -241,6 +245,31 @@ describe('#1128 typo rescue reads the candidate alias_alt names', () => {
 
     assert(out.kind === 'matched');
     expect(out.result.bid).toBe(2238568);
+  });
+
+  test('treats a bid with any primary-name result as a primary match, so an unknown input ABV still rescues', async () => {
+    const search = fakeSearch(() => [
+      sourtime,
+      { ...sourtime, beer_name: 'Sourtime Agrest', alias_alt: [] },
+    ]);
+
+    const out = await lookupBeer({ brewery: 'Marynensztadt Brewery', name: 'SOURTIME AGREST', search });
+
+    assert(out.kind === 'matched');
+    expect(out.result.bid).toBe(2238568);
+  });
+
+  const zeroAbvTwin: SearchResult = { ...sourtime, beer_name: 'Sourtime Gooseberry', alias_alt: [], abv: 0 };
+
+  test.each([
+    ['alias_alt row first', [sourtime, zeroAbvTwin]],
+    ['zero-ABV row first', [zeroAbvTwin, sourtime]],
+  ])('requires a known ABV on every result of an alias_alt-only bid (%s)', async (_order, candidates) => {
+    const search = fakeSearch(() => candidates);
+
+    const out = await lookupBeer({ brewery: 'Marynensztadt Brewery', name: 'SOURTIME AGREST', abv: 3.5, search });
+
+    expect(out.kind).toBe('not_found');
   });
 
   test('requires alias_alt equality, not containment', async () => {
