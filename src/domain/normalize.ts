@@ -250,8 +250,8 @@ export function stripContainerTail(name: string): string {
 }
 
 // Untappd sometimes lists the same name both plain and with a container tail, as separate beers. A card with a tail
-// reads as `same` against either, so without this they would tie; the plain entry wins. Pass only rows that already
-// passed the digit gate: the key drops markers (`#2024` / `2024`), and a refused plain row must not displace anything.
+// reads as `same` against either, so without this they would tie; the plain entry wins. Pass only rows of
+// one digit-identity tier: the key drops markers (`#2024` / `2024`), and a weaker plain row must not displace a better one.
 export function dropContainerTwins<T>(
   rows: readonly T[],
   nameOf: (row: T) => string,

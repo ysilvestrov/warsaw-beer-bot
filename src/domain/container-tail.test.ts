@@ -220,14 +220,14 @@ describe('Untappd entries that differ only by the container', () => {
     expect(await lookupBid('Smoky Badger - 500 ml bottle', badger, 'Browar Trzebnicki')).toBe(4);
   });
 
-  test('a plain row of other digits does not displace the row with a container', () => {
+  test('a plain row that matches weaker does not displace the row with a container', () => {
     const rows = [{ id: 1, name: 'Oak Porter 2024 - 500 ml can' }, { id: 2, name: 'Oak Porter #2024' }];
-    expect(matchId('Oak Porter 2024', rows)).toBe(1);
+    expect(matchId('Oak Porter 2024 - 500 ml can', rows)).toBe(1);
     const garden = [
       { id: 1, name: 'Forgoten Tropical Garden 2024 - 500 ml can' },
       { id: 2, name: 'Forgoten Tropical Garden #2024' },
     ];
-    expect(matchId('Forgotten Tropical Garden 2024', garden)).toBe(1);
+    expect(matchId('Forgotten Tropical Garden 2024 - 500 ml can', garden)).toBe(1);
   });
 
   test('a bare brand with a container does not reach the fuzzy stage', () => {
