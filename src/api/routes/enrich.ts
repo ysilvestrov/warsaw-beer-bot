@@ -147,15 +147,18 @@ const ROW_TIERS = ['same', 'year-fallback'] as const;
 
 function pickRowByDigits(cardName: string, rows: BeerRow[], cardStyle?: string | null, cardBrewery?: string): BeerRow | null {
   const card = readNameDigits(cardName);
-  // #1164: of two linked rows, the plain one beats its twin with a container tail. Orphans do not take part: an unlinked
-  // plain row must not hide the card's own linked one.
-  const linked = new Set(dropContainerTwins(rows.filter((r) => r.untappd_id !== null), (r) => r.name, (r) => r.brewery));
-  const judged = rows.filter((r) => r.untappd_id === null || linked.has(r)).map((row) => ({ row, identity: digitIdentity(card, readNameDigits(row.name), {
+  const judged = rows.map((row) => ({ row, identity: digitIdentity(card, readNameDigits(row.name), {
     input: { name: cardName, style: cardStyle, brewery: cardBrewery },
     candidate: { name: row.name, style: row.style, brewery: row.brewery },
-  }) }));
+  }) })).filter((j) => j.identity !== 'different');
+  // #1164: of two linked rows, the plain one beats its twin with a container tail. Orphans do not take part: an unlinked
+  // plain row must not hide the card's own linked one.
+  const linked = new Set(
+    dropContainerTwins(judged.filter((j) => j.row.untappd_id !== null), (j) => j.row.name, (j) => j.row.brewery),
+  );
+  const eligible = judged.filter((j) => j.row.untappd_id === null || linked.has(j));
   for (const tier of ROW_TIERS) {
-    const hit = judged.find((j) => j.identity === tier);
+    const hit = eligible.find((j) => j.identity === tier);
     if (hit) return hit.row;
   }
   return null;

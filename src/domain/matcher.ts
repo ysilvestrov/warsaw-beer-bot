@@ -1,5 +1,5 @@
 import { Searcher, fuzzy } from 'fast-fuzzy';
-import { normalizeName, normalizeBrewery, baseNormalize, dropContainerTwins, BREWERY_COLLAB_SEP, COLLAB_SEP, NAME_COLLAB_SEP, BREWERY_NOISE, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR, HASH_MARKER_BEFORE } from './normalize';
+import { normalizeName, normalizeBrewery, baseNormalize, dropContainerTwins, stripContainerTail, BREWERY_COLLAB_SEP, COLLAB_SEP, NAME_COLLAB_SEP, BREWERY_NOISE, parseRomanCalendarYear, ROMAN_CALENDAR_YEAR, HASH_MARKER_BEFORE } from './normalize';
 import { aliasNeighbors, aliasKeys } from './brewery-aliases';
 import { czechGradesContradict, digitIdentity, readNameDigits, type DigitIdentityContext } from './digit-identity';
 import { styleNameIdentity, stripBreweryFromName } from './style-identity';
@@ -231,7 +231,7 @@ function isBareBrandName(name: string, brewery: string): boolean {
     breweryAliases(brewery).flatMap((alias) => alias.split(' ')).filter(Boolean),
   );
   if (brandTokens.size === 0) return false;
-  const nameTokens = baseNormalize(name).split(' ').filter(Boolean);
+  const nameTokens = baseNormalize(stripContainerTail(name)).split(' ').filter(Boolean);
   return nameTokens.length > 0 && nameTokens.every((token) => brandTokens.has(token));
 }
 
@@ -425,8 +425,6 @@ export function matchPrepared(
   }
 
   if (exacts.length) {
-    // #1164: a plain row beats its twin with a container tail.
-    exacts = dropContainerTwins(exacts, (c) => c.name, (c) => c.brewery);
     // #636: the normalized key carries no digits, so an exact hit may be another number or vintage of
     // the same series (`Juicy Trap #19` / `#20`). A row whose digits are `different` is never this beer.
     // exacts is id DESC, so each group below keeps "most recent first".
@@ -436,11 +434,14 @@ export function matchPrepared(
     const same: PreparedBeer[] = [];
     const yearFallback: PreparedBeer[] = [];
     const numberFallback: PreparedBeer[] = [];
-    for (const c of exacts) {
-      const identity = digitIdentity(inputDigits, readNameDigits(c.name), contextFor(c));
+    const judged = exacts
+      .map((c) => ({ c, identity: digitIdentity(inputDigits, readNameDigits(c.name), contextFor(c)) }))
+      .filter((j) => j.identity !== 'different');
+    // #1164: a plain row beats its twin with a container tail.
+    for (const { c, identity } of dropContainerTwins(judged, (j) => j.c.name, (j) => j.c.brewery)) {
       if (identity === 'same') same.push(c);
       else if (identity === 'year-fallback') yearFallback.push(c);
-      else if (identity === 'number-fallback') numberFallback.push(c);
+      else numberFallback.push(c);
     }
 
     if (inputDigits.years.length === 0) {
@@ -509,26 +510,22 @@ export function matchPrepared(
   // Complete the veto pass before requiring positive evidence, even if the rejected
   // result comes after the shortest-key sibling in fuzzy score order.
   const graded = gradeVetoed ? eligible.filter((result) => confirmsGrade(result.item)) : eligible;
-  const results = dropContainerTwins(
-    graded.filter((result) => confirmsStyleIfVetoed(result.item)),
-    (result) => result.item.name,
-    (result) => result.item.brewery,
-  );
+  const results = graded.filter((result) => confirmsStyleIfVetoed(result.item));
   if (!results.length) return null;
   // #636: the fuzzy key has no digits either — rows of one series (same digit-free key) tie at the top score, and
   // the searcher returns them in catalog order. Among THOSE rows, `same`/`year-fallback` beats `number-fallback`;
   // `different` never wins. A tied row of another name is not considered: which of two different names wins a tie
   // is not a digit question, and the diverge check below keeps judging the first one, as before.
-  let best: (typeof results)[number] | null = null;
-  let bestRank = Infinity;
+  const tied: { r: (typeof results)[number]; rank: number }[] = [];
   for (const r of results) {
     if (r.score !== results[0].score) break;
     if (r.item.nameNorm !== results[0].item.nameNorm) continue;
     const identity = digitIdentity(inputDigits, readNameDigits(r.item.name), contextFor(r.item));
-    const rank = identity === 'different' ? Infinity : identity === 'number-fallback' ? 1 : 0;
-    if (rank < bestRank) { best = r; bestRank = rank; }
-    if (bestRank === 0) break;
+    if (identity !== 'different') tied.push({ r, rank: identity === 'number-fallback' ? 1 : 0 });
   }
+  // #1164: a plain row beats its twin with a container tail.
+  const ranked = dropContainerTwins(tied, (t) => t.r.item.name, (t) => t.r.item.brewery);
+  const best = (ranked.find((t) => t.rank === 0) ?? ranked[0])?.r ?? null;
   if (!best) return null;
   // Reject a fuzzy candidate that diverges from the input on content tokens — a different
   // flavour variant of the same base beer, which must not inherit drunk/rating data.

@@ -1341,7 +1341,7 @@ export async function lookupBeer(
           !isDescriptorAbvMismatch(abv, b.result.abv) &&
           (!abvFits(r) || abvFits(b.result)),
       );
-    const results = dropContainerTwins(judged
+    const admitted = judged
       .filter(
         (j) =>
           j.identity !== 'different' &&
@@ -1355,7 +1355,9 @@ export async function lookupBeer(
           j.styleOk,
       )
       .filter((j) => !styleGate.vetoed || styleGate.confirms(j.result.beer_name, j.result.brewery_name))
-      .map((j) => j.result), (r) => r.beer_name, (r) => r.brewery_name);
+      .map((j) => j.result);
+    const withoutTwins = (rows: SearchResult[]) => dropContainerTwins(rows, (r) => r.beer_name, (r) => r.brewery_name);
+    const results = withoutTwins(admitted);
     const isCollabSideBrewery = (side: string, candBrewery: string[]): boolean => {
       const sideNorm = normalizeBrewery(side);
       return (
@@ -1364,7 +1366,7 @@ export async function lookupBeer(
       );
     };
 
-    const identityHits = results.filter((result) => {
+    const isIdentityHit = (result: SearchResult): boolean => {
       if (inputBreweryAliases.length === 0) {
         if (nameSides.length <= 1) return false;
         const candBrewery = breweryAliases(result.brewery_name);
@@ -1395,7 +1397,8 @@ export async function lookupBeer(
         inputIdentityAliases.has(baseNormalize(alias)) ||
         inputIdentityAliases.has(normalizeIdentityAlias(alias)),
       );
-    });
+    };
+    let identityHits = results.filter(isIdentityHit);
 
     // Algolia sometimes splits a complete alternative label at commas in the beer title.
     // Reconstruct only this candidate's identity; the collaborator is not a brewery-wide alias.
@@ -1453,6 +1456,10 @@ export async function lookupBeer(
       const brand = !strict && !relaxed && brandName;
       return { r, strict, relaxed, native, brand, brandName };
     });
+    // #1164: a complete identity alias may sit on the container twin alone; use it when nothing else ties a row to the input.
+    if (identityHits.length === 0 && !tagged.some((t) => t.strict || t.relaxed || t.native || t.brandName)) {
+      identityHits = withoutTwins(admitted.filter(isIdentityHit));
+    }
     const strictPool = tagged.filter((t) => t.strict).map((t) => t.r);
     lastStrictPool = strictPool;
     const relaxedPool = tagged.filter((t) => t.relaxed).map((t) => t.r);
@@ -1465,20 +1472,29 @@ export async function lookupBeer(
       const exactTarget = baseNormalize(name);
       if (!exactTarget) return null;
 
+      const abvContradicts = (result: SearchResult): boolean =>
+        abv != null && result.abv != null && result.abv > 0 && Math.abs(result.abv - abv) > ABV_TOLERANCE;
       // #1128: the input name may equal the candidate's primary name or one of its
       // Untappd alternative names (alias_alt). Both feed one candidate set, so a
       // primary-name bid and a different alias_alt bid stay ambiguous.
+      // #1164: only the primary name is read without its container: the digit gate has compared that volume, not an alias's.
       const primaryNameMatches = (result: SearchResult): boolean =>
         baseNormalize(stripContainerTail(result.beer_name)) === exactTarget;
-      const exactCandidates = results.filter(
+      const exactNamed = admitted.filter(
         (result) =>
           primaryNameMatches(result) ||
           (result.alias_alt ?? []).some((alias) => baseNormalize(alias) === exactTarget),
       );
+      // #1164: ABV is this rescue's evidence, so a plain row it refuses must not displace the twin it accepts.
+      const preferred = withoutTwins(exactNamed);
+      const exactCandidates = preferred.every(abvContradicts)
+        ? exactNamed.filter((result) => !abvContradicts(result))
+        : preferred;
       if (new Set(exactCandidates.map((result) => result.bid)).size !== 1) return null;
 
       const [candidate] = exactCandidates;
-      const evidence = tagged.filter(({ r }) => r.bid === candidate.bid);
+      const exactBids = new Set(exactNamed.map((result) => result.bid));
+      const evidence = tagged.filter(({ r }) => exactBids.has(r.bid));
       if (
         identityBids.has(candidate.bid) ||
         evidence.some(({ strict, relaxed, native, brand, brandName }) =>
@@ -1488,12 +1504,7 @@ export async function lookupBeer(
       if (!exactCandidates.every((result) =>
         hasBoundedBreweryTypo(brewery, result.brewery_name),
       )) return null;
-      if (
-        abv != null &&
-        exactCandidates.some((result) =>
-          result.abv != null && result.abv > 0 && Math.abs(result.abv - abv) > ABV_TOLERANCE,
-        )
-      ) return null;
+      if (exactCandidates.some(abvContradicts)) return null;
 
       const nameTokens = exactTarget.split(' ').filter(Boolean);
       if (

@@ -1581,6 +1581,13 @@ describe('#1164 linked rows that differ only by the container', () => {
     expect(await answer(app, 'Oak Origo - 750 ml bottle')).toEqual({ status: 'matched', untappd_id: 2, rating_global: 3.9 });
   });
 
+  it('a plain row of other digits does not displace the row with a container', async () => {
+    const { db, app } = setup();
+    row(db, 1, 'Oak Origo 2024 - 500 ml can');
+    row(db, 2, 'Oak Origo #2024');
+    expect(await answer(app, 'Oak Origo 2024 - 500 ml can')).toEqual({ status: 'matched', untappd_id: 1, rating_global: 3.9 });
+  });
+
   it('an unlinked plain row does not hide the linked row of the card', async () => {
     const { db, app } = setup();
     row(db, 1, 'Oak Origo - 500 ml can');
