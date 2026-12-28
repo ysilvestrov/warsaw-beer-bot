@@ -200,6 +200,14 @@ describe('#1128 typo rescue reads the candidate alias_alt names', () => {
     expect(out.kind).toBe('not_found');
   });
 
+  test('keeps an alias_alt-only match unresolved when the input ABV is not positive', async () => {
+    const search = fakeSearch(() => [{ ...sourtime, abv: 0.1 }]);
+
+    const out = await lookupBeer({ brewery: 'Marynensztadt Brewery', name: 'SOURTIME AGREST', abv: -0.1, search });
+
+    expect(out.kind).toBe('not_found');
+  });
+
   test('never rescues a one-token name through alias_alt, even with two compatible ABVs', async () => {
     const search = fakeSearch(() => [
       { bid: 80, beer_name: 'Hefe Weissbier', brewery_name: 'Raben Craft', style: 'Hefeweizen', abv: 5.2, global_rating: 3.5,
