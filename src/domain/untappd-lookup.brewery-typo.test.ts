@@ -152,3 +152,102 @@ describe('#407 confirmation-only brewery typo rescue', () => {
     expect(calledQueries).toHaveLength(1);
   });
 });
+
+describe('#1128 typo rescue reads the candidate alias_alt names', () => {
+  // Live search answer for `Marynensztadt SOURTIME AGREST` (issue #1128, 2026-12-27): the only
+  // candidate carries the shop's Polish name as its Untappd alternative name.
+  const sourtime: SearchResult = {
+    bid: 2238568,
+    beer_name: 'Sourtime Gooseberry',
+    brewery_name: 'Maryensztadt',
+    style: 'Sour - Fruited',
+    abv: 3.5,
+    global_rating: null,
+    brewery_alias: ['Browar Maryensztadt', 'browar rzemieslniczy maryensztadt'],
+    alias_alt: ['Sourtime Agrest'],
+  };
+
+  test('rescues the live #1128 row whose name equals only the alias_alt of the sole candidate', async () => {
+    const search = fakeSearch(() => [sourtime]);
+
+    const out = await lookupBeer({ brewery: 'Marynensztadt Brewery', name: 'SOURTIME AGREST', abv: 3.5, search });
+
+    assert(out.kind === 'matched');
+    expect(out.result.bid).toBe(2238568);
+  });
+
+  test('keeps an alias_alt-only match unresolved when the input ABV is unknown', async () => {
+    const search = fakeSearch(() => [sourtime]);
+
+    const out = await lookupBeer({ brewery: 'Marynensztadt Brewery', name: 'SOURTIME AGREST', search });
+
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('keeps an alias_alt-only match unresolved when the candidate ABV is zero', async () => {
+    const search = fakeSearch(() => [{ ...sourtime, abv: 0 }]);
+
+    const out = await lookupBeer({ brewery: 'Marynensztadt Brewery', name: 'SOURTIME AGREST', abv: 3.5, search });
+
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('keeps an alias_alt-only match unresolved when the ABVs differ beyond tolerance', async () => {
+    const search = fakeSearch(() => [sourtime]);
+
+    const out = await lookupBeer({ brewery: 'Marynensztadt Brewery', name: 'SOURTIME AGREST', abv: 6.0, search });
+
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('never rescues a one-token name through alias_alt, even with two compatible ABVs', async () => {
+    const search = fakeSearch(() => [
+      { bid: 80, beer_name: 'Hefe Weissbier', brewery_name: 'Raben Craft', style: 'Hefeweizen', abv: 5.2, global_rating: 3.5,
+        alias_alt: ['Weizen'] },
+    ]);
+
+    const out = await lookupBeer({ brewery: 'Raven', name: 'Weizen', abv: 5.2, search });
+
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('keeps the brewery typo gate: an unrelated brewery is not rescued through alias_alt', async () => {
+    const search = fakeSearch(() => [sourtime]);
+
+    const out = await lookupBeer({ brewery: 'Kowalski Brewery', name: 'SOURTIME AGREST', abv: 3.5, search });
+
+    expect(out.kind).toBe('not_found');
+  });
+
+  test.each([false, true])('keeps a primary-name bid and a different alias_alt bid ambiguous regardless of order (reversed=%s)', async (reversed) => {
+    const candidates: SearchResult[] = [
+      { bid: 81, beer_name: 'Sourtime Agrest', brewery_name: 'Maryensztadt', style: 'Sour - Fruited', abv: 3.5, global_rating: 3.5 },
+      { ...sourtime, bid: 82 },
+    ];
+    const search = fakeSearch(() => reversed ? [...candidates].reverse() : candidates);
+
+    const out = await lookupBeer({ brewery: 'Marynensztadt Brewery', name: 'SOURTIME AGREST', abv: 3.5, search });
+
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('counts one bid seen by primary name and by alias_alt as one candidate', async () => {
+    const search = fakeSearch(() => [
+      { ...sourtime, beer_name: 'Sourtime Agrest', alias_alt: [] },
+      sourtime,
+    ]);
+
+    const out = await lookupBeer({ brewery: 'Marynensztadt Brewery', name: 'SOURTIME AGREST', abv: 3.5, search });
+
+    assert(out.kind === 'matched');
+    expect(out.result.bid).toBe(2238568);
+  });
+
+  test('requires alias_alt equality, not containment', async () => {
+    const search = fakeSearch(() => [{ ...sourtime, alias_alt: ['Sourtime Agrest Rose'] }]);
+
+    const out = await lookupBeer({ brewery: 'Marynensztadt Brewery', name: 'SOURTIME AGREST', abv: 3.5, search });
+
+    expect(out.kind).toBe('not_found');
+  });
+});
