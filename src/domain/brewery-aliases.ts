@@ -170,7 +170,8 @@ const ALIAS_PAIRS: ReadonlyArray<readonly [string, string]> = [
   // #1097: Kapittel brand -> Leroy Breweries (Kapittel Herfstbock, bid 6399527, 7.8%).
   ['kapittel', 'leroy breweries'],
   // #1206: shop drops the possessive — Tennent Caledonian Brewery / Tennent's IPA (29561) ->
-  // Tennent's Caledonian Brewery India Pale Ale (bid 1505908, 6.2% = 6.2%).
+  // Tennent's Caledonian Brewery India Pale Ale (bid 1505908, 6.2% = 6.2%). The pair only opens the
+  // gate; the name is then picked by the #487 flagship stage (rating dominance, ABV as a veto).
   ['tennent caledonian', 'tennent s caledonian'],
 ];
 
