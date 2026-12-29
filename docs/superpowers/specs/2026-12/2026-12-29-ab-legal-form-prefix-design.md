@@ -1,8 +1,8 @@
 # Щабель пошуку без провідного префікса правової форми `AB` у `lookupBeer` (issue #1215)
 
 Дата: 2026-12-29
-Статус: чернетка
-Spec-review: очікує
+Статус: чекає на затвердження
+Spec-review: codex/gpt-6.1-sol @ f21280a (author: agy) — 1 findings: 1 fixed, 0 rejected
 
 Автор: агент triage-fixer (`docs/agent/triage-fixer.md`), автономний прогін Antigravity (`agy/issue-1215-spec`).
 
@@ -25,7 +25,7 @@ Spec-review: очікує
 
 **Ключові рішення.**
 1. **Додати в `lookupBeer` одноразовий zero-hit щабель без провідного `AB` (лише після нульових результатів основної драбини й щабля `#732` і лише для зовнішнього виклику).** Відкинуто: додати `ab` у `LEGAL_FORM_RES` або `BREWERY_NOISE` (`src/domain/normalize.ts`) — це зводить `normalizeBrewery('AB Brewery')` до порожнього рядка й змінює ключі та запити для `66` пив `AB InBev ...` і `2` пив `Brännland Cider AB` (П4).
-2. **Право-формний щабель змінює лише пошуковий запит (`searchQueryLadder`), а не поле броварні для матчингу, і вимагає виживання брендового токена довжиною `≥ 4` після зрізу `AB`.** Матчер судить кандидатів проти сирого `args.brewery` (тож для `AB Volfas Engelman` працює лише точна назва `relaxedPool`, без нечіткого fuzzy або `bareBrandTarget`), із перевірками алкогольного класу та допуску `ABV_TOLERANCE`. Відкинуто: перезапускати `lookupBeer` із переписаним `args.brewery` без `AB` — це відкриває `strictPool`/fuzzy для довільних пар `'AB X'` ↔ `'X'`.
+2. **Право-формний щабель змінює лише пошуковий запит (`searchQueryLadder`), а не поле броварні для матчингу, вимикає флагман `bareBrandTarget` і вимагає виживання брендового токена довжиною `≥ 4` після зрізу `AB`.** Матчер судить кандидатів проти сирого `args.brewery` з явно вимкненим `bareBrandTarget` (тож для пар без `AB` в Untappd працює лише точна назва `relaxedPool`, без нечіткого fuzzy або `#487` флагмана), із перевірками алкогольного класу та допуску `ABV_TOLERANCE`. Відкинуто: перезапускати `lookupBeer` із переписаним `args.brewery` без `AB` — це відкриває `strictPool`/fuzzy для довільних пар `'AB X'` ↔ `'X'`.
 - **Розглянуто стандартне:** курована пара в `ALIAS_PAIRS` (`ab volfas engelman` ↔ `volfas engelman`) — відкинуто, бо `ALIAS_PAIRS` перевіряє лише браму матчера й не змінює пошуковий запит (`AB Volfas Engelman BLANC` далі дає `0`), а брама `relaxedPool` уже пропускає `Volfas Engelman` (П3).
 - **Розглянуто стандартне:** розширити перелік на всі балтійські/скандинавські форми (`UAB`, `SIA`, `OÜ`, `AS`, `A/S`) — відкинуто: на зліпку всі наявні `SIA` броварні (`17` пив `SIA Valmiermuižas Alus`, `SIA Abavas Dārzi`, `SIA “Cido Grupa”`) зареєстровані на Untappd саме з `SIA` і вже злінковані, а жодного іншого zero-candidate орфана з цими префіксами немає (П4).
 - **Розглянуто стандартне:** курований пін у `decisions/` для `34005` — відкинуто як основний шлях, бо не усуває промах для нових карток `AB Volfas Engelman`; лишається дешевшим варіантом.
@@ -84,12 +84,12 @@ Spec-review: очікує
    - Для кожної частини `part` із `parts`, де `stripLeadingLegalFormPrefix(part)` повертає непорожній `stripped`:
      - будує запит `searchQueryLadder(stripped, name)[0]` (пропускає, якщо вже є в `triedQueries`);
      - додає URL у `triedUrls`, результати — у `seenCandidates` і в окремий лічильник відхилених кандидатів (як `bannerSeen` у `#732`), щоб відхилений кандидат залишався свідченням для триажу й не вимикав подальші ретраї назви `#664`/`#271`/`#353`/`#731`;
-     - викликає `judge(results)` (брама броварні судить проти сирого `args.brewery`);
+     - викликає `matchAgainst(results, false)` / `judge(results, { allowBareBrandFlagship: false })` (брама броварні судить проти сирого `args.brewery`, а стадія `#487` `bareBrandTarget` на цьому щаблі явно вимкнена; нечіткі стадії `Stage 2a.5` і `Stage 2b` працюють лише на `strictPool`, отже для пар `'AB X'` ↔ `'X'` спрацьовує лише точний збіг назви в `relaxedPool`);
      - при `outcome.kind === 'matched'` додатково перевіряє `!isAlcoholClassMismatch(abv, identityName, outcome.result)`, `!isDescriptorAbvMismatch(abv, outcome.result.abv)` та, якщо відомий вхідний `abv` і позитивний `outcome.result.abv`, узгодженість у межах `ABV_TOLERANCE` (або обидва `≤ 0.7`); якщо охорони не пройдено — продовжує цикл (так само, як у `#732`/`#664`);
      - при `outcome.kind === 'not_found'` (нерозв'язана нічия) завершує `lookupBeer` із `not_found`.
 
 3. **Оновлення `spec.md`:**
-   - Додати абзац «Щабель провідної правової форми (#1215)» поруч зі щаблем банера серії (`#732`), зафіксувавши незмінність `normalizeBrewery`, `cleanSearchQuery`, `LEGAL_FORM_RES` і `/match`.
+   - Додати абзац «Щабель провідної правової форми (#1215)» поруч зі щаблем банера серії (`#732`), зафіксувавши незмінність `normalizeBrewery`, `cleanSearchQuery`, `LEGAL_FORM_RES` і `/match`, а також вимкнення `bareBrandTarget` на цьому щаблі.
 
 ---
 
@@ -104,6 +104,7 @@ Spec-review: очікує
   - `'Volfas Engelman Brewery'` → `null`.
 - Юніт-тести `lookupBeer` (`src/domain/untappd-lookup.test.ts`):
   - `AB Volfas Engelman Brewery / BLANC @5.0`: запит `'AB Volfas Engelman BLANC'` дає `0`, наступний запит `'Volfas Engelman BLANC'` повертає `3777934`, результат `matched` `3777934`;
+  - регресія `bareBrandTarget`: `AB Northstar / Northstar @5.0` (коли `'AB Northstar Northstar'` дає `0`, а `'Northstar'` повертає `Northstar — Golden Harvest @5.0` з `5 000` оцінок) → `not_found`, флагман без точного збігу назви не приймається;
   - кандидат з іншим алкогольним класом або ABV поза `ABV_TOLERANCE` (напр. `5.0%` vs `0.0%` чи `7.0%`) відхиляється;
   - `AB Brewery / Pumpkin Beer`: при нульових результатах додаткового запиту `'Pumpkin Beer'` немає;
   - `AB InBev Efes Ukraine / ...`, коли перший запит уже повернув кандидата (навіть відхиленого): щабель не запускається;
@@ -118,6 +119,7 @@ Spec-review: очікує
 |---|---|---|---|
 | Зрізання `AB` на запиті знаходить `Volfas Engelman — Blanc` (`3777934`) для `#1215` | `beers.untappd_id` після `lookupBeer` | Живий пошук П2 + офлайн-проба П3 (`relaxedPool` + ABV `5.0 == 5.0`) + майбутній `replay:issue-diff` | сильна |
 | `AB Brewery`, `AB InBev ...`, `Brännland Cider AB` і вже злінковані пива не змінюються | Властивість коду + тести + `replay:diff` | `normalizeBrewery`/`cleanSearchQuery` не змінені; умова `nothingFound()`; гард довжини токена `≥ 4` (П4) | сильна |
+| Право-формний щабель не матчить без точної назви (`bareBrandTarget` вимкнено) | Код `judge(..., { allowBareBrandFlagship: false })` + регресійний тест `AB Northstar` | Пряме вимкнення `#487` на щаблі та тест проти неточного флагмана | сильна |
 | Відхилені кандидати щабля не ламають `#664`/`#271`/`#353` | `lookupBeer` тест | Ізольований лічильник `nothingFound()` (як `bannerSeen` у `#732`) | сильна |
 
 ---
@@ -126,4 +128,4 @@ Spec-review: очікує
 
 | № | Перевірка | Рішення | Причина / що змінено |
 |---|---|---|---|
-| — | очікує | — | — |
+| 1 | [3][6] Виклик `judge(results)` із сирим `args.brewery` не вимикає флагман `bareBrandTarget` (`#487`), тож `AB Northstar / Northstar` міг би прийняти `Northstar — Golden Harvest` із `relaxedPool` без точного збігу назви | виправлено | Перевірено `src/domain/untappd-lookup.ts` (`!noiseTypoRetried && bareBrandTarget`): у §2 і «Ключових рішеннях» явно зафіксовано `allowBareBrandFlagship: false` на цьому щаблі, а в §3 додано регресійний тест `AB Northstar / Northstar @5.0` vs `Northstar — Golden Harvest` |
