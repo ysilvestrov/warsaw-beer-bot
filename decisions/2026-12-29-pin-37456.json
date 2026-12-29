@@ -1,0 +1,25 @@
+{
+  "kind": "pin",
+  "id": "2026-12-29-pin-37456",
+  "beer": {
+    "id": 37456,
+    "brewery": "Maryensztadt Brewery",
+    "name": "Dry Stout 16°",
+    "abv": 4.5
+  },
+  "links": [
+    {
+      "ontapRef": "Dry Stout 16°",
+      "breweryRef": "Maryensztadt Brewery"
+    }
+  ],
+  "target": {
+    "bid": 4564497,
+    "brewery": "Maryensztadt Klasycznie (Maryensztadt Classics)",
+    "name": "Maryensztadt Klasycznie Dry Stout"
+  },
+  "outcome": {
+    "kind": "merged",
+    "canonicalId": 33107
+  }
+}
