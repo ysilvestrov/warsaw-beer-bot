@@ -1,0 +1,20 @@
+{
+  "kind": "pin",
+  "id": "2026-12-29-pin-30061",
+  "issue": 320,
+  "beer": {
+    "id": 30061,
+    "brewery": "Umanpywo Brewery",
+    "name": "Słodowo-pszeniczne",
+    "abv": 5.0
+  },
+  "links": [],
+  "target": {
+    "bid": 5262794,
+    "brewery": "Уманьпиво",
+    "name": "Уманське Солодово-Пшеничне (Wheat malt)"
+  },
+  "outcome": {
+    "kind": "set"
+  }
+}
