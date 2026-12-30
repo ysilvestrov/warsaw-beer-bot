@@ -1,4 +1,4 @@
-import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripBreweryNoiseTypos, stripLeadingCategoryDescriptor, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
+import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripBreweryNoiseTypos, stripLeadingCategoryDescriptor, stripLeadingLegalFormPrefix, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
 
 test('lowercases and strips diacritics', () => {
   expect(normalizeName('Atak Chmielu — Imperial')).toBe('atak chmielu');
@@ -849,5 +849,33 @@ describe('stripLeadingCategoryDescriptor (#731)', () => {
     '',
   ])('returns null for %s', (input) => {
     expect(stripLeadingCategoryDescriptor(input)).toBeNull();
+  });
+});
+
+describe('stripLeadingLegalFormPrefix (#1215)', () => {
+  test.each([
+    ['AB Volfas Engelman Brewery', 'Volfas Engelman Brewery'],
+    ['ab Volfas Engelman', 'Volfas Engelman'],
+    ['  AB   Volfas Engelman  ', 'Volfas Engelman'],
+  ])('strips leading AB legal-form prefix in %s -> %s', (input, expected) => {
+    expect(stripLeadingLegalFormPrefix(input)).toBe(expected);
+  });
+
+  test.each([
+    'AB Brewery',
+    'AB Co',
+    'AB Foo',
+    'Brännland Cider AB',
+    'Volfas Engelman Brewery',
+    'AB',
+    '',
+  ])('returns null for %s', (input) => {
+    expect(stripLeadingLegalFormPrefix(input)).toBeNull();
+  });
+
+  test('keeps normalizeBrewery and cleanSearchQuery unchanged (#1215 spec)', () => {
+    expect(normalizeBrewery('AB Brewery')).toBe('ab');
+    expect(normalizeBrewery('AB Volfas Engelman Brewery')).toBe('ab volfas engelman');
+    expect(cleanSearchQuery('AB Volfas Engelman Brewery', 'BLANC')).toBe('AB Volfas Engelman BLANC');
   });
 });

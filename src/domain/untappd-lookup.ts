@@ -13,7 +13,7 @@ import {
   stripBreweryFromName,
   leadingRun,
 } from './matcher';
-import { baseNormalize, containerTail, containerTwinKey, dropContainerTwins, stripContainerTail, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripLeadingCategoryDescriptor, stripBreweryNoiseTypos, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
+import { baseNormalize, containerTail, containerTwinKey, dropContainerTwins, stripContainerTail, normalizeBrewery, normalizeName, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripLeadingCategoryDescriptor, stripBreweryNoiseTypos, stripLeadingLegalFormPrefix, stripSearchNoise, stripLegalForm, canonicalizeBreweryBrand, BREWERY_NOISE, STYLE_WORDS, SPEC_LABEL_WORDS } from './normalize';
 import { styleNameIdentity, survivingRawNameTokens, qualifiedNameIdentity, styleTranslationGroup } from './style-identity';
 import { extractGrade, isAleStyle, isDark, extraDescriptorCount } from './czech-grade';
 import {
@@ -1237,8 +1237,11 @@ export async function lookupBeer(
     return winner;
   };
   // Refinement of a refusal only: a matched outcome passes through untouched.
-  const judge = (results: SearchResult[]): LookupOutcome | null => {
-    const outcome = matchAgainst(results);
+  const judge = (
+    results: SearchResult[],
+    options: { allowBareBrandFlagship?: boolean } = {},
+  ): LookupOutcome | null => {
+    const outcome = matchAgainst(results, options.allowBareBrandFlagship ?? true);
     if (outcome?.kind === 'matched') {
       if (noiseTypoRetried && !isNoiseTypoRescueSafe(abv, identityName, outcome.result)) {
         return null;
@@ -1271,7 +1274,7 @@ export async function lookupBeer(
   // yields nothing. Extracted from the search loop so the query ladder (#382) can iterate
   // rungs without duplicating 130 lines of staging — and so "no match" is a return value
   // rather than a `continue` whose meaning depends on how many loops happen to enclose it.
-  function matchAgainst(unfiltered: SearchResult[]): LookupOutcome | null {
+  function matchAgainst(unfiltered: SearchResult[], allowBareBrandFlagship = true): LookupOutcome | null {
     lastStrictPool = [];
     lastTie = null;
     lastIdentityHitBids = [];
@@ -1822,6 +1825,7 @@ export async function lookupBeer(
     // `Kronenbourg 1664` the digits survive baseNormalize.
     const brandTokens = new Set(inputBreweryAliases.flatMap((a) => a.split(' ')).filter(Boolean));
     const bareBrandTarget =
+      allowBareBrandFlagship &&
       !noiseTypoRetried &&
       brandTokens.size > 0 &&
       targetNames.length > 0 &&
@@ -1910,7 +1914,51 @@ export async function lookupBeer(
       if (outcome) return outcome;
     }
   }
-  const nothingFound = () => seenCandidates.length === bannerSeen;
+  // #1215: a leading legal-form prefix (`AB Volfas Engelman Brewery`) zeroes the Algolia query.
+  // Runs once on the outer lookup frame after the ladder and #732 found no non-banner candidates,
+  // keeping `args.brewery` intact for the brewery gate while disabling `bareBrandTarget` (#487).
+  // Rejected candidates stay in `seenCandidates` for triage, while `legalFormSeen` preserves `nothingFound()`.
+  let legalFormSeen = 0;
+  if (!headRetried && !descriptorRetried && !noiseTypoRetried && seenCandidates.length === bannerSeen) {
+    for (const part of parts) {
+      const stripped = stripLeadingLegalFormPrefix(part);
+      if (stripped === null) continue;
+      const query = searchQueryLadder(stripped, name)[0];
+      if (triedQueries.has(query)) continue;
+      triedQueries.add(query);
+      triedUrls.push(buildSearchUrl(query));
+      let results: SearchResult[];
+      try {
+        results = await args.search.search(query);
+        queryCache.set(query, results);
+      } catch (error) {
+        if (error instanceof HttpError && isBlockStatus(error.status)) {
+          return { kind: 'blocked', searchUrl: buildSearchUrl(query) };
+        }
+        return { kind: 'transient', error };
+      }
+      seenCandidates.push(...results);
+      legalFormSeen += results.length;
+      if (results.length === 0) continue;
+      const outcome = judge(results, { allowBareBrandFlagship: false });
+      if (outcome?.kind === 'matched') {
+        const candAbv = outcome.result.abv;
+        const abvValid =
+          !isAlcoholClassMismatch(abv, identityName, outcome.result) &&
+          !isDescriptorAbvMismatch(abv, candAbv) &&
+          (abv == null ||
+            !Number.isFinite(abv) ||
+            candAbv == null ||
+            !Number.isFinite(candAbv) ||
+            candAbv <= 0 ||
+            (abv <= 0.7 && candAbv <= 0.7) ||
+            Math.abs(abv - candAbv) <= ABV_TOLERANCE);
+        if (!abvValid) continue;
+      }
+      if (outcome) return outcome;
+    }
+  }
+  const nothingFound = () => seenCandidates.length === bannerSeen + legalFormSeen;
 
   // #664: shorten only the query. This invocation's matchAgainst closure retains the full input.
   const seriesHead = !headRetried && !descriptorRetried && nothingFound()
