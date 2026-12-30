@@ -7038,3 +7038,218 @@ describe('#1206 Tennent Caledonian -> Tennent\'s Caledonian brewery alias rescue
     expect(out.kind).toBe('not_found');
   });
 });
+
+describe('#1215 leading AB legal-form prefix zero-hit stage in lookupBeer', () => {
+  const blancTarget = {
+    bid: 3777934,
+    beer_name: 'Blanc',
+    brewery_name: 'Volfas Engelman',
+    style: 'Wheat Beer - Witbier / Blanche',
+    abv: 5.0,
+    global_rating: 3.31,
+    rating_count: 6998,
+  };
+
+  test('34005: retries without leading AB after zero hits and matches Volfas Engelman Blanc (3777934)', async () => {
+    const queries: string[] = [];
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      if (q === 'Volfas Engelman BLANC') return [blancTarget];
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'AB Volfas Engelman Brewery',
+      name: 'BLANC',
+      abv: 5.0,
+      search,
+    });
+    expect(queries).toEqual(['AB Volfas Engelman BLANC', 'Volfas Engelman BLANC']);
+    expect(out).toEqual({ kind: 'matched', result: blancTarget });
+  });
+
+  test('bareBrandTarget regression: does not match flagship without exact name on AB legal-form retry', async () => {
+    const queries: string[] = [];
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      if (q === 'Northstar') {
+        return [{
+          bid: 9121501,
+          beer_name: 'Golden Harvest',
+          brewery_name: 'Northstar',
+          style: 'Blonde / Golden Ale - Other',
+          abv: 5.0,
+          global_rating: 3.8,
+          rating_count: 5000,
+        }];
+      }
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'AB Northstar',
+      name: 'Northstar',
+      abv: 5.0,
+      search,
+    });
+    expect(queries).toEqual(['AB Northstar', 'Northstar']);
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('rejects non-alcoholic class mismatch (5.0% vs 0.0% Non-Alcoholic) on AB legal-form retry', async () => {
+    const search = fakeSearch((q) => {
+      if (q === 'Volfas Engelman BLANC') {
+        return [{
+          bid: 9121502,
+          beer_name: 'Blanc 0.0%',
+          brewery_name: 'Volfas Engelman',
+          style: 'Non-Alcoholic - Wheat',
+          abv: 0,
+          global_rating: 3.1,
+          rating_count: 400,
+        }];
+      }
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'AB Volfas Engelman Brewery',
+      name: 'BLANC',
+      abv: 5.0,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('accepts both-non-alcoholic boundary (0.0% vs 0.5%, both <= 0.7) on AB legal-form retry', async () => {
+    const nonAlcoTarget = {
+      ...blancTarget,
+      bid: 9121508,
+      beer_name: 'Blanc 0.0%',
+      style: 'Non-Alcoholic - Wheat',
+      abv: 0.5,
+    };
+    const search = fakeSearch((q) => {
+      if (q === 'Volfas Engelman BLANC') return [nonAlcoTarget];
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'AB Volfas Engelman Brewery',
+      name: 'BLANC',
+      abv: 0.0,
+      search,
+    });
+    expect(out).toEqual({ kind: 'matched', result: nonAlcoTarget });
+  });
+
+  test('rejects candidate outside ABV_TOLERANCE (5.0% vs 7.0%) on AB legal-form retry', async () => {
+    const search = fakeSearch((q) => {
+      if (q === 'Volfas Engelman BLANC') {
+        return [{
+          ...blancTarget,
+          bid: 9121503,
+          abv: 7.0,
+        }];
+      }
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'AB Volfas Engelman Brewery',
+      name: 'BLANC',
+      abv: 5.0,
+      search,
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('does not strip AB when no brand token of length >= 4 survives (AB Brewery / Pumpkin Beer)', async () => {
+    const queries: string[] = [];
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'AB Brewery',
+      name: 'Pumpkin Beer',
+      abv: 5.0,
+      search,
+    });
+    expect(queries).toEqual(['AB Pumpkin Beer']);
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('does not run AB legal-form retry when the primary query already returned a refused candidate', async () => {
+    const queries: string[] = [];
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      if (q === 'AB InBev Efes Ukraine Chernigivske') {
+        return [{
+          bid: 9121504,
+          beer_name: 'Completely Different Beer',
+          brewery_name: 'AB InBev Efes Ukraine',
+          style: 'Lager - Pale',
+          abv: 4.8,
+          global_rating: 3.0,
+          rating_count: 1000,
+        }];
+      }
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'AB InBev Efes Ukraine',
+      name: 'Chernigivske',
+      abv: 4.8,
+      search,
+    });
+    expect(queries).toEqual(['AB InBev Efes Ukraine Chernigivske']);
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('preserves refused candidate for triage and still runs #353 descriptor retry afterwards', async () => {
+    const queries: string[] = [];
+    const wrongAbv = {
+      ...blancTarget,
+      bid: 9121505,
+      abv: 7.0,
+    };
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      if (q === 'Volfas Engelman BLANC IPA') return [wrongAbv];
+      if (q === 'AB Volfas Engelman BLANC') return [];
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'AB Volfas Engelman Brewery',
+      name: 'BLANC IPA',
+      abv: 5.0,
+      search,
+    });
+    expect(queries).toEqual([
+      'AB Volfas Engelman BLANC IPA',
+      'Volfas Engelman BLANC IPA',
+      'AB Volfas Engelman BLANC',
+    ]);
+    expect(out.kind).toBe('not_found');
+    assert(out.kind === 'not_found');
+    expect(out.candidates).toEqual([wrongAbv]);
+  });
+
+  test('unresolved tie on AB legal-form retry is terminal and stops further name retries', async () => {
+    const queries: string[] = [];
+    const tieA = { ...blancTarget, bid: 9121506, beer_name: 'Blanc Mango One IPA', brewery_name: 'AB Volfas Engelman', rating_count: 100 };
+    const tieB = { ...blancTarget, bid: 9121507, beer_name: 'Blanc Mango Two IPA', brewery_name: 'AB Volfas Engelman', rating_count: 100 };
+    const search = fakeSearch((q) => {
+      queries.push(q);
+      if (q === 'Volfas Engelman Blanc Mango IPA') return [tieA, tieB];
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'AB Volfas Engelman Brewery',
+      name: 'Blanc Mango IPA',
+      abv: 5.0,
+      search,
+    });
+    expect(queries).toEqual([
+      'AB Volfas Engelman Blanc Mango IPA',
+      'Volfas Engelman Blanc Mango IPA',
+    ]);
+    expect(out.kind).toBe('not_found');
+  });
+});

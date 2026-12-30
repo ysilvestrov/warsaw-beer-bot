@@ -1,0 +1,26 @@
+{
+  "kind": "pin",
+  "id": "2026-12-29-pin-34914",
+  "issue": 477,
+  "beer": {
+    "id": 34914,
+    "brewery": "belgian ale Brewery",
+    "name": "delirium tremens",
+    "abv": 8.5
+  },
+  "links": [
+    {
+      "ontapRef": "delirium tremens",
+      "breweryRef": "belgian ale Brewery"
+    }
+  ],
+  "target": {
+    "bid": 4485,
+    "brewery": "Delirium - Huyghe Brewery",
+    "name": "Delirium Tremens"
+  },
+  "outcome": {
+    "kind": "merged",
+    "canonicalId": 6933
+  }
+}

@@ -317,6 +317,25 @@ function isBreweryNoiseTypo(token: string): boolean {
   return false;
 }
 
+const LEADING_LEGAL_FORM_PREFIXES = new Set(['ab']);
+
+/**
+ * Strips a leading legal-form token (`AB`) from a brewery part for a zero-hit
+ * lookup retry when at least one brand token of length >= 4 survives `normalizeBrewery`.
+ * Leaves `normalizeBrewery`, `cleanSearchQuery`, and `LEGAL_FORM_RES` untouched.
+ */
+export function stripLeadingLegalFormPrefix(part: string): string | null {
+  const trimmed = part.trim();
+  if (!trimmed) return null;
+  const match = /^([\p{L}\p{N}]+)\s+(.+)$/iu.exec(trimmed);
+  if (!match) return null;
+  const [, prefix, rest] = match;
+  if (!LEADING_LEGAL_FORM_PREFIXES.has(prefix.toLowerCase())) return null;
+  const stripped = rest.trim();
+  const survivingTokens = normalizeBrewery(stripped).split(' ').filter(Boolean);
+  return survivingTokens.some((token) => token.length >= 4) ? stripped : null;
+}
+
 /**
  * Strips tokens that are bounded typos of `BREWERY_NOISE` words (length >= 6,
  * same leading letter, OSA 1 or OSA 2 with identical consonant skeleton) when
