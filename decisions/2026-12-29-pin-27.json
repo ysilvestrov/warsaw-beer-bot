@@ -14,12 +14,12 @@
     }
   ],
   "target": {
-    "bid": 3039366,
-    "brewery": "Browar Stu Mostów",
-    "name": "Baltic Porter Nitro"
+    "bid": 4675358,
+    "brewery": "WRCLW",
+    "name": "WRCLW Porter Bałtycki NITRO"
   },
   "outcome": {
     "kind": "merged",
-    "canonicalId": 49913
+    "canonicalId": 10628
   }
 }
