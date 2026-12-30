@@ -1943,16 +1943,17 @@ export async function lookupBeer(
       const outcome = judge(results, { allowBareBrandFlagship: false });
       if (outcome?.kind === 'matched') {
         const candAbv = outcome.result.abv;
+        const bothNonAlco =
+          abv != null &&
+          Number.isFinite(abv) &&
+          abv <= 0.7 &&
+          candAbv != null &&
+          Number.isFinite(candAbv) &&
+          candAbv > 0 &&
+          candAbv <= 0.7;
         const abvValid =
           !isAlcoholClassMismatch(abv, identityName, outcome.result) &&
-          !isDescriptorAbvMismatch(abv, candAbv) &&
-          (abv == null ||
-            !Number.isFinite(abv) ||
-            candAbv == null ||
-            !Number.isFinite(candAbv) ||
-            candAbv <= 0 ||
-            (abv <= 0.7 && candAbv <= 0.7) ||
-            Math.abs(abv - candAbv) <= ABV_TOLERANCE);
+          (bothNonAlco || !isDescriptorAbvMismatch(abv, candAbv));
         if (!abvValid) continue;
       }
       if (outcome) return outcome;

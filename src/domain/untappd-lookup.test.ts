@@ -7118,6 +7118,27 @@ describe('#1215 leading AB legal-form prefix zero-hit stage in lookupBeer', () =
     expect(out.kind).toBe('not_found');
   });
 
+  test('accepts both-non-alcoholic boundary (0.0% vs 0.5%, both <= 0.7) on AB legal-form retry', async () => {
+    const nonAlcoTarget = {
+      ...blancTarget,
+      bid: 9121508,
+      beer_name: 'Blanc 0.0%',
+      style: 'Non-Alcoholic - Wheat',
+      abv: 0.5,
+    };
+    const search = fakeSearch((q) => {
+      if (q === 'Volfas Engelman BLANC') return [nonAlcoTarget];
+      return [];
+    });
+    const out = await lookupBeer({
+      brewery: 'AB Volfas Engelman Brewery',
+      name: 'BLANC',
+      abv: 0.0,
+      search,
+    });
+    expect(out).toEqual({ kind: 'matched', result: nonAlcoTarget });
+  });
+
   test('rejects candidate outside ABV_TOLERANCE (5.0% vs 7.0%) on AB legal-form retry', async () => {
     const search = fakeSearch((q) => {
       if (q === 'Volfas Engelman BLANC') {
