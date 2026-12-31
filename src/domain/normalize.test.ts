@@ -893,5 +893,6 @@ describe('eszett folding in stripDiacritics / baseNormalize (#1216)', () => {
     expect(searchQueryLadder('Erdinger Brewery', 'Erdinger Weißbier')).toEqual(['Erdinger Weißbier']);
     expect(cleanSearchQuery('Weiß Weiss Brewery', 'Hefe')).toBe('Weiß Hefe');
     expect(cleanSearchQuery('Erdinger Brewery', 'Hefe ß')).toBe('Erdinger Hefe');
+    expect(cleanSearchQuery('Erdinger Brewery', 'Hefe ß-')).toBe('Erdinger Hefe');
   });
 });

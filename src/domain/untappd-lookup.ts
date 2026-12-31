@@ -229,10 +229,18 @@ function pickUniqueByAbv(
     return pickByAbv(obs, abv);
   }
   if (abv == null) return null;
-  const compatible = Array.from(byBid.values())
-    .map((obs) => obs.find((r) => r.abv != null && r.abv > 0 && Math.abs(r.abv - abv) <= ABV_TOLERANCE))
-    .filter((r): r is SearchResult => r !== undefined);
-  return compatible.length === 1 ? compatible[0] : null;
+  const nearGroups = Array.from(byBid.values()).filter((obs) =>
+    obs.some((r) => r.abv != null && r.abv > 0 && Math.abs(r.abv - abv) <= ABV_TOLERANCE + 1e-9),
+  );
+  if (nearGroups.length !== 1) return null;
+  const [winnerObs] = nearGroups;
+  const winner = winnerObs.find((r) => r.abv != null && r.abv > 0 && Math.abs(r.abv - abv) <= ABV_TOLERANCE);
+  if (!winner) return null;
+  if (
+    rejectAbvContradiction &&
+    winnerObs.some((r) => r.abv != null && r.abv > 0 && Math.abs(r.abv - abv) > ABV_TOLERANCE)
+  ) return null;
+  return winner;
 }
 
 interface ScoredCandidate {
@@ -2166,7 +2174,8 @@ export async function lookupBeer(
       const retryPool: SearchResult[] = [];
       for (const term of retryTerms) {
         const query = searchQueryLadder(part, term)[0];
-        if (triedQueries.has(query)) continue;
+        const queryLower = query.toLowerCase();
+        if (triedQueries.has(query) || Array.from(triedQueries).some((q) => q.toLowerCase() === queryLower)) continue;
         triedQueries.add(query);
         triedUrls.push(buildSearchUrl(query));
         let results: SearchResult[];
@@ -2240,7 +2249,12 @@ export async function lookupBeer(
       ? [...seenCandidates.slice(0, seenBeforeStyleRetry), ...extraCandidates]
       : combinedCandidates;
     const uniqueSeen = Array.from(
-      new Map(replayCandidates.map((candidate) => [candidate.bid, candidate])).values(),
+      new Map(
+        replayCandidates.map((candidate) => [
+          `${candidate.bid}\u0000${candidate.abv ?? ''}\u0000${candidate.beer_name}\u0000${candidate.brewery_name}`,
+          candidate,
+        ]),
+      ).values(),
     );
     if (uniqueSeen.length > 0) {
       const seenOnly = await lookupBeer(

@@ -7729,4 +7729,125 @@ describe('#1216 zero-hit style-translation retry, ß->ss, and Hefe-Weizen', () =
     assert(out.kind === 'matched');
     expect(out.result.bid).toBe(6422);
   });
+
+  test('skips case-only duplicate style retry when HOEGAARDEN WHITE already returned zero hits', async () => {
+    const queries: string[] = [];
+    const out = await lookupBeer({
+      brewery: 'BROUWERIJ HOEGAARDEN Brewery',
+      name: 'HOEGAARDEN WHITE',
+      abv: 4.9,
+      search: fakeSearch((q) => {
+        queries.push(q);
+        return [];
+      }),
+    });
+    expect(queries).toEqual([
+      'HOEGAARDEN WHITE',
+      'HOEGAARDEN Witbier',
+      'HOEGAARDEN Blanche',
+    ]);
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('rejects multi-bid pickUniqueByAbv contradiction and boundary-margin 0.3 competitor across retry pages', async () => {
+    const nativeHitCompat: SearchResult = {
+      bid: 9121770,
+      beer_name: 'Erdinger Pszeniczne',
+      brewery_name: 'Parent Group',
+      brewery_alias: ['Erdinger Brewery'],
+      style: 'Wheat Beer - Hefeweizen',
+      abv: 5.3,
+      rating_count: 20,
+      global_rating: 3.3,
+    };
+    const nativeHitContra: SearchResult = {
+      ...nativeHitCompat,
+      abv: 6.0,
+    };
+    const nativeHitOther: SearchResult = {
+      ...nativeHitCompat,
+      bid: 9121771,
+      abv: 7.0,
+    };
+    const contraOut = await lookupBeer({
+      brewery: 'Erdinger Brewery',
+      name: 'Erdinger Pszeniczne 12.4°',
+      abv: 5.3,
+      search: fakeSearch((q) =>
+        new Map<string, SearchResult[]>([
+          ['Erdinger Pszeniczne', []],
+          ['Erdinger Weissbier', [nativeHitCompat, nativeHitOther]],
+          ['Erdinger Weizen', [nativeHitContra]],
+        ]).get(q) ?? [],
+      ),
+    });
+    expect(contraOut.kind).toBe('not_found');
+
+    const aliasExact76: SearchResult = {
+      ...erdinger7420,
+      bid: 9121772,
+      beer_name: 'Erdinger Alpha',
+      alias_alt: ['Erdinger Pszeniczne'],
+      abv: 7.6,
+    };
+    const aliasBoundary79: SearchResult = {
+      ...erdinger7420,
+      bid: 9121773,
+      beer_name: 'Erdinger Beta',
+      alias_alt: ['Erdinger Pszeniczne'],
+      abv: 7.9,
+    };
+    const aliasBoundary85: SearchResult = {
+      ...aliasBoundary79,
+      abv: 8.5,
+    };
+    const boundaryOut = await lookupBeer({
+      brewery: 'Erdinger Brewery',
+      name: 'Erdinger Pszeniczne 12.4°',
+      abv: 7.6,
+      search: fakeSearch((q) =>
+        new Map<string, SearchResult[]>([
+          ['Erdinger Pszeniczne', []],
+          ['Erdinger Weissbier', [aliasExact76, aliasBoundary79]],
+          ['Erdinger Weizen', [aliasBoundary85]],
+        ]).get(q) ?? [],
+      ),
+    });
+    expect(boundaryOut.kind).toBe('not_found');
+  });
+
+  test('preserves cross-page ABV observations in #483 breweryNoiseTypoRescue replay so alias collision still refuses', async () => {
+    const aliasOne: SearchResult = {
+      ...erdinger7420,
+      bid: 9121780,
+      beer_name: 'Erdinger Alpha',
+      alias_alt: ['Erdinger Pszeniczne'],
+      abv: 5.3,
+    };
+    const aliasTwoCompat: SearchResult = {
+      ...erdinger7420,
+      bid: 9121781,
+      beer_name: 'Erdinger Beta',
+      alias_alt: ['Erdinger Pszeniczne'],
+      abv: 5.3,
+    };
+    const aliasTwoMismatch: SearchResult = {
+      ...aliasTwoCompat,
+      abv: 6.0,
+    };
+    const out = await lookupBeer({
+      brewery: 'Erdinger Brewrey',
+      name: 'Erdinger Pszeniczne 12.4°',
+      abv: 5.3,
+      search: fakeSearch((q) =>
+        new Map<string, SearchResult[]>([
+          ['Erdinger Brewrey Pszeniczne', []],
+          ['Erdinger Brewrey Weissbier', [aliasOne, aliasTwoCompat]],
+          ['Erdinger Brewrey Weizen', [aliasTwoMismatch]],
+          ['Erdinger Pszeniczne', []],
+        ]).get(q) ?? [],
+      ),
+    });
+    expect(out.kind).toBe('not_found');
+  });
 });
