@@ -7535,4 +7535,66 @@ describe('#1216 zero-hit style-translation retry, ß->ss, and Hefe-Weizen', () =
     });
     expect(transient.kind).toBe('transient');
   });
+
+  test('refuses ordinary/identity-alias match when another retry page is truncated (>= 15)', async () => {
+    const aliasHit: SearchResult = {
+      ...erdinger7420,
+      bid: 9121691,
+      beer_name: 'Erdinger Classic Wheat',
+      alias_alt: ['Erdinger Pszeniczne'],
+    };
+    const truncatedPage: SearchResult[] = Array.from({ length: 15 }, (_, i) => ({
+      bid: 9121700 + i,
+      beer_name: `Erdinger Truncated ${i}`,
+      brewery_name: 'Erdinger Weissbräu',
+      style: 'Wheat Beer - Hefeweizen',
+      abv: 6.5,
+      rating_count: 10,
+      global_rating: 3.0,
+    }));
+    const out = await lookupBeer({
+      brewery: 'Erdinger Brewery',
+      name: 'Erdinger Pszeniczne 12.4°',
+      abv: 5.3,
+      search: fakeSearch((q) =>
+        new Map<string, SearchResult[]>([
+          ['Erdinger Pszeniczne', []],
+          ['Erdinger Weissbier', [aliasHit]],
+          ['Erdinger Weizen', truncatedPage],
+          ['Erdinger Hefeweizen', []],
+        ]).get(q) ?? [],
+      ),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('preserves multiple observations of the same bid across retry pages so late matching ABV still collides', async () => {
+    const rivalFar: SearchResult = {
+      bid: 9121692,
+      beer_name: 'Weizen',
+      brewery_name: 'Erdinger Weissbräu',
+      style: 'Wheat Beer - Hefeweizen',
+      abv: 6.0,
+      rating_count: 100,
+      global_rating: 3.5,
+    };
+    const rivalNear: SearchResult = {
+      ...rivalFar,
+      abv: 5.3,
+    };
+    const out = await lookupBeer({
+      brewery: 'Erdinger Brewery',
+      name: 'Erdinger Pszeniczne 12.4°',
+      abv: 5.3,
+      search: fakeSearch((q) =>
+        new Map<string, SearchResult[]>([
+          ['Erdinger Pszeniczne', []],
+          ['Erdinger Weissbier', [erdinger7420, rivalFar]],
+          ['Erdinger Weizen', [rivalNear]],
+          ['Erdinger Hefeweizen', []],
+        ]).get(q) ?? [],
+      ),
+    });
+    expect(out.kind).toBe('not_found');
+  });
 });
