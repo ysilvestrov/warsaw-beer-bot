@@ -2159,7 +2159,7 @@ export async function lookupBeer(
     if (retryTerms) {
       const part = parts[0];
       const identityTokens = new Set(baseNormalize(identityName).split(' ').filter(Boolean));
-      const mergedByBid = new Map<number, SearchResult>();
+      const retryPool: SearchResult[] = [];
       for (const term of retryTerms) {
         if (identityTokens.has(baseNormalize(term))) continue;
         const query = searchQueryLadder(part, term)[0];
@@ -2178,13 +2178,10 @@ export async function lookupBeer(
         }
         if (results.length >= ALGOLIA_HITS_PER_PAGE) refusedTruncatedPage = true;
         seenCandidates.push(...results);
-        for (const result of results) {
-          if (!mergedByBid.has(result.bid)) mergedByBid.set(result.bid, result);
-        }
+        retryPool.push(...results);
       }
-      const mergedPool = Array.from(mergedByBid.values());
-      if (mergedPool.length > 0) {
-        const outcome = judge(mergedPool, { checkTruncation: false });
+      if (!refusedTruncatedPage && retryPool.length > 0) {
+        const outcome = judge(retryPool, { checkTruncation: false });
         if (outcome) return outcome;
       }
     }
