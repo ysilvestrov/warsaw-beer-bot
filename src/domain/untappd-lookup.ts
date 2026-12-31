@@ -33,6 +33,11 @@ import { seriesBannerBrand } from './series-banner';
 import { styleGateFor, styleFamiliesContradict } from './style-veto';
 
 const NAME_FUZZY_THRESHOLD = 0.85;
+
+const STYLE_RETRY_TERMS: Readonly<Record<string, readonly string[]>> = {
+  hefeweizen: ['Weissbier', 'Weizen', 'Hefeweizen'],
+  witbier: ['Witbier', 'Blanche', 'White'],
+};
 const NEAR_TOKEN_SIM = 0.75;
 const LONG_TOKEN_LENGTH = 7;
 const GENERIC_TYPO_RESCUE_NAMES = new Set([
@@ -1202,7 +1207,7 @@ export async function lookupBeer(
     return pickSingleAbvRescueCandidate(abv, pool.filter(isExpansionMatch), tie, isExpansionMatch);
   };
 
-  // #843: Terminal rescue for pure, unqualified style-word names (`Psenicne 12°` vs `Weizen`,
+  // #843 / #1216: Terminal rescue for pure, unqualified style-word names (`Psenicne 12°` vs `Weizen`,
   // `HOEGAARDEN WHITE 11,7°` vs `Hoegaarden Wit / Blanche`) within separate finite translation groups.
   const styleTranslationRescue = (pool: SearchResult[], tie: ScoredTie | null): SearchResult | null => {
     if (abv == null || !Number.isFinite(abv) || abv <= 0 || refusedTruncatedPage) return null;
@@ -1217,18 +1222,54 @@ export async function lookupBeer(
       return null;
     }
 
-    const explicitAliasBids = collectExplicitAliasBids(pool, inputClean);
-    if (explicitAliasBids.size > 1 || hasDirectPoolMatch(pool, inputClean)) {
+    const candBreweryForms = (result: SearchResult): string[] => {
+      const forms: string[] = [];
+      const seen = new Set<string>();
+      const add = (form: string) => {
+        if (form && !seen.has(form)) {
+          seen.add(form);
+          forms.push(form);
+        }
+      };
+      const candBreweryNorm = normalizeBrewery(result.brewery_name);
+      add(candBreweryNorm);
+      for (const alias of result.brewery_alias ?? []) {
+        const ca = normalizeBrewery(alias);
+        if (ca && breweryAliasesMatch([ca], inputBreweryAliases)) {
+          add(ca);
+        }
+      }
+      if (breweryNorm && candBreweryNorm && leadingRun(candBreweryNorm, breweryNorm)) {
+        add(breweryNorm);
+      }
+      return forms.length > 0 ? forms : [''];
+    };
+
+    const explicitAliasBids = new Set([
+      ...collectExplicitAliasBids(pool, inputClean),
+      ...pool
+        .filter((result) =>
+          (result.alias_alt ?? []).some((alias) =>
+            candBreweryForms(result).some((form) => styleNameIdentity(alias, form) === inputClean),
+          ),
+        )
+        .map((result) => result.bid),
+    ]);
+    const hasDirectFormMatch = pool.some((result) =>
+      candBreweryForms(result).some((form) => styleNameIdentity(result.beer_name, form) === inputClean),
+    );
+    if (explicitAliasBids.size > 1 || hasDirectPoolMatch(pool, inputClean) || hasDirectFormMatch) {
       return null;
     }
 
     const isTranslationMatch = (result: SearchResult): boolean => {
       if (isAlcoholClassMismatch(abv, identityName, result)) return false;
       if (styleFamiliesContradict(identityName, brewery, result.beer_name, result.brewery_name)) return false;
-      const candBreweryNorm = normalizeBrewery(result.brewery_name);
-      const candClean = styleNameIdentity(result.beer_name, candBreweryNorm);
-      if (candClean === inputClean) return false;
-      return styleTranslationGroup(result.beer_name, candBreweryNorm) === inputGroup;
+      const forms = candBreweryForms(result);
+      if (forms.some((form) => styleNameIdentity(result.beer_name, form) === inputClean)) return false;
+      return forms.some(
+        (form) => styleNameIdentity(result.beer_name, form) !== '' && styleTranslationGroup(result.beer_name, form) === inputGroup,
+      );
     };
 
     const winner = pickSingleAbvRescueCandidate(abv, pool.filter(isTranslationMatch), tie, isTranslationMatch);
@@ -1239,16 +1280,17 @@ export async function lookupBeer(
   // Refinement of a refusal only: a matched outcome passes through untouched.
   const judge = (
     results: SearchResult[],
-    options: { allowBareBrandFlagship?: boolean } = {},
+    options: { allowBareBrandFlagship?: boolean; checkTruncation?: boolean } = {},
   ): LookupOutcome | null => {
-    const outcome = matchAgainst(results, options.allowBareBrandFlagship ?? true);
+    const checkTruncation = options.checkTruncation ?? true;
+    const outcome = matchAgainst(results, options.allowBareBrandFlagship ?? true, checkTruncation);
     if (outcome?.kind === 'matched') {
       if (noiseTypoRetried && !isNoiseTypoRescueSafe(abv, identityName, outcome.result)) {
         return null;
       }
       return outcome;
     }
-    if (results.length >= ALGOLIA_HITS_PER_PAGE) refusedTruncatedPage = true;
+    if (checkTruncation && results.length >= ALGOLIA_HITS_PER_PAGE) refusedTruncatedPage = true;
     for (const bid of lastIdentityHitBids) refusedIdentityBids.add(bid);
     refusedStrictPools.push(...lastStrictPool);
     if (outcome?.kind !== 'not_found') return outcome;
@@ -1274,7 +1316,7 @@ export async function lookupBeer(
   // yields nothing. Extracted from the search loop so the query ladder (#382) can iterate
   // rungs without duplicating 130 lines of staging — and so "no match" is a return value
   // rather than a `continue` whose meaning depends on how many loops happen to enclose it.
-  function matchAgainst(unfiltered: SearchResult[], allowBareBrandFlagship = true): LookupOutcome | null {
+  function matchAgainst(unfiltered: SearchResult[], allowBareBrandFlagship = true, checkTruncation = true): LookupOutcome | null {
     lastStrictPool = [];
     lastTie = null;
     lastIdentityHitBids = [];
@@ -1622,7 +1664,7 @@ export async function lookupBeer(
         if (boundaryHit) return { kind: 'matched', result: boundaryHit };
         const collabHit = collabCoBrewerTiebreak({ brewery, name, abv }, nearMatches);
         if (collabHit) return { kind: 'matched', result: collabHit };
-        lastTie = { tied: topScoredResults(nearMatches), strictPool, rawCount: unfiltered.length };
+        lastTie = { tied: topScoredResults(nearMatches), strictPool, rawCount: checkTruncation ? unfiltered.length : 0 };
         return notFound();
       }
     }
@@ -1654,7 +1696,7 @@ export async function lookupBeer(
         const scored = matches.map((match) => ({ result: match.item, score: match.score }));
         const collabHit = collabCoBrewerTiebreak({ brewery, name, abv }, scored);
         if (collabHit) return { kind: 'matched', result: collabHit };
-        lastTie = { tied: topScoredResults(scored), strictPool, rawCount: unfiltered.length };
+        lastTie = { tied: topScoredResults(scored), strictPool, rawCount: checkTruncation ? unfiltered.length : 0 };
         return notFound();
       }
     }
@@ -2096,6 +2138,55 @@ export async function lookupBeer(
       const retry = await runGuardedNameRetry(leadingStripped, true);
       if (retry.terminal) return retry.outcome;
       return breweryNoiseTypoRescue(retry.outcome.searchUrls, retry.outcome.candidates);
+    }
+  }
+
+  // #1216: zero-hit style-translation retry for single-brewery, pure style-word inputs with ABV > 0.
+  if (
+    !headRetried &&
+    !descriptorRetried &&
+    !leadingDescriptorRetried &&
+    !noiseTypoRetried &&
+    parts.length === 1 &&
+    nothingFound() &&
+    !refusedTruncatedPage &&
+    abv != null &&
+    Number.isFinite(abv) &&
+    abv > 0
+  ) {
+    const retryGroup = styleTranslationGroup(identityName, normalizeBrewery(brewery));
+    const retryTerms = retryGroup ? STYLE_RETRY_TERMS[retryGroup] : undefined;
+    if (retryTerms) {
+      const part = parts[0];
+      const identityTokens = new Set(baseNormalize(identityName).split(' ').filter(Boolean));
+      const mergedByBid = new Map<number, SearchResult>();
+      for (const term of retryTerms) {
+        if (identityTokens.has(baseNormalize(term))) continue;
+        const query = searchQueryLadder(part, term)[0];
+        if (triedQueries.has(query)) continue;
+        triedQueries.add(query);
+        triedUrls.push(buildSearchUrl(query));
+        let results: SearchResult[];
+        try {
+          results = await args.search.search(query);
+          queryCache.set(query, results);
+        } catch (error) {
+          if (error instanceof HttpError && isBlockStatus(error.status)) {
+            return { kind: 'blocked', searchUrl: buildSearchUrl(query) };
+          }
+          return { kind: 'transient', error };
+        }
+        if (results.length >= ALGOLIA_HITS_PER_PAGE) refusedTruncatedPage = true;
+        seenCandidates.push(...results);
+        for (const result of results) {
+          if (!mergedByBid.has(result.bid)) mergedByBid.set(result.bid, result);
+        }
+      }
+      const mergedPool = Array.from(mergedByBid.values());
+      if (mergedPool.length > 0) {
+        const outcome = judge(mergedPool, { checkTruncation: false });
+        if (outcome) return outcome;
+      }
     }
   }
 

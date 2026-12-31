@@ -131,13 +131,28 @@ export function styleTranslationGroup(rawName: string, breweryNorm: string): str
   if (!clean || qualifiedNameIdentity(rawName, breweryNorm) !== clean) return null;
   const cleanTokens = clean.split(' ').filter(Boolean);
   const rawTokens = survivingRawNameTokens(rawName, breweryNorm);
-  if (cleanTokens.length === 0 || rawTokens.length !== cleanTokens.length) return null;
-  for (let i = 0; i < cleanTokens.length; i++) {
-    if (!/^\p{L}+$/u.test(rawTokens[i]) || baseNormalize(rawTokens[i]) !== cleanTokens[i]) {
-      return null;
-    }
+  if (cleanTokens.length === 0 || rawTokens.length === 0) return null;
+  if (rawTokens.some((tok) => !/^\p{L}+(?:-\p{L}+)*$/u.test(tok))) return null;
+  const foldedRawTokens = rawTokens.flatMap((tok) => baseNormalize(tok).split(' ').filter(Boolean));
+  if (
+    foldedRawTokens.length !== cleanTokens.length ||
+    foldedRawTokens.some((tok, idx) => tok !== cleanTokens[idx])
+  ) {
+    return null;
   }
-  const group = STYLE_TRANSLATION_GROUPS.get(cleanTokens[0]);
-  if (!group) return null;
-  return cleanTokens.every((t) => STYLE_TRANSLATION_GROUPS.get(t) === group) ? group : null;
+  let group: string | null = null;
+  for (let i = 0; i < cleanTokens.length; ) {
+    let tokGroup: string | undefined;
+    if (cleanTokens[i] === 'hefe' && cleanTokens[i + 1] === 'weizen') {
+      tokGroup = 'hefeweizen';
+      i += 2;
+    } else {
+      tokGroup = STYLE_TRANSLATION_GROUPS.get(cleanTokens[i]);
+      i += 1;
+    }
+    if (!tokGroup) return null;
+    if (group === null) group = tokGroup;
+    else if (group !== tokGroup) return null;
+  }
+  return group;
 }
