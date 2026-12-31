@@ -1,4 +1,4 @@
-import { normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripBreweryNoiseTypos, stripLeadingCategoryDescriptor, stripLeadingLegalFormPrefix, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
+import { baseNormalize, normalizeName, normalizeBrewery, stripBreweryNoise, stripLegalForm, cleanSearchQuery, stripSearchNoise, stripQueryTokenNoise, parseRomanCalendarYear, stripUnmarkedRomanCalendarYears, repairHomoglyphs, searchQueryLadder, stripDescriptorAndPackaging, stripTrailingPackaging, stripBreweryNoiseTypos, stripLeadingCategoryDescriptor, stripLeadingLegalFormPrefix, COLLAB_SEP, BREWERY_COLLAB_SEP, NAME_COLLAB_SEP } from './normalize';
 
 test('lowercases and strips diacritics', () => {
   expect(normalizeName('Atak Chmielu — Imperial')).toBe('atak chmielu');
@@ -877,5 +877,20 @@ describe('stripLeadingLegalFormPrefix (#1215)', () => {
     expect(normalizeBrewery('AB Brewery')).toBe('ab');
     expect(normalizeBrewery('AB Volfas Engelman Brewery')).toBe('ab volfas engelman');
     expect(cleanSearchQuery('AB Volfas Engelman Brewery', 'BLANC')).toBe('AB Volfas Engelman BLANC');
+  });
+});
+
+describe('eszett folding in stripDiacritics / baseNormalize (#1216)', () => {
+  test('baseNormalize and normalizeName fold ß and ẞ to ss', () => {
+    expect(baseNormalize('Erdinger Weißbier')).toBe('erdinger weissbier');
+    expect(baseNormalize('STRAẞE')).toBe('strasse');
+    expect(normalizeName('Erdinger Weißbier')).toBe('erdinger weissbier');
+    expect(normalizeName('Paulaner Hefe-Weißbier Dunkel')).toBe('paulaner hefe weissbier dunkel');
+  });
+
+  test('cleanSearchQuery and searchQueryLadder preserve raw tokens while deduplicating folded ß/ss in brewery', () => {
+    expect(cleanSearchQuery('Erdinger Brewery', 'Erdinger Weißbier')).toBe('Erdinger Weißbier');
+    expect(searchQueryLadder('Erdinger Brewery', 'Erdinger Weißbier')).toEqual(['Erdinger Weißbier']);
+    expect(cleanSearchQuery('Weiß Weiss Brewery', 'Hefe')).toBe('Weiß Hefe');
   });
 });

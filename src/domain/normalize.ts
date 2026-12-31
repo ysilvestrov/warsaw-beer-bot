@@ -68,11 +68,12 @@ export const COLLAB_SEP = NAME_COLLAB_SEP;
 // U+0300–U+036F block, which the regex then strips. Ł/ł is the one
 // Polish letter that is NOT canonically decomposable — it's a base
 // letter with an inherent stroke (U+0141 / U+0142), so NFD leaves it
-// intact and we replace it explicitly.
+// intact and we replace it explicitly, along with German ß/ẞ → ss/SS.
 function stripDiacritics(s: string): string {
   return s.normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
-    .replace(/ł/g, 'l').replace(/Ł/g, 'L');
+    .replace(/ł/g, 'l').replace(/Ł/g, 'L')
+    .replace(/ß/g, 'ss').replace(/ẞ/g, 'SS');
 }
 
 // Cyrillic ↔ Latin homoglyph pairs: characters that render identically in the fonts

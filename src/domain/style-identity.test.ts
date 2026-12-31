@@ -75,3 +75,25 @@ describe('styleTranslationGroup (#843)', () => {
     expect(survivingRawNameTokens('Moczybroda: LSD', 'moczybroda')).toEqual(['LSD']);
   });
 });
+
+describe('styleTranslationGroup hyphenated and two-token Hefe-Weizen (#1216)', () => {
+  it('accepts Hefe-Weizen and Weißbier / Hefe-Weizen in hefeweizen group', () => {
+    expect(styleTranslationGroup('Hefe-Weizen', 'erdinger')).toBe('hefeweizen');
+    expect(styleTranslationGroup('Weißbier / Hefe-Weizen', 'erdinger')).toBe('hefeweizen');
+    expect(styleTranslationGroup('Erdinger Hefe-Weizen', 'erdinger')).toBe('hefeweizen');
+    expect(styleTranslationGroup('Erdinger Weißbier / Hefe-Weizen', 'erdinger')).toBe('hefeweizen');
+  });
+
+  it('rejects symbolic markers, standalone hefe, multi-word descriptors, and qualifiers', () => {
+    expect(styleTranslationGroup('White+', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('White +', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('Wit+', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('White#2', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('White beer', 'hoegaarden')).toBeNull();
+    expect(styleTranslationGroup('Hefe', 'erdinger')).toBeNull();
+    expect(styleTranslationGroup('Hefe Dunkel', 'erdinger')).toBeNull();
+    expect(styleTranslationGroup('Hefe-Weizen Leicht', 'erdinger')).toBeNull();
+    expect(styleTranslationGroup('Hefe-Weizen (2024)', 'erdinger')).toBeNull();
+    expect(styleTranslationGroup('Hefe-', 'erdinger')).toBeNull();
+  });
+});
