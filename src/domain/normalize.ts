@@ -503,7 +503,7 @@ function buildSearchQuery(
   const brandFolds = new Set<string>();
   for (const tok of cleanBrewery.split(BREWERY_COLLAB_SEP).join(' ').split(/\s+/)) {
     const f = fold(tok);
-    if (!f || f.length < MIN_QUERY_TOKEN_LENGTH || BREWERY_NOISE.has(f) || brandFolds.has(f)) continue;
+    if (!f || f.length < MIN_QUERY_TOKEN_LENGTH || Array.from(tok).length < MIN_QUERY_TOKEN_LENGTH || BREWERY_NOISE.has(f) || brandFolds.has(f)) continue;
     brandFolds.add(f);
     brandTokens.push(tok);
   }
@@ -516,7 +516,7 @@ function buildSearchQuery(
   for (const tok of cleanName.replace(/\//g, ' ').split(/\s+/)) {
     const f = fold(tok);
     const markedNumber = /^#\d+$/.test(tok);
-    if (!f || (!markedNumber && f.length < MIN_QUERY_TOKEN_LENGTH) || BREWERY_NOISE.has(f)) continue;
+    if (!f || (!markedNumber && (f.length < MIN_QUERY_TOKEN_LENGTH || Array.from(tok).length < MIN_QUERY_TOKEN_LENGTH)) || BREWERY_NOISE.has(f)) continue;
     nameTokens.push(tok);
   }
 

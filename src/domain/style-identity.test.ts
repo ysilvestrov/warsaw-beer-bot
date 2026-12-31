@@ -79,6 +79,7 @@ describe('styleTranslationGroup (#843)', () => {
 describe('styleTranslationGroup hyphenated and two-token Hefe-Weizen (#1216)', () => {
   it('accepts Hefe-Weizen and Weißbier / Hefe-Weizen in hefeweizen group', () => {
     expect(styleTranslationGroup('Hefe-Weizen', 'erdinger')).toBe('hefeweizen');
+    expect(styleTranslationGroup('Hefe\u2011Weizen', 'erdinger')).toBe('hefeweizen');
     expect(styleTranslationGroup('Weißbier / Hefe-Weizen', 'erdinger')).toBe('hefeweizen');
     expect(styleTranslationGroup('Erdinger Hefe-Weizen', 'erdinger')).toBe('hefeweizen');
     expect(styleTranslationGroup('Erdinger Weißbier / Hefe-Weizen', 'erdinger')).toBe('hefeweizen');
