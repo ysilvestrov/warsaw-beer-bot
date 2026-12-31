@@ -132,7 +132,7 @@ export function styleTranslationGroup(rawName: string, breweryNorm: string): str
   const cleanTokens = clean.split(' ').filter(Boolean);
   const rawTokens = survivingRawNameTokens(rawName, breweryNorm);
   if (cleanTokens.length === 0 || rawTokens.length === 0) return null;
-  if (rawTokens.some((tok) => !/^\p{L}+(?:-\p{L}+)*$/u.test(tok))) return null;
+  if (rawTokens.some((tok) => !/^\p{L}+(?:[-\u2010\u2011]\p{L}+)*$/u.test(tok))) return null;
   const foldedRawTokens = rawTokens.flatMap((tok) => baseNormalize(tok).split(' ').filter(Boolean));
   if (
     foldedRawTokens.length !== cleanTokens.length ||

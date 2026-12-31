@@ -213,23 +213,26 @@ function pickUniqueByAbv(
   abv: number | null,
   rejectAbvContradiction = false,
 ): SearchResult | null {
-  const unique = Array.from(new Map(results.map((result) => [result.bid, result])).values());
-  if (unique.length === 1) {
-    const [only] = unique;
+  const byBid = new Map<number, SearchResult[]>();
+  for (const result of results) {
+    const group = byBid.get(result.bid);
+    if (group) group.push(result);
+    else byBid.set(result.bid, [result]);
+  }
+  if (byBid.size === 1) {
+    const [obs] = byBid.values();
     if (
       rejectAbvContradiction &&
       abv != null &&
-      only.abv != null &&
-      only.abv > 0 &&
-      Math.abs(only.abv - abv) > ABV_TOLERANCE
+      obs.some((r) => r.abv != null && r.abv > 0 && Math.abs(r.abv - abv) > ABV_TOLERANCE)
     ) return null;
-    return only;
+    return pickByAbv(obs, abv);
   }
   if (abv == null) return null;
-  const abvHits = unique.filter(
-    (result) => result.abv != null && result.abv > 0 && Math.abs(result.abv - abv) <= ABV_TOLERANCE,
-  );
-  return abvHits.length === 1 ? abvHits[0] : null;
+  const compatible = Array.from(byBid.values())
+    .map((obs) => obs.find((r) => r.abv != null && r.abv > 0 && Math.abs(r.abv - abv) <= ABV_TOLERANCE))
+    .filter((r): r is SearchResult => r !== undefined);
+  return compatible.length === 1 ? compatible[0] : null;
 }
 
 interface ScoredCandidate {
@@ -2142,6 +2145,8 @@ export async function lookupBeer(
   }
 
   // #1216: zero-hit style-translation retry for single-brewery, pure style-word inputs with ABV > 0.
+  const seenBeforeStyleRetry = seenCandidates.length;
+  let styleRetryTruncated = false;
   if (
     !headRetried &&
     !descriptorRetried &&
@@ -2158,10 +2163,8 @@ export async function lookupBeer(
     const retryTerms = retryGroup ? STYLE_RETRY_TERMS[retryGroup] : undefined;
     if (retryTerms) {
       const part = parts[0];
-      const identityTokens = new Set(baseNormalize(identityName).split(' ').filter(Boolean));
       const retryPool: SearchResult[] = [];
       for (const term of retryTerms) {
-        if (identityTokens.has(baseNormalize(term))) continue;
         const query = searchQueryLadder(part, term)[0];
         if (triedQueries.has(query)) continue;
         triedQueries.add(query);
@@ -2176,8 +2179,12 @@ export async function lookupBeer(
           }
           return { kind: 'transient', error };
         }
-        if (results.length >= ALGOLIA_HITS_PER_PAGE) refusedTruncatedPage = true;
         seenCandidates.push(...results);
+        if (results.length >= ALGOLIA_HITS_PER_PAGE) {
+          refusedTruncatedPage = true;
+          styleRetryTruncated = true;
+          break;
+        }
         retryPool.push(...results);
       }
       if (!refusedTruncatedPage && retryPool.length > 0) {
@@ -2229,8 +2236,11 @@ export async function lookupBeer(
     });
     const cleanedBrewery = parts.length > 1 ? cleanedParts.join(' / ') : cleanedParts[0];
 
+    const replayCandidates = styleRetryTruncated
+      ? [...seenCandidates.slice(0, seenBeforeStyleRetry), ...extraCandidates]
+      : combinedCandidates;
     const uniqueSeen = Array.from(
-      new Map(combinedCandidates.map((candidate) => [candidate.bid, candidate])).values(),
+      new Map(replayCandidates.map((candidate) => [candidate.bid, candidate])).values(),
     );
     if (uniqueSeen.length > 0) {
       const seenOnly = await lookupBeer(

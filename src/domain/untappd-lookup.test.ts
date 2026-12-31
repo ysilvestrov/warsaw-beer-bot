@@ -7597,4 +7597,136 @@ describe('#1216 zero-hit style-translation retry, ß->ss, and Hefe-Weizen', () =
     });
     expect(out.kind).toBe('not_found');
   });
+
+  test('stops issuing retry queries immediately once a page is truncated (>= 15)', async () => {
+    const queries: string[] = [];
+    const truncatedPage: SearchResult[] = Array.from({ length: 15 }, (_, i) => ({
+      bid: 9121720 + i,
+      beer_name: `Erdinger Page ${i}`,
+      brewery_name: 'Erdinger Weissbräu',
+      style: 'Wheat Beer - Hefeweizen',
+      abv: 6.5,
+      rating_count: 10,
+      global_rating: 3.0,
+    }));
+    const handlers = new Map<string, () => SearchResult[]>([
+      ['Erdinger Pszeniczne', () => []],
+      ['Erdinger Weissbier', () => truncatedPage],
+      ['Erdinger Weizen', () => { throw new Error('must not be queried after truncation'); }],
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Erdinger Brewery',
+      name: 'Erdinger Pszeniczne 12.4°',
+      abv: 5.3,
+      search: fakeSearch((q) => {
+        queries.push(q);
+        return (handlers.get(q) ?? (() => []))();
+      }),
+    });
+    expect(queries).toEqual(['Erdinger Pszeniczne', 'Erdinger Weissbier']);
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('does not let truncated style-retry candidates match via #483 breweryNoiseTypoRescue seenOnly', async () => {
+    const aliasHit: SearchResult = {
+      ...erdinger7420,
+      bid: 9121740,
+      beer_name: 'Erdinger Wheat Alias',
+      alias_alt: ['Erdinger Pszeniczne'],
+    };
+    const truncatedPage: SearchResult[] = [
+      aliasHit,
+      ...Array.from({ length: 14 }, (_, i) => ({
+        bid: 9121741 + i,
+        beer_name: `Erdinger Truncated ${i}`,
+        brewery_name: 'Erdinger Weissbräu',
+        style: 'Wheat Beer - Hefeweizen',
+        abv: 6.5,
+        rating_count: 10,
+        global_rating: 3.0,
+      })),
+    ];
+    const byQuery = new Map<string, SearchResult[]>([
+      ['Erdinger Brewrey Pszeniczne', []],
+      ['Erdinger Brewrey Weissbier', truncatedPage],
+      ['Erdinger Pszeniczne', []],
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Erdinger Brewrey',
+      name: 'Erdinger Pszeniczne 12.4°',
+      abv: 5.3,
+      search: fakeSearch((q) => byQuery.get(q) ?? []),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('preserves cross-page observations in pickUniqueByAbv so late ABV mismatch cannot hide identity-alias collision', async () => {
+    const aliasOne: SearchResult = {
+      ...erdinger7420,
+      bid: 9121760,
+      beer_name: 'Erdinger Alpha',
+      alias_alt: ['Erdinger Pszeniczne'],
+      abv: 5.3,
+    };
+    const aliasTwoCompat: SearchResult = {
+      ...erdinger7420,
+      bid: 9121761,
+      beer_name: 'Erdinger Beta',
+      alias_alt: ['Erdinger Pszeniczne'],
+      abv: 5.3,
+    };
+    const aliasTwoMismatch: SearchResult = {
+      ...aliasTwoCompat,
+      abv: 6.0,
+    };
+    const byQuery = new Map<string, SearchResult[]>([
+      ['Erdinger Pszeniczne', []],
+      ['Erdinger Weissbier', [aliasOne, aliasTwoCompat]],
+      ['Erdinger Weizen', [aliasTwoMismatch]],
+      ['Erdinger Hefeweizen', []],
+    ]);
+    const out = await lookupBeer({
+      brewery: 'Erdinger Brewery',
+      name: 'Erdinger Pszeniczne 12.4°',
+      abv: 5.3,
+      search: fakeSearch((q) => byQuery.get(q) ?? []),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('runs standalone witbier retries when multi-token input Witbier / Blanche / White returns zero hits', async () => {
+    const queries: string[] = [];
+    const byQuery = new Map<string, SearchResult[]>([
+      ['HOEGAARDEN Witbier Blanche White', []],
+      ['HOEGAARDEN Witbier', []],
+      ['HOEGAARDEN Blanche', [{
+        bid: 6422,
+        beer_name: 'Hoegaarden Wit / Blanche',
+        brewery_name: 'Brouwerij Hoegaarden',
+        style: 'Wheat Beer - Witbier / Blanche',
+        abv: 4.9,
+        rating_count: 497310,
+        global_rating: 3.56,
+      }]],
+      ['HOEGAARDEN White', []],
+    ]);
+    const out = await lookupBeer({
+      brewery: 'BROUWERIJ HOEGAARDEN Brewery',
+      name: 'Witbier / Blanche / White',
+      abv: 4.9,
+      search: fakeSearch((q) => {
+        queries.push(q);
+        return byQuery.get(q) ?? [];
+      }),
+    });
+    expect(queries).toEqual([
+      'HOEGAARDEN Witbier Blanche White',
+      'HOEGAARDEN Witbier',
+      'HOEGAARDEN Blanche',
+      'HOEGAARDEN White',
+    ]);
+    expect(out.kind).toBe('matched');
+    assert(out.kind === 'matched');
+    expect(out.result.bid).toBe(6422);
+  });
 });
