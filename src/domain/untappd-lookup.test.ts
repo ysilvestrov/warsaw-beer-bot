@@ -7851,3 +7851,100 @@ describe('#1216 zero-hit style-translation retry, ß->ss, and Hefe-Weizen', () =
     expect(out.kind).toBe('not_found');
   });
 });
+
+describe('#1033 Nowy Browar Gdańsk <-> Nowy Browar Gdański brewery alias', () => {
+  const kuter = {
+    bid: 5714775,
+    beer_name: 'Kuter',
+    brewery_name: 'Nowy Browar Gdański',
+    style: 'IPA - New England / Hazy',
+    abv: 6.5,
+    global_rating: 3.64,
+    brewery_alias: [],
+    alias_alt: [],
+    rating_count: 803,
+  };
+  const weizen = {
+    bid: 4483511,
+    beer_name: 'Weizen',
+    brewery_name: 'Nowy Browar Gdański',
+    style: 'Wheat Beer - Hefeweizen',
+    abv: 5.0,
+    global_rating: 3.35,
+    brewery_alias: [],
+    alias_alt: [],
+    rating_count: 466,
+  };
+  const katamaran = {
+    bid: 6846061,
+    beer_name: 'Katamaran',
+    brewery_name: 'Nowy Browar Gdański',
+    style: 'IPA - Cold',
+    abv: 7.0,
+    global_rating: 3.74,
+    brewery_alias: [],
+    alias_alt: [],
+    rating_count: 108,
+  };
+  const roRo = {
+    bid: 6085372,
+    beer_name: 'Ro-ro',
+    brewery_name: 'Nowy Browar Gdański',
+    style: 'IPA - Other',
+    abv: 7.2,
+    global_rating: 3.64,
+    brewery_alias: [],
+    alias_alt: [],
+    rating_count: 244,
+  };
+
+  test('matches Nowy Browar Gdańsk Brewery / Kuter 15° (bid 5714775)', async () => {
+    const out = await lookupBeer({
+      brewery: 'Nowy Browar Gdańsk Brewery',
+      name: 'Kuter 15°',
+      abv: 6.5,
+      search: fakeSearch(() => [kuter]),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 5714775 } });
+  });
+
+  test('matches Nowy Browar Gdańsk Brewery / Weizen 12° (bid 4483511)', async () => {
+    const out = await lookupBeer({
+      brewery: 'Nowy Browar Gdańsk Brewery',
+      name: 'Weizen 12°',
+      abv: 5.0,
+      search: fakeSearch(() => [weizen]),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 4483511 } });
+  });
+
+  test('matches Nowy Browar Gdańsk Brewery / Katamaran 15° (bid 6846061)', async () => {
+    const out = await lookupBeer({
+      brewery: 'Nowy Browar Gdańsk Brewery',
+      name: 'Katamaran 15°',
+      abv: 7.0,
+      search: fakeSearch(() => [katamaran]),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 6846061 } });
+  });
+
+  test('matches Nowy Browar Gdańsk Brewery / RO-RO 15° (bid 6085372)', async () => {
+    const out = await lookupBeer({
+      brewery: 'Nowy Browar Gdańsk Brewery',
+      name: 'RO-RO 15°',
+      abv: 7.2,
+      search: fakeSearch(() => [roRo]),
+    });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 6085372 } });
+  });
+
+  test('does not match Nowy Browar Gdańsk Brewery / Kuter 15° to an unrelated Nowy Browar Gdański beer', async () => {
+    const out = await lookupBeer({
+      brewery: 'Nowy Browar Gdańsk Brewery',
+      name: 'Kuter 15°',
+      abv: 6.5,
+      search: fakeSearch(() => [katamaran]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+});

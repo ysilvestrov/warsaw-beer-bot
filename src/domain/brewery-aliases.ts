@@ -173,6 +173,8 @@ const ALIAS_PAIRS: ReadonlyArray<readonly [string, string]> = [
   // Tennent's Caledonian Brewery India Pale Ale (bid 1505908, 6.2% = 6.2%). The pair only opens the
   // gate; the name is then picked by the #487 flagship stage (rating dominance, ABV as a veto).
   ['tennent caledonian', 'tennent s caledonian'],
+  // #1033: shop drops the adjectival suffix (Nowy Browar Gdańsk -> Nowy Browar Gdański); rescues 70261 Kuter (bid 5714775), 70269 Weizen (bid 4483511), 70272 Katamaran (bid 6846061), 70273 RO-RO (bid 6085372).
+  ['nowy gdansk', 'nowy gdanski'],
 ];
 
 // normForm -> directly-paired forms. Built once at module load.
