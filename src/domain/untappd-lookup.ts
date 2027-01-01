@@ -166,16 +166,58 @@ function isNoiseTypoRescueSafe(
   return !isDescriptorAbvMismatch(inputAbv, result.abv);
 }
 
+// #1225: inflection endings after the common stem — of the name word (Polish adjectival and case
+// endings) and of the brewery token (its own nominative forms).
+const NAME_FORM_ENDINGS = new Set(['', 'a', 'e', 'y', 'i', 'o', 'u', 'ej', 'ego', 'emu', 'ich', 'ych', 'im', 'ym', 'ie', 'iej', 'iego']);
+const BREWERY_FORM_ENDINGS = new Set(['', 'a', 'e', 'y', 'i', 'o']);
+
+/**
+ * #1225: is `token` an inflected form of the brewery token `breweryToken` ('kamienne' of 'kamienna')?
+ * Both tokens have at least 5 letters; their common stem has at least 4 and lacks at most the brewery
+ * token's last letter; what follows the stem is an ending from the lists above. Equal tokens are not a
+ * form: `stripBreweryFromName` already removes them.
+ */
+export function isInflectedBrandForm(token: string, breweryToken: string): boolean {
+  if (token === breweryToken || /\s/.test(token) || /\s/.test(breweryToken)) return false;
+  const word = [...token];
+  const brand = [...breweryToken];
+  if (word.length < 5 || brand.length < 5) return false;
+  let stem = 0;
+  while (stem < word.length && stem < brand.length && word[stem] === brand[stem]) stem++;
+  if (stem < 4 || stem < brand.length - 1) return false;
+  return NAME_FORM_ENDINGS.has(word.slice(stem).join('')) && BREWERY_FORM_ENDINGS.has(brand.slice(stem).join(''));
+}
+
+// #1225: the whole name without its first word, when that word is an inflected form of a token of the
+// brewery ('Kamienne NEIPA 15°' of 'Kamienna Brewery' -> 'NEIPA 15°'); otherwise null.
+function nameWithoutInflectedBrand(name: string, breweryNorm: string): string | null {
+  const trimmed = name.trim();
+  const match = /^(\S+)\s+(\S.*)$/su.exec(trimmed);
+  if (!match) return null;
+  const first = baseNormalize(match[1]);
+  if (first === '' || first.includes(' ')) return null;
+  const brandTokens = breweryNorm.split(' ').filter(Boolean);
+  return brandTokens.some((brand) => isInflectedBrandForm(first, brand)) ? match[2] : null;
+}
+
 function fuzzyTargets(name: string, brewery: string): FuzzyTarget[] {
   const breweryNorm = normalizeBrewery(brewery);
   const targets = new Map<string, FuzzyTarget>();
   const collabSides = NAME_COLLAB_SEP.test(name) ? name.split(NAME_COLLAB_SEP) : [];
-  for (const [index, raw] of [name, ...collabSides].entries()) {
+  // #1225: an extra reading of the whole name (never of a collab side) without an opening inflected brewery
+  // form. It only adds a target; the name's own target and every candidate identity stay as they are.
+  const withoutForm = nameWithoutInflectedBrand(name, breweryNorm);
+  const raws: Array<[raw: string, side: boolean]> = [
+    [name, false],
+    ...collabSides.map((side): [string, boolean] => [side, true]),
+    ...(withoutForm === null ? [] : [[withoutForm, false] as [string, boolean]]),
+  ];
+  for (const [raw, side] of raws) {
     const ident = nameIdentity(raw, breweryNorm);
     const value = ident.value;
     if (!value) continue;
     const tokenCount = value.split(' ').filter(Boolean).length;
-    const exactOnly = index > 0 && tokenCount < 2;
+    const exactOnly = side && tokenCount < 2;
     const existing = targets.get(value);
     targets.set(value, {
       value,
