@@ -204,20 +204,12 @@ function fuzzyTargets(name: string, brewery: string): FuzzyTarget[] {
   const breweryNorm = normalizeBrewery(brewery);
   const targets = new Map<string, FuzzyTarget>();
   const collabSides = NAME_COLLAB_SEP.test(name) ? name.split(NAME_COLLAB_SEP) : [];
-  // #1225: an extra reading of the whole name (never of a collab side) without an opening inflected brewery
-  // form. It only adds a target; the name's own target and every candidate identity stay as they are.
-  const withoutForm = nameWithoutInflectedBrand(name, breweryNorm);
-  const raws: Array<[raw: string, side: boolean]> = [
-    [name, false],
-    ...collabSides.map((side): [string, boolean] => [side, true]),
-    ...(withoutForm === null ? [] : [[withoutForm, false] as [string, boolean]]),
-  ];
-  for (const [raw, side] of raws) {
+  for (const [index, raw] of [name, ...collabSides].entries()) {
     const ident = nameIdentity(raw, breweryNorm);
     const value = ident.value;
     if (!value) continue;
     const tokenCount = value.split(' ').filter(Boolean).length;
-    const exactOnly = side && tokenCount < 2;
+    const exactOnly = index > 0 && tokenCount < 2;
     const existing = targets.get(value);
     targets.set(value, {
       value,
@@ -230,6 +222,21 @@ function fuzzyTargets(name: string, brewery: string): FuzzyTarget[] {
     });
   }
   return Array.from(targets.values());
+}
+
+/**
+ * #1225: an extra target for the whole name (never a collab side) without its opening inflected brewery form,
+ * appended only when its value is not already one of the name's own targets. It feeds the stages that look for a
+ * candidate matching SOME target; the abstentions and whole-input flags keep reading the own targets alone, so
+ * the extra reading only adds matches and never changes how the name's own reading is judged.
+ */
+function withInflectedBrandTarget(own: FuzzyTarget[], name: string, brewery: string): FuzzyTarget[] {
+  const breweryNorm = normalizeBrewery(brewery);
+  const rest = nameWithoutInflectedBrand(name, breweryNorm);
+  if (rest === null) return own;
+  const ident = nameIdentity(rest, breweryNorm);
+  if (!ident.value || own.some((target) => target.value === ident.value)) return own;
+  return [...own, { value: ident.value, exactOnly: false, restored: ident.restored }];
 }
 
 // Candidates are re-read at several stages, so give the candidate-side identity one name.
@@ -884,7 +891,10 @@ export async function lookupBeer(
       }
     }
   }
-  const targetNames = fuzzyTargets(name, brewery);
+  // #1225: `ownTargets` are the name's own readings; `targetNames` adds the inflected-brand reading for the
+  // positive matching stages only (see withInflectedBrandTarget).
+  const ownTargets = fuzzyTargets(name, brewery);
+  const targetNames = withInflectedBrandTarget(ownTargets, name, brewery);
   const inputDigits = originalDigits ?? readNameDigits(rawArgs.name);
   const identityName = originalName ?? name;
   const inputContext = { name: identityName, style: args.style, brewery: args.brewery };
@@ -922,7 +932,7 @@ export async function lookupBeer(
       .filter(Boolean);
     const targetValues = new Set([
       ...cleanTargets,
-      ...targetNames.map((t) => t.value),
+      ...ownTargets.map((t) => t.value),
     ]);
     // If the pool contains a candidate whose clean name or identity directly equals the target,
     // the existing stages refused this pool for a reason the rescue must not overrule.
@@ -956,7 +966,7 @@ export async function lookupBeer(
   };
   const movedLetterRescue = (pool: SearchResult[]): SearchResult | null => {
     if (abv == null) return null;
-    const targets = targetNames.filter((target) => !target.exactOnly && !target.restored);
+    const targets = ownTargets.filter((target) => !target.exactOnly && !target.restored);
     // An exact-identity candidate means the input is not a typo of a neighbour: abstain (the existing
     // stages refused this pool for a reason the rescue must not overrule).
     if (pool.some((result) => targets.some((target) => target.value === candIdent(result).value))) return null;
@@ -1034,7 +1044,7 @@ export async function lookupBeer(
     const origClean = stripBreweryFromName(baseNormalize(stripSearchNoise(identityName)), inputBreweryNorm);
     const cleanInput = stripBreweryFromName(baseNormalize(stripSearchNoise(name)), inputBreweryNorm);
     const nonRestoredTargets = new Set(
-      [...targetNames, ...rowTargets].filter((t) => !t.restored).map((t) => t.value),
+      [...ownTargets, ...rowTargets].filter((t) => !t.restored).map((t) => t.value),
     );
     if (
       pool.some((result) => {
@@ -1112,7 +1122,7 @@ export async function lookupBeer(
     return norm === '' ? null : norm;
   };
   // The row's own targets: a #271/#353 retry shortens `name`, and its head must not stand in for the row's name.
-  const rowTargets = identityName === name ? targetNames : fuzzyTargets(identityName, brewery);
+  const rowTargets = identityName === name ? ownTargets : fuzzyTargets(identityName, brewery);
   const seriesVariantAbvRescue = (tie: ScoredTie | null): SearchResult | null => {
     if (tie === null || tie.tied.length < 2) return null;
     if (abv == null || !Number.isFinite(abv)) return null;
@@ -1792,7 +1802,7 @@ export async function lookupBeer(
       // #505: when the input's own identity had to be restored, this rescue must not
       // accept a candidate whose ABV contradicts the input — restored evidence is too
       // weak to carry a 3% gap on its own.
-      const inputRestored = targetNames.some((t) => t.restored);
+      const inputRestored = ownTargets.some((t) => t.restored);
       const identityHit = pickUniqueByAbv(identityHits, abv, inputRestored);
       return identityHit ? { kind: 'matched', result: identityHit } : typoRescue();
     }
@@ -1923,8 +1933,8 @@ export async function lookupBeer(
       allowBareBrandFlagship &&
       !noiseTypoRetried &&
       brandTokens.size > 0 &&
-      targetNames.length > 0 &&
-      targetNames.every((target) => {
+      ownTargets.length > 0 &&
+      ownTargets.every((target) => {
         const tokens = target.value.split(' ').filter(Boolean);
         return tokens.length > 0 && tokens.every((token) => brandTokens.has(token));
       });
