@@ -565,3 +565,15 @@ describe("Tennent Caledonian <-> Tennent's Caledonian possessive alias (#1206)",
     expect(normalizeBrewery("Tennent's Caledonian Brewery")).toBe('tennent s caledonian');
   });
 });
+
+describe('Nowy Gdańsk <-> Nowy Gdański brewery inflection alias (#1033)', () => {
+  test('resolves nowy gdansk <-> nowy gdanski symmetrically and 1:1', () => {
+    expect(aliasNeighbors('nowy gdansk')).toEqual(['nowy gdanski']);
+    expect(aliasNeighbors('nowy gdanski')).toEqual(['nowy gdansk']);
+  });
+
+  test('normalizes raw labels to alias keys (#1033)', () => {
+    expect(normalizeBrewery('Nowy Browar Gdańsk Brewery')).toBe('nowy gdansk');
+    expect(normalizeBrewery('Nowy Browar Gdański')).toBe('nowy gdanski');
+  });
+});
