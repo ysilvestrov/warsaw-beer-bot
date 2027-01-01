@@ -26,7 +26,7 @@ describe('#1225 inflected brewery form opening the name', () => {
     expect(out.kind).toBe('not_found');
   });
 
-  test('refuses when the ABV is unknown (the extra target is approximate evidence only)', async () => {
+  test('refuses when the ABV is unknown: the extra identity "neipa 15" is restored and not equal to "neipa"', async () => {
     const out = await lookupBeer({ brewery: 'Kamienna Brewery', name: 'Kamienne NEIPA 15°', search: fixedSearch([KAMIENNA_NEIPA]) });
     expect(out.kind).toBe('not_found');
   });
@@ -57,6 +57,12 @@ describe('#1225 inflected brewery form opening the name', () => {
   test('the form in a later position adds no target', async () => {
     const out = await lookupBeer({ brewery: 'Kamienna Brewery', name: 'NEIPA Kamienne 15°', abv: 5.6, search: fixedSearch([KAMIENNA_NEIPA]) });
     expect(out.kind).toBe('not_found');
+  });
+
+  test('the extra target does not make the name itself count as restored (alias match kept as on main)', async () => {
+    const aliasHit: SearchResult = { ...cand(1, 'Foo Bar', 'Browar Kamienna', 7.0), alias_alt: ['Kamienna Kamienne NEIPA 15°'] };
+    const out = await lookupBeer({ brewery: 'Kamienna Brewery', name: 'Kamienne NEIPA 15°', abv: 5.6, search: fixedSearch([aliasHit]) });
+    expect(out).toMatchObject({ kind: 'matched', result: { bid: 1 } });
   });
 
   test('a collab side opening with the form adds no target', async () => {
@@ -134,7 +140,7 @@ describe('#1225 isInflectedBrandForm', () => {
     ['kamie', 'kamienna'], // stem lacks more than the last brewery letter
     ['kamiennik', 'kamienna'], // name ending outside the list
     ['kamiennes', 'kamienna'], // name ending outside the list
-    ['grodziskie', 'grodziskus'], // brewery ending outside the list
+    ['kamienne', 'kamiennu'], // brewery ending outside the list
     ['kamienne neipa', 'kamienna'], // a token never holds a space
     ['abcdx', 'abcdy'], // stem of 4, but the name ending x is outside the list
   ])('%s is not a form of %s', (token, brand) => {
