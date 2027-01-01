@@ -59,6 +59,8 @@ interface FuzzyTarget {
   value: string;
   exactOnly: boolean;
   restored: boolean;
+  /** #1225: the inflected-brand reading; a candidate may match it only with ABV agreement. */
+  extra?: true;
 }
 
 export type LookupOutcome =
@@ -170,6 +172,7 @@ function isNoiseTypoRescueSafe(
 // endings) and of the brewery token (its own nominative forms).
 const NAME_FORM_ENDINGS = new Set(['', 'a', 'e', 'y', 'i', 'o', 'u', 'ej', 'ego', 'emu', 'ich', 'ych', 'im', 'ym', 'ie', 'iej', 'iego']);
 const BREWERY_FORM_ENDINGS = new Set(['', 'a', 'e', 'y', 'i', 'o']);
+const LETTERS_ONLY = /^\p{L}+$/u;
 
 /**
  * #1225: is `token` an inflected form of the brewery token `breweryToken` ('kamienne' of 'kamienna')?
@@ -181,6 +184,7 @@ export function isInflectedBrandForm(token: string, breweryToken: string): boole
   if (token === breweryToken || /\s/.test(token) || /\s/.test(breweryToken)) return false;
   const word = [...token];
   const brand = [...breweryToken];
+  if (!LETTERS_ONLY.test(token) || !LETTERS_ONLY.test(breweryToken)) return false;
   if (word.length < 5 || brand.length < 5) return false;
   let stem = 0;
   while (stem < word.length && stem < brand.length && word[stem] === brand[stem]) stem++;
@@ -228,15 +232,18 @@ function fuzzyTargets(name: string, brewery: string): FuzzyTarget[] {
  * #1225: an extra target for the whole name (never a collab side) without its opening inflected brewery form,
  * appended only when its value is not already one of the name's own targets. It feeds the stages that look for a
  * candidate matching SOME target; the abstentions and whole-input flags keep reading the own targets alone, so
- * the extra reading only adds matches and never changes how the name's own reading is judged.
+ * the extra reading only adds matches and never changes how the name's own reading is judged. The stripped
+ * reading can be a bare style word ('neipa'), so it exists only for an input with a known ABV, and a candidate
+ * may match it only within `ABV_TOLERANCE` of that ABV (`extraTargetFits`).
  */
-function withInflectedBrandTarget(own: FuzzyTarget[], name: string, brewery: string): FuzzyTarget[] {
+function withInflectedBrandTarget(own: FuzzyTarget[], name: string, brewery: string, abv: number | null): FuzzyTarget[] {
+  if (abv == null || !Number.isFinite(abv)) return own;
   const breweryNorm = normalizeBrewery(brewery);
   const rest = nameWithoutInflectedBrand(name, breweryNorm);
   if (rest === null) return own;
   const ident = nameIdentity(rest, breweryNorm);
   if (!ident.value || own.some((target) => target.value === ident.value)) return own;
-  return [...own, { value: ident.value, exactOnly: false, restored: ident.restored }];
+  return [...own, { value: ident.value, exactOnly: false, restored: ident.restored, extra: true }];
 }
 
 // Candidates are re-read at several stages, so give the candidate-side identity one name.
@@ -894,7 +901,11 @@ export async function lookupBeer(
   // #1225: `ownTargets` are the name's own readings; `targetNames` adds the inflected-brand reading for the
   // positive matching stages only (see withInflectedBrandTarget).
   const ownTargets = fuzzyTargets(name, brewery);
-  const targetNames = withInflectedBrandTarget(ownTargets, name, brewery);
+  const targetNames = withInflectedBrandTarget(ownTargets, name, brewery, abv);
+  const extraTargetFits = (target: FuzzyTarget, result: SearchResult): boolean =>
+    !target.extra ||
+    (abv != null && result.abv != null && Number.isFinite(result.abv) && result.abv > 0 &&
+      Math.abs(result.abv - abv) <= ABV_TOLERANCE);
   const inputDigits = originalDigits ?? readNameDigits(rawArgs.name);
   const identityName = originalName ?? name;
   const inputContext = { name: identityName, style: args.style, brewery: args.brewery };
@@ -1703,7 +1714,7 @@ export async function lookupBeer(
         .flatMap((result) => {
           const confirmedAliases = confirmedBrandAliasesFor(result);
           return targetNames.flatMap((targetName) => {
-            if (targetName.exactOnly) return [];
+            if (targetName.exactOnly || !extraTargetFits(targetName, result)) return [];
             const score =
               (identityAllowsApprox(targetName, candIdent(result), abv, result.abv)
                 ? nearNameScore(
@@ -1747,6 +1758,7 @@ export async function lookupBeer(
             .filter(
               (m) =>
                 (!targetName.exactOnly || candIdentValue(m.item) === targetName.value) &&
+                extraTargetFits(targetName, m.item) &&
                 identityAllowsApprox(targetName, candIdent(m.item), abv, m.item.abv),
             ),
         );
@@ -1767,7 +1779,7 @@ export async function lookupBeer(
     // Relaxed pool: EXACT normalized-name equality only (never approximate fuzzy).
     // Recovers names that collapse below the key path — e.g. `KULTOWE PILS` → `kultowe`
     // (style-word dropped), `St-Feuillien Blonde` (candidate strips its embedded brewery).
-    const relaxedTargetValues = new Set(targetNames.map((t) => t.value));
+    const relaxedTargetValues = new Set(ownTargets.map((t) => t.value));
     // #505: a restored identity is a style word, a spec label or a bare grade — no
     // identifying signal on its own. In the relaxed pool it may only win via the
     // identity disjunct when the input carries brewery evidence at all: with an
@@ -1776,10 +1788,17 @@ export async function lookupBeer(
     // literal-name disjunct above is untouched — matching the beer name verbatim is
     // real evidence regardless of restoration.
     const relaxedIdentityValues = new Set(
-      targetNames
+      ownTargets
         .filter((t) => !t.restored || inputBreweryAliases.length > 0)
         .map((t) => t.value),
     );
+    // #1225: the inflected-brand reading, under the same restored rule, only with ABV agreement.
+    const relaxedExtraHit = (r: SearchResult): boolean =>
+      targetNames.some((t) =>
+        t.extra === true &&
+        extraTargetFits(t, r) &&
+        (t.value === normalizeName(r.beer_name) ||
+          ((!t.restored || inputBreweryAliases.length > 0) && t.value === candIdentValue(r))));
     const isRelaxedEmptyBreweryExact = (r: SearchResult): boolean => {
       if (inputBreweryAliases.length > 0 || !r.brewery_name) return false;
       const bNorm = normalizeBrewery(r.brewery_name);
@@ -1792,6 +1811,7 @@ export async function lookupBeer(
       (r) =>
         relaxedTargetValues.has(normalizeName(r.beer_name)) ||
         relaxedIdentityValues.has(candIdentValue(r)) ||
+        relaxedExtraHit(r) ||
         isRelaxedEmptyBreweryExact(r),
     );
     if (relaxedExact.length > 0) return { kind: 'matched', result: pickByAbv(relaxedExact, abv) };
@@ -1829,7 +1849,7 @@ export async function lookupBeer(
     const nativeNearMatches = nativePool
       .flatMap((result) =>
         targetNames.flatMap((targetName) => {
-          if (targetName.exactOnly) return [];
+          if (targetName.exactOnly || !extraTargetFits(targetName, result)) return [];
           const score = nativeNearNameScore(targetName.value, result, nativePool.length === 1);
           return score == null ? [] : [{ result, score }];
         }),

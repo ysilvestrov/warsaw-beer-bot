@@ -65,6 +65,22 @@ describe('#1225 inflected brewery form opening the name', () => {
     expect(out).toMatchObject({ kind: 'matched', result: { bid: 1 } });
   });
 
+  test('a relaxed-brewery hit on the stripped style word needs ABV agreement', async () => {
+    const out = await lookupBeer({
+      brewery: 'Kamienna Brewery', name: 'Kamienne NEIPA', abv: 5.6,
+      search: fixedSearch([cand(701, 'NEIPA', 'Warsaw Kamienna', 7.0)]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
+  test('a candidate-native brewery alias does not match the stripped reading without input ABV', async () => {
+    const out = await lookupBeer({
+      brewery: 'Kamienna Brewery', name: 'Kamienne NEIPA 15°',
+      search: fixedSearch([{ ...cand(702, 'NEIPA', 'Zupełnie Inny Browar', 5.6), brewery_alias: ['Kamienna'] }]),
+    });
+    expect(out.kind).toBe('not_found');
+  });
+
   test('a collab side opening with the form adds no target', async () => {
     const out = await lookupBeer({ brewery: 'Kamienna Brewery', name: 'Hopito x Kamienne NEIPA 15°', abv: 5.6, search: fixedSearch([KAMIENNA_NEIPA]) });
     expect(out.kind).toBe('not_found');
@@ -142,6 +158,7 @@ describe('#1225 isInflectedBrandForm', () => {
     ['kamiennes', 'kamienna'], // name ending outside the list
     ['kamienne', 'kamiennu'], // brewery ending outside the list
     ['kamienne neipa', 'kamienna'], // a token never holds a space
+    ['abc1e', 'abc1a'], // a digit is not a letter: four letters each
     ['abcdx', 'abcdy'], // stem of 4, but the name ending x is outside the list
   ])('%s is not a form of %s', (token, brand) => {
     expect(isInflectedBrandForm(token, brand)).toBe(false);
