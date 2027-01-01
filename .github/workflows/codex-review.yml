@@ -28,6 +28,6 @@ jobs:
 
     steps:
       # A commit, not a tag, because this action receives the key.
-      - uses: ysilvestrov/detent@d36b0bb0c6f690c4cd9b3878beb96292f15156ff # v0.5.2
+      - uses: ysilvestrov/detent@5123685d92d6861ea0717d448b91cd04b4bd7943 # v0.6.3
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
