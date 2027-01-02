@@ -1,0 +1,26 @@
+{
+  "kind": "pin",
+  "id": "2027-01-02-pin-71160",
+  "issue": 1223,
+  "beer": {
+    "id": 71160,
+    "brewery": "Tennent Caledonian Brewery",
+    "name": "Tennets IPA 14,2°",
+    "abv": 6.2
+  },
+  "links": [
+    {
+      "ontapRef": "Tennets IPA 14,2°",
+      "breweryRef": "Tennent Caledonian Brewery"
+    }
+  ],
+  "target": {
+    "bid": 1505908,
+    "brewery": "Tennent's Caledonian Brewery",
+    "name": "India Pale Ale"
+  },
+  "outcome": {
+    "kind": "merged",
+    "canonicalId": 39988
+  }
+}
